@@ -47,26 +47,46 @@ FARM_COLLECT = 0.98
 _LIFE_RANK, _DEAD, _LEAK_RANK = 1e9, -1e15, 1e5
 
 
-def economy(liquid: float, income: float, farm_rate: float, rnd: int, gd: Any, into: int = 0) -> float:
-    """The economy of a position, the one number of the plan search, the live reactions and the verdict: the money
-    it has at the end of round :data:`END_ROUND` when nothing more is done. ``liquid`` (cash + what every tower
-    sells for) + ``income`` x the payouts left + ``farm_rate`` (bananas a round) x :data:`FARM_COLLECT` x the rounds
-    left, counted from ``into`` ticks into round ``rnd`` (round lengths: the game's rounds table)."""
-    from bloonsim.constants import TICK_RATE_HZ
+def economy(liquid: float, income: float, farm_rate: float, farm_left: float, ground: float, rnd: int, gd: Any,
+            tick: int, timer: float) -> float:
+    """The economy of a position, the one number of the plan search, the live reactions and the verdict: the cash
+    it has at the horizon (the start of round E = :data:`END_ROUND`, or ``rnd`` + :data:`MIN_ROUNDS_LEFT` when that
+    is later) if nothing more is bought, read in round ``rnd`` at match tick ``tick``, the income timer at ``timer``
+    seconds. ``liquid`` (cash + what every tower sells for) + ``ground`` (the bananas on the ground) + ``income`` x
+    the payouts from now to the tick H that round E starts at by the table (:func:`horizon`, :func:`payouts`)
+    + :data:`FARM_COLLECT` x (``farm_left``, what the farms still drop this round, + ``farm_rate``, their bananas a
+    round, x the whole rounds after this one before round E). The farm term counts rounds, not ticks."""
+    rnd = max(1, int(rnd))
+    e = max(END_ROUND, rnd + MIN_ROUNDS_LEFT)
+    return float(liquid) + float(ground) + float(income) * payouts(gd, timer, max(0, horizon(gd, rnd) - int(tick))) \
+        + FARM_COLLECT * (float(farm_left) + float(farm_rate) * (e - 1 - rnd))
+
+
+def horizon(gd: Any, rnd: int) -> int:
+    """H of :func:`economy` read in round ``rnd``: the match tick round max(:data:`END_ROUND`, ``rnd`` +
+    :data:`MIN_ROUNDS_LEFT`) starts at by the table (:func:`table_start`)."""
+    return table_start(gd, max(END_ROUND, max(1, int(rnd)) + MIN_ROUNDS_LEFT))
+
+
+def table_start(gd: Any, m: int) -> int:
+    """The match tick round ``m`` starts at by the game's rounds table (:func:`_length`), round 1 at the
+    ``initial_round_delay`` (in ticks; the match's round-1 timer)."""
+    from bloonsim.constants import DT
+
+    return round(float(gd.rules.initial_round_delay) / DT) + sum(_length(gd, i) for i in range(1, int(m)))
+
+
+def _length(gd: Any, m: int) -> int:
+    """Round ``m``'s length in ticks by the game's rounds table (``ledger.round_ticks``), kept per game data."""
     from bloonsim.economy.ledger import round_ticks
 
-    rnd = max(1, int(rnd))
-    n = max(MIN_ROUNDS_LEFT, END_ROUND + 1 - rnd)
-    key = (id(gd), rnd, n)
+    key = (id(gd), int(m))
     if key not in _TICKS:
-        _TICKS[key] = (float(round_ticks(gd, rnd)), float(sum(round_ticks(gd, rnd + i) for i in range(n))))
-    first, ticks = _TICKS[key]
-    gone = min(1.0, max(0.0, float(into) / first))
-    return float(liquid) + float(income) * (ticks - gone * first) / (float(gd.rules.give_cash_timer) * TICK_RATE_HZ) \
-        + float(farm_rate) * FARM_COLLECT * (n - gone)
+        _TICKS[key] = int(round_ticks(gd, int(m)))
+    return _TICKS[key]
 
 
-_TICKS: dict[tuple, tuple[float, float]] = {}
+_TICKS: dict[tuple, int] = {}
 
 
 def payouts(gd: Any, timer: float, ticks: int) -> int:
@@ -98,10 +118,11 @@ def spare(lives: int) -> int:
 DEFEND_MARGIN = 1.25
 
 
-def past(lost: int, lives: int) -> int:
+def past(lost: int, lives: int, start: int) -> int:
     """The hold bar: the lives a fork that loses ``lost`` of ``lives`` goes past it, :data:`DEFEND_MARGIN` times
-    ``lost`` (rounded up) minus :func:`spare` of ``lives``; 0: the position holds."""
-    return max(0, math.ceil(lost * DEFEND_MARGIN) - spare(lives))
+    ``lost`` (rounded up) minus what is left of the match's spare (``lives`` above ``start`` - :func:`spare` of
+    ``start``, the line of :func:`score`; none below it); 0: the position holds."""
+    return max(0, math.ceil(lost * DEFEND_MARGIN) - max(0, int(lives) - int(start) + spare(start)))
 
 
 def dead(w: float) -> bool:
@@ -389,4 +410,4 @@ def words(plan: Plan, i: int) -> str:
 
 __all__ = ["DEFEND_MARGIN", "END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR", "Plan",
            "SPOT_PX", "Step", "actions", "claim", "clock", "cost", "dead", "done", "eco_set", "economy", "fit", "load", "next",
-           "open_steps", "past", "payouts", "respot", "save", "score", "spare", "step_from", "tower_at", "words"]
+           "open_steps", "past", "payouts", "respot", "save", "score", "spare", "step_from", "table_start", "horizon", "tower_at", "words"]

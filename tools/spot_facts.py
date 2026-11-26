@@ -221,7 +221,15 @@ def q(xs):
     return f"{S.median(xs):.0f} ({min(xs)}-{max(xs)}, n {len(xs)})" if xs else "-"
 
 
-def rounds_main(search_files):
+#: the last round of the recorded round lengths
+LAST_ROUND = 20
+
+
+def recorded_rounds():
+    """(map ("*all*": every map) -> round 1-``LAST_ROUND`` -> (the recorded lengths in ticks, those in which neither
+    seat sent bloons, those in which one did), the records per map, the fail-safe length per round in ticks)."""
+    import bisect
+
     from bloonsim.constants import FAILSAFE_EXTRA_S
     from bloonsim.engine.spawning import spawn_window
     from bloonsim.league import paths
@@ -229,8 +237,9 @@ def rounds_main(search_files):
     from ladder_lib.search import arena
 
     gd = arena()[0]
-    fail = {r: round((float(spawn_window(gd.rounds[r], gd.rules)) + FAILSAFE_EXTRA_S + r) * 60) for r in range(1, 9)}
-    by = defaultdict(lambda: defaultdict(lambda: ([], [])))  # map -> round -> (all, no lives lost)
+    fail = {r: round((float(spawn_window(gd.rounds[r], gd.rules)) + FAILSAFE_EXTRA_S + r) * 60)
+            for r in range(1, LAST_ROUND + 1)}
+    by = defaultdict(lambda: defaultdict(lambda: ([], [], [])))  # map -> round -> (all, no sends, sends)
     nrec = defaultdict(int)
     with open(paths.records_dir() / "matches.jsonl") as f:
         for line in f:
@@ -242,34 +251,32 @@ def rounds_main(search_files):
                 s = x["start"][0] if x["start"][0] is not None else x["start"][1]
                 if s is not None:
                     st[int(x["round"])] = int(s)
-            lives = {s: [(int(a), int(b)) for a, b in rec["lives"][str(s)] if b is not None] for s in (0, 1)}
-            for r in range(1, 9):
+            sends = sorted(int(a["tick"]) for a in rec.get("actions") or () if a.get("type") == "SendBloons")
+            for r in range(1, LAST_ROUND + 1):
                 if r not in st or r + 1 not in st:
                     continue
                 a, b = st[r], st[r + 1]
-                n = b - a
-                clean = True
-                for s in (0, 1):
-                    prev = next((v for t, v in reversed(lives[s]) if t <= a), lives[s][0][1] if lives[s] else 0)
-                    for t, v in lives[s]:
-                        if a < t < b and v < prev:
-                            clean = False
-                        if a < t < b:
-                            prev = v
+                sent = bisect.bisect_left(sends, b) > bisect.bisect_left(sends, a)
                 for k in (mp, "*all*"):
-                    by[k][r][0].append(n)
-                    if clean:
-                        by[k][r][1].append(n)
+                    by[k][r][0].append(b - a)
+                    by[k][r][2 if sent else 1].append(b - a)
     nrec["*all*"] = sum(nrec.values())
+    return by, nrec, fail
+
+
+def rounds_main(search_files, maps=()):
+    """The recorded round lengths, every map and each map of ``maps`` (none: each with 4 records or more)."""
+    by, nrec, fail = recorded_rounds()
     print(f"# Recorded round lengths (ticks), {nrec['*all*']} records\n")
     print("Records per map: " + ", ".join(f"{k} {v}" for k, v in sorted(nrec.items()) if k != "*all*") + "\n")
-    for mp in ["*all*"] + sorted(k for k in by if k != "*all*" and nrec[k] >= 4):
+    for mp in ["*all*"] + (list(maps) or sorted(k for k in by if k != "*all*" and nrec[k] >= 4)):
         print(f"## {mp} ({nrec[mp]} records)\n")
-        print("| round | all: median (min-max, n) | no lives lost by either seat | fail-safe |")
-        print("|---|---|---|---|")
-        for r in range(1, 9):
-            a, c = by[mp][r]
-            print(f"| {r} | {q(a)} | {q(c)} | {fail[r]} |")
+        print("| round | all: median (min-max, n) | no bloons sent by either seat | bloons sent | fail-safe | at it |")
+        print("|---|---|---|---|---|---|")
+        for r in range(1, LAST_ROUND + 1):
+            a, c, d = by[mp][r]
+            at = f"{sum(n >= fail[r] - 1 for n in a) / len(a):.0%}" if a else "-"
+            print(f"| {r} | {q(a)} | {q(c)} | {q(d)} | {fail[r]} | {at} |")
         print("")
     print("## Round lengths in the search's value games\n")
     for fn in search_files:
@@ -298,7 +305,7 @@ def main(argv=None) -> int:
                                                 "the file merged into (default spot_strength.json)")
     a = ap.parse_args(argv)
     if a.what == "rounds":
-        rounds_main(a.search)
+        rounds_main(a.search, a.maps)
         return 0
     if a.what == "merge":
         return merge(a.inputs, a.seeds, Path(a.out) if a.out else DATA)

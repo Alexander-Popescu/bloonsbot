@@ -251,6 +251,23 @@ def farm_rate(gd: Any, farms: Iterable[tuple[str, int, int]]) -> float:
     return sum(_farm_value_per_round(id(gd), gd, str(t), int(a), int(b)) for t, a, b in farms)
 
 
+def farm_left(gd: Any, towers: Iterable[Any]) -> float:
+    """The cash ``towers`` (``TowerState``) still drop this round: per weapon slot that drops collectables
+    (``opponent_ledger.shot_values``), its MaxShots less the shots fired this round (``WeaponState.shots_this_round``)
+    x the cash of one shot."""
+    from bloonsim.economy.opponent_ledger import shot_values
+
+    total = 0.0
+    for t in towers:
+        seq = tuple(t.upgrade_seq)
+        vals = shot_values(gd, str(t.type_name), seq.count(0), seq.count(1))
+        for ws in t.weapons or ():
+            if ws is not None and int(ws.slot) in vals:
+                n, v = vals[int(ws.slot)]
+                total += max(0, n - int(ws.shots_this_round)) * v
+    return total
+
+
 def economy_parts(board: Iterable[Any] | None, income: float | None, gd: Any, rnd: int | None = None
                   ) -> dict[str, float]:
     """One side's economy per round: ``income`` = the game's income x the payouts in round ``rnd`` (its length

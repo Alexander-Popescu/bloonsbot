@@ -36,7 +36,7 @@ def main() -> int:
     g.setup()
     farm, app, at = "BananaFarm", "MonkeyApprentice", (170.0, 160.0)
     eco = (Step("buy", farm, (20.0, 20.0)), Step("upgrade", farm, (20.0, 20.0), 0, 1),
-           Step("upgrade", farm, (20.0, 20.0), 0, 2), Step("eco", what=g.eco_set, income=270.0))
+           Step("upgrade", farm, (20.0, 20.0), 0, 2), Step("eco", income=270.0))
     plan = {"P1": Plan(eco), "P2": Plan(eco, (Step("buy", app, at, round=2),)),
             "P3": Plan(eco, (Step("buy", app, at),)),
             "P4": Plan(eco, (Step("buy", app, at, round=2), Step("upgrade", app, at, 1, 1)))}[a.plan]

@@ -176,7 +176,7 @@ class Rollout:
 
     __slots__ = ("gd", "_ms_v", "_tmpl", "_sim", "_dirty", "_match", "python_ticks", "native", "options", "_py_i",
                  "_sim_i", "require_native", "fallback_counts", "_why", "stopped", "_stop", "_stop_pack",
-                 "obs_fallbacks", "_shadow", "_shadow_hit")
+                 "obs_fallbacks", "_shadow", "_shadow_hit", "_light")
 
     # [C4a] a native clone's Python mirror is built on first use: ``_tmpl`` holds bridge.template_spec (the logs as of
     # the clone) until then, so a clone that is only stepped and read through the Sim accessors never builds it
@@ -201,6 +201,7 @@ class Rollout:
         self._ms = clone_state(state) if copy else state
         self._sim: Any = None
         self._dirty = False  # the Sim is ahead of _ms
+        self._light = False  # _ms holds a light export (its bloons are behind the Sim)
         self._match: Any = None
         #: ticks run on the Python engine (fallback) so far
         self.python_ticks = 0
@@ -263,12 +264,12 @@ class Rollout:
         self.fallback_counts[why.counted()] += 1
         FALLBACK_TICKS[why.kind] += 1
 
-    def _sync(self) -> None:
-        if self._sim is not None and self._dirty:
+    def _sync(self, light: bool = False) -> None:
+        if self._sim is not None and (self._dirty or (self._light and not light)):
             before = len(self._ms.action_results)
-            bridge.export_into(self._sim, self._ms)
+            bridge.export_into(self._sim, self._ms, light)
             self._sim.clear_log()
-            self._dirty = False
+            self._dirty, self._light = False, light
             if self._sim_i:  # poll_results drains the Python list first, so _py_i == before here
                 self._py_i = before + self._sim_i
                 self._sim_i = 0
@@ -293,6 +294,13 @@ class Rollout:
     def state(self) -> "MatchState":
         """The current state as a ``MatchState`` (exported on demand)."""
         self._sync()
+        return self._ms
+
+    @property
+    def light_state(self) -> "MatchState":
+        """:attr:`state` without each side's bloons (stale until the next :attr:`state`): for readers of
+        everything but the bloons."""
+        self._sync(True)
         return self._ms
 
     def _py_match(self) -> Any:
@@ -324,6 +332,7 @@ class Rollout:
         r._sim_i = self._sim_i
         r._shadow = self._shadow  # [C10-1] the Sim copy keeps the shadow (and its reference)
         r._shadow_hit = self._shadow_hit
+        r._light = False  # a native clone exports whole (dirty); a Python one copies _ms, never light
         if self._sim is not None:
             # the Python mirror is only a template for exports (every simulated field is overwritten by the next
             # export; the logs are copied as of the last export, the Sim holds the rest)
