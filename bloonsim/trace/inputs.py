@@ -306,6 +306,15 @@ class HeldFrames:
 
         return bisect.bisect_right(self.ticks, int(tick))
 
+    def stamp_lag(self, tick: int) -> int:
+        """What an input seen in frame ``tick`` subtracts from ``tick - tick_offset``: the held frames up to it; an
+        input seen in a held frame (a network message handled while the match is held) acts before the next step,
+        one less."""
+        import bisect
+
+        i = bisect.bisect_right(self.ticks, int(tick))
+        return i - 1 if i and self.ticks[i - 1] == int(tick) else i
+
 
 def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | None" = None, *,
                    tick_offset: int = 0, send_latency_ticks: int = 1,
@@ -461,7 +470,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     def add(tick: int, player: int, action: A.Action, late: bool = False, tracker_only: bool = False,
             rng_after: bool = False) -> None:
         nonlocal seq
-        st = tick - tick_offset - held.lag_at(tick)
+        st = tick - tick_offset - held.stamp_lag(tick)
         out.append((st, player, seq, TimedAction(st, player, action, late, tracker_only, rng_after)))
         seq += 1
 
@@ -869,11 +878,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         prev_ptrs[s] = {k.get("ptr") for k in fr.tasks}
     if msg_scan is not None:
         msgs = msg_scan.result()
-        for t, r, _how in msgs:
+        for t, r, _how, thr in msgs:
             if guest:
                 # [client] the guest adds the message's timer (its recorded threshold) and reseeds; its rounds start
                 # when those timers fire (no HostStartRound)
-                add(t, 0, A.HostRoundScheduled(r, msg_scan.timer_thresholds.get(t)))
+                add(t, 0, A.HostRoundScheduled(r, thr))
             else:
                 add(t, 0, A.HostRoundScheduled(r))
         n_dropped = sum(1 for m in msgs if m[2] == "reseed")
@@ -1740,12 +1749,13 @@ class SpectatorMessageScan:
                 v = minstd_next(v)
         #: tick -> (slot, vector index, tower id) -> rng (the key orders the towers as ReSeedTowers walks them)
         self.rngs: dict[int, dict[tuple[int, int, int], int]] = {}
-        self.timer_ticks: dict[int, int] = {}  # tick -> round of a newly added timer
-        #: [client] tick -> threshold of the newly added timer (the guest's converted ``hostTime - myGameTime``)
-        self.timer_thresholds: dict[int, float] = {}
+        #: tick -> (round, threshold) of each newly added timer, in round order ([client] the threshold is the guest's
+        #: converted ``hostTime - myGameTime``)
+        self.timer_ticks: dict[int, list[tuple[int, float]]] = {}
         self.first_tick: int | None = None
         self.levels: dict[tuple[int, int], tuple[int, int]] = {}  # (slot, tower id) -> (ul0, ul1), last frame
         self.upgraded: dict[int, set[tuple[int, int]]] = {}  # tick -> (slot, tower id) upgraded in that frame
+        self.prev_timers: dict[int, set[tuple[int, float]]] = {}  # slot -> (round, threshold) of its last frame
 
     def feed(self, fr: Frame) -> None:
         if self.first_tick is None:
@@ -1762,11 +1772,16 @@ class SpectatorMessageScan:
             if key in self.levels and self.levels[key] != lv:
                 self.upgraded.setdefault(fr.tick, set()).add(key)
             self.levels[key] = lv
+        prev = self.prev_timers.get(fr.slot, set())
+        cur = {(int(tm["round"]), float(tm["threshold"])) for tm in fr.timers}
+        self.prev_timers[fr.slot] = cur
         if fr.tick != self.first_tick:
             for tm in fr.timers:
-                if float(tm["elapsed"]) == self.dt:
-                    self.timer_ticks[fr.tick] = int(tm["round"])
-                    self.timer_thresholds[fr.tick] = float(tm["threshold"])
+                key = (int(tm["round"]), float(tm["threshold"]))
+                # [held] a message handled while the match is held (``HeldFrames``) adds its timer with elapsed 0 and
+                # no update runs: swan_lake 031458, (30, 0.0001) and (31, 56.80) added during the hold t39724-40055
+                if key not in prev and float(tm["elapsed"]) in (self.dt, 0.0):
+                    self.timer_ticks.setdefault(fr.tick, []).append(key)
 
     def _reset(self, prev: dict[tuple[int, int, int], int], cur: dict[tuple[int, int, int], int],
                skip: set[tuple[int, int]] = frozenset()) -> bool:
@@ -1789,15 +1804,17 @@ class SpectatorMessageScan:
                 evidence = True
         return evidence
 
-    def result(self) -> list[tuple[int, int, str]]:
-        """(tick, round or 0, "timer" | "reseed" | "timer+reseed") in tick order."""
+    def result(self) -> list[tuple[int, int, str, float | None]]:
+        """(tick, round or 0, "timer" | "reseed" | "timer+reseed", the timer's threshold or None) in tick order, one
+        entry per new timer (several messages handled in one frame: a held match)."""
         out = []
         ticks = sorted(self.rngs)
         reseed = {t for a, t in zip(ticks, ticks[1:])
                   if t == a + 1 and self._reset(self.rngs[a], self.rngs[t], self.upgraded.get(t, set()))}
         for t in sorted(reseed | set(self.timer_ticks)):
             how = "+".join(w for w, ok in (("timer", t in self.timer_ticks), ("reseed", t in reseed)) if ok)
-            out.append((t, self.timer_ticks.get(t, 0), how))
+            for r, thr in sorted(self.timer_ticks.get(t) or [(0, None)]):
+                out.append((t, r, how, thr))
         return out
 
 
