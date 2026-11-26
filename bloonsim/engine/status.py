@@ -1260,15 +1260,19 @@ def _shred_process(side: "SideState", gd: "GameData", ctx: "StepContext", row: i
 
 
 def _add_multilayer(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:
-    """``new CMultiLayerDamageEffect(false, 0, true)`` added before the shred damage (ShredsMultipleLayers). WS2's
-    pop spends ``-health`` as the overflow. Flag +0x74: ``UnknownsConfig.shred_multilayer_flag74``."""
+    """``new CMultiLayerDamageEffect(false, 0, true)`` added before the shred damage (ShredsMultipleLayers,
+    ``CShredBloon::Process`` @0x1001be28a). WS2's pop spends ``-health`` as the overflow. Flag +0x74:
+    ``UnknownsConfig.shred_multilayer_flag74``. ``CBloon::AddStatusEffect`` @0x100172b26 runs its Apply
+    (@0x1001e92aa: health >= 0 before the damage, remaining 0 -> expired at once): a pop in this tick still sees it (the
+    mask bit), the bloon's next CBloon::Process erases it (bit 12, walked before ShredBloon's bit 23). In_ruins trace
+    014836 t27465: the shredded Ceramic lists MultiLayerDamage for that one frame."""
     bid = int(side.bloons.id[row])
     bit = STATUS_FLAGS["MultiLayerDamage"]
     type_name = _bloon_type_name(gd, side, row)
     if "MultiLayerDamage" in gd.bloons[type_name].status_immunity:
         return
-    inst = StatusInstance(bit=bit, remaining=-1.0, layers_left=1, source_tower=st.source_tower,
-                          source_player=st.source_player, permanent=True,
+    inst = StatusInstance(bit=bit, remaining=0.0, layers_left=1, source_tower=st.source_tower,
+                          source_player=st.source_player, duration=0.0,
                           params={"flag_0x74": bool(ctx.unknowns.shred_multilayer_flag74)})  # CONFIRMED False
     _add_instance(side, bid, inst, allow_override=False)
 

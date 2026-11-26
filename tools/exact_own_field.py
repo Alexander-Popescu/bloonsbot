@@ -43,6 +43,7 @@ def traces_of(paths: list[str]) -> list[Path]:
 def gate(path: Path, max_ticks: int | None = None) -> dict[str, Any]:
     from bloonsim.trace import dataset as DS
     from bloonsim.trace import diff as D
+    from bloonsim.trace import inputs as I
     from bloonsim.trace.view import Names
 
     ctx = DS.open_context(path)
@@ -51,13 +52,16 @@ def gate(path: Path, max_ticks: int | None = None) -> dict[str, Any]:
     acts, _ = DS.derive(ctx)
     ign = list(ctx.ignore)
     rows: dict[int, dict[str, Any]] = {}  # real round -> stats
-    st: dict[str, Any] = {"lives_first": None, "prev": None, "ticks": [], "bloon_first": {}, "over": None}
+    st: dict[str, Any] = {"lives_first": None, "prev": None, "ticks": [], "bloon_first": {}, "over": None,
+                          "held": 0}
 
     def frames():
         """The trace's frames; notes the real game over: the first frame whose ``over2`` (the end-of-match flag,
         ``live.run``) rises. The game stops processing the match there: later frames are not compared."""
         was: dict[int, bool] = {}
+        held = I.HeldFrames(ctx.local_slot)
         for fr in tr.frames():
+            st["held"] = held.feed(fr)
             o = bool(fr.frame.get("over2"))
             if o and was.get(fr.slot) is False and st["over"] is None:
                 st["over"] = fr.tick
@@ -113,7 +117,7 @@ def gate(path: Path, max_ticks: int | None = None) -> dict[str, Any]:
     return {"trace": path.name, "session": path.parents[2].name if len(path.parents) > 2 else "", "slot": slot,
             "map": ctx.map_name, "client": ctx.local_slot is not None, "rounds": max(rows) if rows else 0,
             "per_round": per, "lives_first": st["lives_first"], "divergences": divs, "rejected": rejected,
-            "gaps": gaps, "frames": len(ticks), "ended": end, "over": over, "bloon_first": st["bloon_first"],
+            "gaps": gaps, "frames": len(ticks), "ended": end, "over": over, "held": st["held"], "bloon_first": st["bloon_first"],
             "lives_reproduced": st["lives_first"] is None, "last_tick": rep.last_tick}
 
 
@@ -156,6 +160,8 @@ def report(r: dict[str, Any]) -> list[str]:
         L += [f"  {x}" for x in r["rejected"][:8]]
     if r["gaps"]:
         L.append(f"frame gaps on our slot: {len(r['gaps'])} (first {r['gaps'][:5]})")
+    if r["held"]:
+        L.append(f"held frames (the game did not step, the sim holds too): {r['held']}")
     return L
 
 

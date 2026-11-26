@@ -272,6 +272,32 @@ def _opponent_completions(fr: Frame, seen: set[int], emit: Callable[[int, int], 
             emit(int(fr.tick), r - 1)
 
 
+class HeldFrames:
+    """[held] Frames the game recorded without processing the match: after round 1 started, a frame of the reference
+    slot (the recording client's own field; slot 0 when there is none) whose ``clock`` (the game time) equals its
+    previous frame's (``CGame`` did not step: swan_lake trace 031458 t39724-, the match held with ``over1`` set and
+    the clock at 662.0500 for every frame, while the trace tick runs on). ``feed`` returns the held frames so far (the
+    reference frame of the tick included): frame ``t`` is sim tick ``t - offset + 1 - lag`` (``trace.diff.run_diff``)
+    and an input seen in it is stamped ``t - tick_offset - lag`` (:func:`derive_actions`). Only the reference slot
+    counts: a mirror's clock is not the local game's."""
+
+    def __init__(self, ref_slot: int | None) -> None:
+        self.ref = int(ref_slot) if ref_slot in (0, 1) else 0
+        self.clock: float | None = None
+        self.lag = 0
+
+    def feed(self, fr: Frame) -> int:
+        if fr.slot != self.ref:
+            return self.lag
+        c = fr.frame.get("clock")
+        started = fr.round is not None and int(fr.round.get("round") or 0) >= 1
+        if started and c is not None and self.clock == c:
+            self.lag += 1
+        if c is not None:
+            self.clock = c
+        return self.lag
+
+
 def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | None" = None, *,
                    tick_offset: int = 0, send_latency_ticks: int = 1,
                    loadouts: tuple[tuple[str, ...], tuple[str, ...]] | None = None,
@@ -421,11 +447,14 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     uses: list[dict[int, int]] = [{}, {}]
     every = 1
 
+    held = HeldFrames(local_slot if client else None)  # the run_diff reference: MatchConfig.local_slot
+    held_lag = 0  # [held] the held frames up to the current one
+
     def add(tick: int, player: int, action: A.Action, late: bool = False, tracker_only: bool = False,
             rng_after: bool = False) -> None:
         nonlocal seq
-        out.append((tick - tick_offset, player, seq,
-                    TimedAction(tick - tick_offset, player, action, late, tracker_only, rng_after)))
+        st = tick - tick_offset - held_lag
+        out.append((st, player, seq, TimedAction(st, player, action, late, tracker_only, rng_after)))
         seq += 1
 
     def late_power(pname: str) -> bool:
@@ -488,6 +517,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         s = fr.slot
         if s not in (0, 1):
             continue
+        held_lag = held.feed(fr)
         if msg_scan is not None:
             msg_scan.feed(fr)
         if host_client and s == local_slot:

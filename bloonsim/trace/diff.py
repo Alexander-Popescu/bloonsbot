@@ -724,8 +724,9 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
         submit_due()
         match.step()
 
+    held = I.HeldFrames(config.local_slot)  # [held] frames the game recorded without stepping: the sim holds too
     for t, by_slot in group_ticks(frames):
-        target = t - offset + 1
+        target = t - offset + 1 - max(held.feed(fr) for fr in sorted(by_slot.values(), key=lambda f: f.slot))
         if target < 1:
             continue
         if max_ticks is not None and target > max_ticks:
