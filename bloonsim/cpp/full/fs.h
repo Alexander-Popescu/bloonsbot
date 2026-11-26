@@ -257,6 +257,7 @@ struct Route {
     std::vector<float> xs, ys, cum;  // xs/ys: world points (engine.paths RuntimeRoute.c_arrays)
     std::vector<std::pair<float, float>> ug;
     bool ug_left_open = false;
+    std::vector<std::pair<float, float>> gaps, ug_raw;  // [ug-hold] RuntimeRoute.gaps / underground_raw, (lo, hi]
     float length = 0.0f;
     float ox = 0.0f, oy = 0.0f;  // field origin: route_point returns world - origin (side-local)
     // [C4a] segment search start per ROUTE_BUCKET_W of distance: bucket[b] = the segment index of distance b * w
@@ -592,10 +593,9 @@ struct Sparse {
     bool has(i64 r) const { return st[r] != 0; }
 };
 
-// [ug-hold] BloonTable.ug_hold: a child keeps its parent's path (underground) flag until its distance passes `hold`
+// [ug-hold] BloonTable.ug_hold: the link-gap move flag a child took from its parent, kept until its first move
 struct UgHold {
-    float hold = 0.0f;
-    u8 flag = 0;
+    u8 gap = 0;
 };
 
 // [pw-bloon] BloonTable.upgrade_to: a spawn-modifier rank-up not done yet (CBloon +0x288): the new type and health
@@ -625,7 +625,7 @@ struct Bloons {
     Sparse<int> last_damage_type;  // interned damage type name ("" allowed)
     Sparse<i64> engine_flags;
     Sparse<std::vector<i64>> regrow_history;  // tuple
-    Sparse<UgHold> ug_hold;  // [ug-hold] (hold, flag)
+    Sparse<UgHold> ug_hold;  // [ug-hold] the inherited gap flag
     Sparse<UpgradeTo> upgrade_to;  // [pw-bloon]
     std::vector<GoneTower> gone;  // removed towers still referenced by statuses (StatusInst::gone), fs_status.cpp
     // [C9-1] lazy compaction (fs_bloons.cpp purge_dead): a purged row is a dead row the reference's BloonTable.compact
@@ -1289,6 +1289,7 @@ bool owns_monkey_town(const State& s, int player);
 void process_bloons(Ctx& c);
 i64 add_bloon(Ctx& c, Side& side, int type_name, bool sent, bool camo, bool regrow);
 void route_point(const Route& r, float d, float* ox, float* oy, bool* ug);
+void hold_move_gap(Side& side, i64 row);  // [ug-hold] fs_bloons.cpp
 float bloon_speed(const Data& d, int ti, i64 round);
 double initial_health(const Data& d, int ti, i64 round, bool sent, bool freeplay);
 void reset_pattern_on_round_end(Side& side);

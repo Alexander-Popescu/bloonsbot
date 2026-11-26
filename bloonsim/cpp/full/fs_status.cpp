@@ -434,6 +434,7 @@ static void curve_apply(Ctx& c, Side& side, i64 row) {
         const Route* r = side.ms->route(b.route[row]);
         float ex, ey;
         route_point(*r, F(nd), &ex, &ey, nullptr);
+        hold_move_gap(side, row);  // [ug-hold]
         b.distance[row] = F(nd);
         grid_mark_moved(side.grid, row);  // [C4a] distance (and below the position) changed after the grid build
         ut.rng() = minstd_next(ut.rng());
@@ -613,6 +614,7 @@ static void mtp_apply(Ctx& c, Side& side, i64 row, u64 bit) {
             double u = tower_u(ut);
             double f = lerp_f(st->rlo, st->rhi, u);
             double nd = f32(f * (double)b.distance[row]);
+            hold_move_gap(side, row);  // [ug-hold]
             b.distance[row] = F(nd);
             grid_mark_moved(side.grid, row);  // [C4a]
             const Route* r = side.ms->route(b.route[row]);

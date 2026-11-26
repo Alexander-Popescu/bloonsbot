@@ -1165,8 +1165,7 @@ static u64 side_fingerprint(const State& s, int slot) {
         H.u(b.sent[i]); H.u(b.natural[i]); H.u(b.underground[i]); H.u((u64)b.spawn_round[i]); H.u(b.freeplay[i]);
         if (b.ug_hold.any && (size_t)i < b.ug_hold.st.size() && b.ug_hold.st[(size_t)i]) {  // [ug-hold] only when held
             H.tag('U');
-            hf(H, b.ug_hold.v[(size_t)i].hold);
-            H.u(b.ug_hold.v[(size_t)i].flag);
+            H.u(b.ug_hold.v[(size_t)i].gap);
         }
         if (b.upgrade_to.any && (size_t)i < b.upgrade_to.st.size() && b.upgrade_to.st[(size_t)i]) {  // [pw-bloon]
             H.tag('P');
@@ -1589,6 +1588,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 25: the "transfer_game" live tuple (TransferState) and node code 55 (TransferGame, "tg_cd") run natively
     // 26: [limited] the player pack carries PlayerState.limited (20 items), PlayerView.limited_towers
     // 27: [pw-bloon] the bloons pack carries upgrade_to (29 items)
-    PyModule_AddIntConstant(m, "ABI", 27);
+    // 28: [ug-hold] ug_hold values are the inherited gap flag (a bool), the route tuple carries gaps / ug_raw (14 items)
+    PyModule_AddIntConstant(m, "ABI", 28);
     return m;
 }

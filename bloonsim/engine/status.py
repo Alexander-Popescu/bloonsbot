@@ -1434,7 +1434,7 @@ def _mtp_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, 
     """``CMoveToPathStatusEffect::Apply`` @0x1001e26da: first time, ``SelectTargetLocation`` @0x1001e2754 (one
     user-tower RNG step: distance = f32(lerp(min, max, u) * distance), written at once; target = the path position
     there; dir = normalize(target - pos)) and RemoveStatusEffect(Ice | Glue | Stun); then SetXY(pos)."""
-    from bloonsim.engine.bloons import field_routes
+    from bloonsim.engine.bloons import field_routes, hold_move_gap
 
     b = side.bloons
     p = st.params
@@ -1449,6 +1449,7 @@ def _mtp_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, 
             lo, hi = p["range"]
             f = _lerp(lo, hi, u)
             nd = f32(f * float(b.distance[row]))
+            hold_move_gap(side, gd, ctx, row)
             b.distance[row] = nd
             route = field_routes(side, gd, ctx)[int(b.route[row])]
             tx, ty = route.position_at(nd)
@@ -1680,7 +1681,7 @@ def _curve_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
     placed at curve(elapsed / 0.8) and stops (+0x2fa)."""
     import math
 
-    from bloonsim.engine.bloons import field_routes
+    from bloonsim.engine.bloons import field_routes, hold_move_gap
     from bloonsim.rng import minstd_next
 
     b = side.bloons
@@ -1695,6 +1696,7 @@ def _curve_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         _remove_mask(side, gd, ctx, row, _SUCK)
         route = field_routes(side, gd, ctx)[int(b.route[row])]
         ex, ey = route.position_at(nd)
+        hold_move_gap(side, gd, ctx, row)
         b.distance[row] = nd
         tower.rng_state = minstd_next(tower.rng_state)
         u1 = f32(f32(float(tower.rng_state)) * _TWO_M31)

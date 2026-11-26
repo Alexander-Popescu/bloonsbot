@@ -861,7 +861,8 @@ int data_add_spec(Data* D, PyObject* key, PyObject* d) {
 }
 
 // add_map(map_name, side_name, routes, spawn_nodes, spawn_pattern, send_node, lut)
-//   routes: [(node, xs bytes, ys bytes, cum bytes, n, ug [(lo, hi)], left_open, length)]
+//   routes: [(node, xs bytes, ys bytes, cum bytes, n, ug [(lo, hi)], left_open, length[, ox, oy[, lxs, lys[,
+//             gaps [(lo, hi)], ug_raw [(lo, hi)]]]])]
 bool data_add_map(Data* D, PyObject* args) {
     PyObject *mname, *sname, *routes, *spawn_nodes, *pattern, *lut, *shield = nullptr;
     long long send_node;
@@ -890,7 +891,7 @@ bool data_add_map(Data* D, PyObject* args) {
     i64 maxnode = -1;
     for (Py_ssize_t i = 0; i < rs.size(); i++) {
         Seq t(rs[i]);
-        if (!t.ok() || (t.size() != 8 && t.size() != 10 && t.size() != 12)) {
+        if (!t.ok() || (t.size() != 8 && t.size() != 10 && t.size() != 12 && t.size() != 14)) {
             PyErr_SetString(PyExc_ValueError, "route tuple");
             return false;
         }
@@ -899,14 +900,19 @@ bool data_add_map(Data* D, PyObject* args) {
         Route r;
         if (!buf_copy(t[1], &r.xs, n, "xs") || !buf_copy(t[2], &r.ys, n, "ys") || !buf_copy(t[3], &r.cum, n, "cum"))
             return false;
-        Seq ug(t[5]);
-        if (!ug.ok()) return false;
-        for (Py_ssize_t j = 0; j < ug.size(); j++) {
-            Seq iv(ug[j]);
-            double lo, hi;
-            if (!iv.ok() || iv.size() != 2 || !as_f64(iv[0], &lo) || !as_f64(iv[1], &hi)) return false;
-            r.ug.emplace_back((float)lo, (float)hi);
-        }
+        auto ivs = [](PyObject* o, std::vector<std::pair<float, float>>* out) {
+            Seq ug(o);
+            if (!ug.ok()) return false;
+            for (Py_ssize_t j = 0; j < ug.size(); j++) {
+                Seq iv(ug[j]);
+                double lo, hi;
+                if (!iv.ok() || iv.size() != 2 || !as_f64(iv[0], &lo) || !as_f64(iv[1], &hi)) return false;
+                out->emplace_back((float)lo, (float)hi);
+            }
+            return true;
+        };
+        if (!ivs(t[5], &r.ug)) return false;
+        if (t.size() == 14 && (!ivs(t[12], &r.gaps) || !ivs(t[13], &r.ug_raw))) return false;  // [ug-hold]
         if (!as_bool(t[6], &r.ug_left_open)) return false;
         double L;
         if (!as_f64(t[7], &L)) return false;
@@ -918,7 +924,7 @@ bool data_add_map(Data* D, PyObject* args) {
             r.oy = (float)oy;
         }
         r.build_bucket();  // [C4a] route_point's segment search table
-        if (t.size() == 12) {  // [package 3] side-local points
+        if (t.size() >= 12) {  // [package 3] side-local points
             if (!buf_copy(t[10], &r.lxs, n, "lxs") || !buf_copy(t[11], &r.lys, n, "lys")) return false;
         }
         maxnode = std::max(maxnode, node);
@@ -1117,13 +1123,10 @@ static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*,
          sparse_from(t[25], b, b.engine_flags, [](PyObject* v, i64* out) { return as_i64(v, out); }, "engine_flags") &&
          sparse_from(t[26], b, b.regrow_history, [](PyObject* v, std::vector<i64>* out) { return ints_from(v, out); },
                      "regrow_history") &&
-         sparse_from(t[27], b, b.ug_hold, [](PyObject* v, UgHold* out) {  // [ug-hold] (hold, flag)
-             Seq p(v);
-             double h;
+         sparse_from(t[27], b, b.ug_hold, [](PyObject* v, UgHold* out) {  // [ug-hold] the inherited gap flag
              bool f;
-             if (!p.ok() || p.size() != 2 || !as_f64(p[0], &h) || !as_bool(p[1], &f)) return false;
-             out->hold = (float)h;
-             out->flag = f ? 1 : 0;
+             if (!as_bool(v, &f)) return false;
+             out->gap = f ? 1 : 0;
              return true;
          }, "ug_hold") &&
          sparse_from(t[28], b, b.upgrade_to, [](PyObject* v, UpgradeTo* out) {  // [pw-bloon] (type index, health)
@@ -1152,7 +1155,9 @@ static PyObject* bloons_to(const Bloons& b, std::vector<PyObject*>& gone_cache) 
     PyObject* ef = sparse_to(b, b.engine_flags, [](i64 v) { return PyLong_FromLongLong(v); });
     PyObject* hist = sparse_to(b, b.regrow_history, [](const std::vector<i64>& v) { return ints_to_tuple(v); });
     PyObject* ugh = sparse_to(b, b.ug_hold, [](const UgHold& v) {  // [ug-hold]
-        return Py_BuildValue("(dO)", (double)v.hold, v.flag ? Py_True : Py_False);
+        PyObject* o = v.gap ? Py_True : Py_False;
+        Py_INCREF(o);
+        return o;
     });
     PyObject* upt = sparse_to(b, b.upgrade_to, [](const UpgradeTo& v) {  // [pw-bloon]
         return Py_BuildValue("(Ld)", (long long)v.ti, (double)v.health);
