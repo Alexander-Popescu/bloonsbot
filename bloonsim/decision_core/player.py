@@ -211,6 +211,9 @@ class PlanPlayer:
         #: live (:func:`make_plan_player`): the search for a new kill runs as a :class:`KillJob` beside the decider;
         #: None (every caller without the live loop): inline in the think
         self.kill_job: KillJob | None = None
+        #: live: no defence fork is started this many wall seconds after a think began (``react.defend``'s
+        #: deadline); None: every fork runs
+        self.defend_s: float | None = None
         self._reset_match()
         self._new_match()
 
@@ -293,7 +296,7 @@ class PlanPlayer:
         self._think_at = self._last_think = 0
         self._kept: tuple | None = None  # :meth:`_key` after the last think
         self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
-        self._defend_memo: dict = {}  # where ``react.defend``'s fork cap last cut each stage
+        self._defend_memo: dict = {}  # live: where ``react.defend``'s deadline last cut each stage
         self._kill_at: int | None = None  # the tick of the start a kill waits for
         self.kill_checks = self.kill_forks = 0
         self.kill_triggers: dict[str, int] = {}  # the kill candidates forked, by the change that asked for it
@@ -659,7 +662,7 @@ class PlanPlayer:
             spare.players[me].cash = max(0.0, float(st.players[me].cash) + owed - (c if c < float("inf") else 0.0))
         self.thinks_pending += bool(self._pending)
         ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows, pending=pend, hush=self.hush,
-                       memo=self._defend_memo)
+                       memo=self._defend_memo, deadline=None if self.defend_s is None else t0 + self.defend_s)
         if why:
             self._stream, self._sales, self._off_round = [], [], P.clock(st)[0]  # no new kill this round
             off = [{"kind": "answer", "what": f"the kill is called off: {why}", "state": "taken"}]
@@ -815,7 +818,7 @@ def make_plan_player(gd: Any, index: int, info: Any, *, log_sink: Any = None, ma
     from bloonsim.live.loop import LivePlayer
 
     p = PlanPlayer(gd, log_sink=log_sink, seed=int(seed or 1), echo=echo, own_schedule=False)
-    p.kill_job = KillJob()
+    p.kill_job, p.defend_s = KillJob(), 1.0
     p.log_match_id = match_id
     lp = LivePlayer(p, index)
     lp.echo = echo
