@@ -492,8 +492,10 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     the waiting fork does not hold and the best line without them (the fewest lives lost of the fork with no
     answer, the cash answers and the waiting forks of this think) ends below ``plan.HALF_LIVES`` counting the margin;
     above that the bot buys from cash, waits for cash or takes the leak (the cash answers hold by the match's lives
-    budget, ``plan.past``). The answers paid by farm sales also only while each power's fork ends below half too;
-    once one of them holds, no later one is forked. Those that hold are forked on with the plan
+    budget, ``plan.past``). The answers paid by farm sales also only while each power's fork ends below half too.
+    A power or a sale whose fork ends at or above half counting the margin is good enough (:data:`HOLD_N` of them
+    per resort are forked): when no cash answer holds, the good-enough one whose fork ends with the most economy
+    (``economy_of``) is taken, the earlier in the order on a tie. Cash answers that hold are forked on with the plan
     played after the answer as the bot plays it (``plan.next``) until every open plan step up to the checkpoint is
     done: the next :data:`GOAL_N` open economy steps. A fork runs at least to the next round's end
     and at most to the end of the round after it. The answer returned is the one with fewest lives past the hold bar (``plan.past``), then
@@ -501,7 +503,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     done, then most cash; dead is last (the least leaked, the forks run on past the death, then the longest
     survival; ``plan.score`` too); the earlier in the order on a tie. With no open plan
     step (no plan: the search's test rush) they are compared by ``plan.score`` at the next round's end. When nothing
-    holds: the one whose fork ends best by ``plan.score`` of doing nothing, each answer forked (a purchase the
+    holds and nothing is good enough: the one whose fork ends best by ``plan.score`` of doing nothing, each answer forked (a purchase the
     cash pays; below half, a power and a sale), the waiting fork (nothing bought now), and the plan's next
     economy step when the cash left after the actions on their way pays it, forked as bought now; a power among
     them only when the best of the others ends below half after the margin and the power's fork ends at or above
@@ -553,6 +555,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     if holds(base[2]):
         return None
     held: list[Answer] = []
+    good: list[tuple[float, Answer]] = []  # (the economy at its fork's end, a power or sale ending at or above half)
     # (rank, answer, lives lost) of the best line without a power, and of the best power that does not hold
     best: tuple[Any, Answer | None, int] = (base[1], None, base[2])
     bestp: tuple[Any, Answer | None, int] | None = None
@@ -580,7 +583,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         power, beyond = a.group in (2, 3), bool(a.sells) or a.short  # beyond: the cash does not pay it
         if held and (power or beyond):
             break
-        if sum(_resort(h) == _resort(a) for h in held) == HOLD_N:  # this group has its holders
+        if sum(_resort(h) == _resort(a) for h in [*held, *(g for _e, g in good)]) == HOLD_N:  # its holders
             continue
         if (power or beyond) and deep is None:  # the purchases the cash does not pay: a fork each that waits for its cash
             waits, waited = [], False
@@ -618,13 +621,15 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         row("answer", a.label, f, cost=a.cost, sells=list(a.sells))
         if not a.sells:
             least = min(least, f[2])
-        if ok:
+        if (power or a.sells) and after(f[2]) >= P.HALF_LIVES:  # good enough: ends at or above half
+            good.append((f[3], a))
+        elif ok:
             held.append(a)
         elif power:
             bestp = max(bestp or (f[1], a, f[2]), (f[1], a, f[2]), key=lambda x: x[0])
         elif f[1] > best[0]:
             best = (f[1], a, f[2])
-    nx = None if held or P.clock(state)[0] == hush else P.next(steps, state, me, gd, set(sold))
+    nx = None if held or good or P.clock(state)[0] == hush else P.next(steps, state, me, gd, set(sold))
     if nx is not None and nx[0] < len(steps.economy) and P.cost(nx[1], state, me, gd) <= free + 1e-6:
         a = Answer("economy step " + P.words(steps, nx[0]), tuple(nx[1]), P.cost(nx[1], state, me, gd), group=5)
         f = fork(a.actions)  # the leak taken with the economy bought now
@@ -635,7 +640,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     # above half, or loses fewer lives
     if bestp is not None and after(best[2]) < P.HALF_LIVES and (after(bestp[2]) >= P.HALF_LIVES or bestp[2] < best[2]):
         best = bestp
-    pick = held[0] if held else best[1]
+    pick = held[0] if held else max(good, key=lambda x: x[0])[1] if good else best[1]
     if len(held) > 1:
         rnd, into = P.clock(state)
         far = max(HOLD_TICKS, round_ticks(gd, max(1, rnd)) - into * (rnd > 0) + round_ticks(gd, max(1, rnd) + 1))
