@@ -673,6 +673,8 @@ def rush(mid, slot, t0, t1, towers=False):
                                {kk: vv for kk, vv in e.data.items() if kk != "amount"}))
             if k == "bloon_leaked" and e.player == slot:
                 leak[int(e.data.get("id"))] = (int(e.tick), e.data.get("type"), e.data.get("rbe"))
+            elif k == "round_started":
+                sends.append((int(e.tick), k, e.player, dict(e.data)))
             elif k in ("send_queued", "send_started", "send_purchased"):
                 sends.append((int(e.tick), k, e.player, {kk: vv for kk, vv in e.data.items()
                                                        if not isinstance(vv, (list, dict))}))
@@ -683,6 +685,7 @@ def rush(mid, slot, t0, t1, towers=False):
         print(f"sim send_queued on player {p} (queued, posted, set; transit = queued - posted):",
               [(t, pt, s, t - int(pt)) for t, pt, s in q if pt is not None][:30])
         print(f"sim send_started on player {p}:", st[:40], "gaps", [b - a for a, b in zip(st, st[1:])][:40])
+    print("sim round_started (tick, player, data):", [(t, pp, d) for t, k, pp, d in sends if k == "round_started"])
     print("record powers of both seats in the window:",
           [(int(a["tick"]) - off, a.get("p"), a.get("power"), a.get("x"), a.get("y")) for a in rec.get("actions") or ()
            if a.get("type") == "ActivatePower" and t0 - 1200 <= int(a["tick"]) - off <= t1])
@@ -711,8 +714,8 @@ def rush(mid, slot, t0, t1, towers=False):
     print("sim lives changes (tick, amount, data):", slives)
     from bloonsim.players.pro import record_round_starts
     print("record round starts (engine, match):", {k: v for k, v in sorted(record_round_starts(dict(rec)).items())
-                                                   if k <= 3}, "per seat round_state ticks (r, tick):",
-          {s: [(x["r"], x["tick"]) for x in V.recorded_rounds(rec, s)][:3] for s in (0, 1)},
+                                                   if k <= 8}, "per seat round_state ticks (r, tick):",
+          {s: [(x["r"], x["tick"]) for x in V.recorded_rounds(rec, s)][:8] for s in (0, 1)},
           "sim map side of the defender:", sd0.map_side)
     for k, v in wtrail.items():
         print(f"sim tower {k} (id, type, placed tick) weapons (slot, phase 0 windup / 1 cooldown / 2 idle, timer):",
@@ -883,7 +886,13 @@ ap.add_argument("--ids")
 ap.add_argument("--table")
 ap.add_argument("--vs")
 ap.add_argument("--nobanks", action="store_true", help="the record-cash sync leaves the banks alone (before c466f2da)")
+ap.add_argument("--out", help="FILE: the printout goes to this file")
+ap.add_argument("--rtt", type=int, help="N: league.paths.PRO_SEND_RTT_TICKS for this run")
 a = ap.parse_args()
+if a.out:
+    sys.stdout = open(a.out, "w", buffering=1)
+if a.rtt is not None:
+    paths.PRO_SEND_RTT_TICKS = a.rtt
 if a.skip_power:
     _o_reset = P.ProReplayPlayer.reset
 
