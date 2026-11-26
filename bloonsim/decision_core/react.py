@@ -795,10 +795,9 @@ def _race(state: Any, me: int, gd: Any, stream: Sequence[Any], need: float, lag:
 
 
 def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int = 0) -> tuple[str, list]:
-    """(words, the stream) of the send his money pays (:func:`rushes` from his side; his cash now, his farms sold
-    now, his income times the payouts in the next ``until`` ticks, ``plan.payouts``) that takes most lives from our board after
-    ``sales``, of those whose RBE times :data:`DEFEND_MARGIN` reaches our lives; ("", []) with none. A fork a
-    candidate."""
+    """(words, the stream) of the send his money pays (:func:`_threats`: for his cash now and for it with his farms
+    sold now and his income times the payouts in the next ``until`` ticks) that takes most lives from our board
+    after ``sales``; ("", []) with none. A fork a candidate."""
     him = 1 - int(me)
     n, cs = _threats(state, me, gd, until)
     key = (id(state), int(state.tick), tuple(repr(a) for a in sales), n)
@@ -814,14 +813,15 @@ def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int
 
 def _threats(state: Any, me: int, gd: Any, until: int) -> tuple[int, list]:
     """(his payouts in the next ``until`` ticks, ``plan.payouts``; the rows of :func:`rushes` from his side for his
-    cash now, his farms sold now and his income times those payouts, whose RBE times :data:`DEFEND_MARGIN` reaches
-    our lives): :func:`_counter`'s candidates, no fork."""
+    cash now and for his cash now, his farms sold now and his income times those payouts, the union, whose RBE
+    times :data:`DEFEND_MARGIN` reaches our lives): :func:`_counter`'s candidates, no fork."""
     him = 1 - int(me)
     lives = int(state.players[int(me)].lives)
     p = state.players[him]
     n = P.payouts(gd, float(p.income_timer), until)
     money = float(p.cash) + sum(v for _i, v, _w in _farm_sales(state, him, gd)) + float(p.income) * n
-    return n, [c for c in rushes(state, him, gd, money) if c[1] * DEFEND_MARGIN >= lives]
+    rows = {c[0]: c for m in (float(p.cash), money) for c in rushes(state, him, gd, m) if c[1] * DEFEND_MARGIN >= lives}
+    return n, list(rows.values())
 
 
 def _sold(farms: Sequence[tuple[int, float, str]]) -> tuple:
