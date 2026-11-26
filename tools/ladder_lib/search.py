@@ -12,7 +12,8 @@ reaction when its hold fork fails, list items first. Never a sale, a boost or a 
 The value of a plan for the search of round K (:meth:`Game.value`): three continuous games from the match's start
 to the end of round K+2, the plan executed by ``react.run`` (the live rules, and the live reaction on every think;
 every power of ours set as spent), each scored by ``plan.score``: its economy ``plan.economy`` at the game's end
-(the cash at the horizon tick if nothing more is bought), its lives and levels (dead below everything, every
+(the cash at the horizon if nothing more is bought) plus the credit for the plan's first open economy item
+(:meth:`Game.credit`), its lives and levels (dead below everything, every
 life past ``plan.spare`` of the game's starting lives before any economy) those of its end. A game ends when round
 K+2 is over and his sent bloons are gone or have leaked, the bot reacting to the last tick. In each round he is the
 eco peer (each round's :meth:`Game.eco_step`, what his defence leaves); in round
@@ -469,7 +470,8 @@ class Game:
                     ends = [*starts, start, int(h.tick) - P.clock(h.state)[1]]
                     while not h.over and (h.sent_alive(ME) or h.queue_len(ME) or h.inflight_sends(HIM)):
                         h = self.fwd(h, CHUNK, **kl)
-                    done[key] = {**self.end(h, name, said, lives0, self.eco(h)), "lives": [*lives, int(h.lives(ME))],
+                    eco = self.eco(h) + self.credit(h, plan, kl["line"]["dropped"])
+                    done[key] = {**self.end(h, name, said, lives0, eco), "lives": [*lives, int(h.lives(ME))],
                                  "rounds": [y - x for x, y in zip(ends, ends[1:])],
                                  "saver": f"cash {sv['cash']:.0f}, income {sv['inc']:.0f}, lives {sv['lives']} at "
                                           f"r{last}'s start ({sv['into']}), bought {sv['bought']}"}
@@ -486,6 +488,32 @@ class Game:
         if any(x["dead"] for x in games):
             return P.score(0.0, 0, lives0, min(x["tick"] for x in games)), games
         return P.score(sum(x["eco"] for x in games) / 3, min(x["scored"] for x in games), lives0), games
+
+    def credit(self, r: Any, plan: Plan, dropped: set) -> float:
+        """A value game's end credit (:meth:`value` only; not in ``plan.economy``, not in the reaction): for
+        ``plan``'s first open economy item on ``r`` (``plan.open_steps``, the game's dropped steps), min(1, cash / its
+        cost) x (the economy the board would have with that item bought now minus the economy now, both by
+        ``plan.economy``; for an eco item, the same with its sends bought), never negative. The bought board: a copy
+        of ``r`` given the cash it is short of the cost, the item's actions (``plan.actions``) submitted, one tick
+        stepped, that cash taken back. So the figure is continuous across the purchase: at cash = cost the credit
+        equals what the purchase adds. 0 with no open economy item or no price for it."""
+        from bloonsim.decision_core import plan as P
+
+        st = r.state
+        op = P.open_steps(plan, st, ME, dropped)
+        acts = P.actions(plan.all[op[0]], st, ME, self.gd) if op else ()
+        cost = P.cost(acts, st, ME, self.gd) if acts else math.inf
+        if not 0 < cost < math.inf:
+            return 0.0
+        cash = float(r.cash(ME))
+        short = max(0.0, cost - cash)
+        q = r.clone()
+        if short:
+            self.fund(q, ME, short)
+        for a in acts:
+            q.submit(ME, a)
+        q.step(1)
+        return min(1.0, cash / cost) * max(0.0, self.eco(q) - short - self.eco(r))
 
     def end(self, g: Any, name: str, said: str, lives0: int, eco: float) -> dict:
         """A value game's end: lives lost, the lives left, what we bought, his sends the queue took, the economy
