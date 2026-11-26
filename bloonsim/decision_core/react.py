@@ -989,8 +989,8 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
     of :func:`funds` from the cheapest up (our cash only, then the farms sold, then every tower sold; at each level
     as many as it pays, a level whose sends have less RBE than the damage needed is skipped), and the first level
     that kills is returned: its damage is at least his lives times the margin, it still is against the board he
-    has spending all he has on defence as the money exists (:func:`_answer`: from our first send's landing, his
-    cash, farm sales and each payout when the fork pays it), Bloon Boost
+    has spending all he has on defence as a player can (:func:`_answer`: once he sees our bloons on his track, one
+    order at a time, his cash, his farms' sales once landed and each payout when the fork pays it), Bloon Boost
     is settled by two more forks on that board (not used, before the sends, after them: the most damage; not used
     when it adds none), and his other answer is forked: he sends at us the strongest rush his cash pays
     (:func:`_counter`) while ours runs and we buy nothing; it is a kill when he has lost the damage before we have
