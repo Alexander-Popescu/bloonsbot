@@ -44,9 +44,10 @@ def plan_maps(gd: Any) -> list[str]:
     return sorted(p.stem for p in PLANS_DIR.glob("*.json") if p.stem in names)
 
 
-#: a scripted opponent that defends and never sends: the game runs to round 30 (the bot's late game)
+#: a scripted opponent that defends and never sends, with 100,000 lives more (``arena.play``'s ``extra_lives``): the
+#: game runs to round 30 (the bot's late game)
 PASSIVE = {"name": "passive30", "kind": "script", "loadout": ["BananaFarm", "Bloonchipper", "MonkeyApprentice"],
-           "max_round": 30, "eco": None, "sends": [],
+           "max_round": 30, "eco": None, "sends": [], "extra_lives": 100000,
            "build": [{"round": 0, "place": "MonkeyApprentice"}, {"round": 1, "place": "Bloonchipper"},
                      {"round": 2, "upgrade": 0, "path": 0}, {"round": 3, "upgrade": 1, "path": 0},
                      {"round": 4, "place": "MonkeyApprentice"}, {"round": 5, "upgrade": 0, "path": 0},
