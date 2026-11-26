@@ -10,8 +10,8 @@ Status: `verified` = the function's address is named in `docs/simulator/ida/*.md
 
 | status | functions | bytes |
 |---|---:|---:|
-| verified | 424 | 207267 |
-| modelled-unverified | 882 | 182950 |
+| verified | 425 | 207305 |
+| modelled-unverified | 881 | 182912 |
 | not-modelled | 203 | 39316 |
 | not-gameplay | 73 | 15147 |
 | all | 1582 | 444680 |

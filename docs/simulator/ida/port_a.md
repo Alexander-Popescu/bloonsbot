@@ -123,6 +123,39 @@ same gameplay state; no engine code was changed in this pass.
   (`match/powers.py _fire_power_tasks`); against the game's ProcessWeapon (+0x186: Fire first) and the removal in
   CBaseTower::Process, the tick and the order among the towers were not compared. Open.
 
+## Third pass
+
+- Red Hot Spikes cast: `CPowerFactory::FirePowerTasks` @0x10012b5aa, read whole with `CreatePowerTowerInstance`
+  @0x10012b470. In the call itself: the power tower is built (RNG 48271 for seed 0, position, type, target mode,
+  `SetTargetMode(.., true)`), +0x33c = 1, handed to the manager at system pointers +0xf0 (vt+0x10), the power weapon
+  gets the system pointers and the tower (`SetUserTower(tower, 0)`, vt+0x50), a target from GetFirst / Last /
+  Closest / StrongestBloon for target modes 1 / 2 / 4 / 8 (none for 64 / 128 / 512 or a weapon self mode of those),
+  then `Fire` (vt+0x70) at once; with no power weapon, `FirePlacementSequence(false)`. Then the tower's dead flag
+  +0x184 = 1. So the weapon fires inside the cast, not in a later ProcessWeapon: `FireWeaponAndDestroy` (+0x186) is
+  not on this path (it is the placed-tower path of CBaseTower::ProcessWeapon / Process). The tower is never listed
+  (ES §9.4 trace note). Sim `match/powers.py _fire_power_tasks`: tasks run at the cast through a transient tower that
+  is not in the tower list, with the 48271 seed. Equal; the cast's frame and the tasks after the tick's phases are the
+  trace-verified rule of ES §9.1 / §9.4 (nine uses diff clean). Not changed. Not checked: the manager at +0xf0 (if
+  it is the tower manager, the dead tower leaves in its next Process without weapons; no state).
+- Bloonchipper spit-out, first frame: `CShredBloon::GetType` @0x1001be27e = 0x800000, `CMoveOnCurveStatusEffect::
+  GetType` @0x1001864f4 = 0x1000000. The shred expires in the status walk of `CBloon::Process` @0x100173012
+  (ascending bit, Remove before erase), its Remove adds the curve with a higher bit, so the curve's Apply (position
+  = Bezier(0), +0x2fa = 1) and its first Process (remaining 0.8 - dt, position Bezier(dt / 0.8)) both run in the same
+  tick. `status.tick_statuses` walks the same way (`_shred_remove` -> `_curve_apply`, then `_curve_process` in the
+  same walk). Equal.
+- Bloonchipper store and regrow: `CBloonManager::UpgradeBloon` @0x10010bd22 constructs a new CBloon, sends
+  CBloonUpgradedEvent(old, new), clears the old bloon's statuses and copies them (GetCopy) to the new one. The store
+  handles only CBloonPoppedEvent / CBloonLeftStoreEvent / CBloonEscapedEvent (pointer compare), so the old pointer
+  stays in the store vector; the shred copy on the new bloon sends its left-store event with the new pointer, which
+  matches nothing. `CBloonStore::CanFire` @0x100356196 reads `CBloon::GetType` @0x100172980 (definition at +0x280,
+  type at +0x30) through the stale pointer and counts it (Ceramic 3, else 1; > 0xFFF stops firing). The entry leaves
+  only when an event carries the same address, i.e. a later bloon allocated at that address pops, leaves a store or
+  escapes. Reachable: a stored bloon is unlocked while shredded (ShredBloon::Apply clears +0x2f8 and does not remove
+  the Regen bit 0x400), so a regrow bloon can regrow in the store. Sim: the id is dropped (slot freed). Not changed:
+  whether the stale entry is lost for good, freed soon, or reads a recycled bloon's type depends on the allocator's
+  reuse of the freed CBloon block, which the decompile does not decide. Needs a runtime observation (a regrow bloon
+  shredded while it regrows; owner's go).
+
 ## Not reached in this pass
 
 CTowerManager (21 rows) and the bot towers' task / status classes: not read.
