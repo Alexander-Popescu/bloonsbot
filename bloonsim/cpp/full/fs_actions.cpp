@@ -864,18 +864,16 @@ static void apply_upgrade(Ctx& c, Side& side, Tower& t, i64 path, double price, 
     else if (!NL.avail.empty() && !contains(NL.avail, t.targeting)) t.targeting = NL.has_tf_mode ? NL.tf_mode : NL.avail[0];
     i64 tid = t.id;
     if (NL.sets_target_mode && NL.has_tf_mode) {
-        // [tv2-sub] _fire_on_upgrade_target_mode: the previous PlacementFiringSequence with the new weapons; [pkg3]
-        // the TerminateOnUserUpgrade TowerModifier tasks that shot created end at once
+        // [tv2-sub] _fire_on_upgrade_target_mode: the previous PlacementFiringSequence with the new weapons
         t.targeting = NL.tf_mode;
-        i64 first_id = c.s.next_id;
         fire_placement_sequence(c, side, t, nw, OL.placement_seq);
-        end_upgrade_shot_modifiers(c, side, tid, first_id);
     }
     Tower* tt = side.tower(tid);
     dset(tt->flags, K2::has_aura, Val::bo(NL.has_aura));
     tt->modifiers_dirty = true;
     tt->rng_state = minstd_next(tt->rng_state);
     air_on_parent_upgraded(c, side, *tt, nw);  // package 6: the child loop (fs_aircraft.cpp)
+    end_upgrade_modifiers(c, side, tid);  // CTowerUpgradedEvent: TerminateOnUserUpgrade modifier tasks end
     tt = side.tower(tid);
     on_tower_upgraded(side, *tt, old, nw, fresh);  // [fix-farm] CTowerUpgradedEvent before FirePlacementSequence
     fire_placement_sequence(c, side, *tt, nw, NL.placement_seq);
