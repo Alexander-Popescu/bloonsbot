@@ -501,7 +501,7 @@ def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, .
              term_upg=bool(p.get("TerminateOnUserUpgrade", False)),
              term_tgt=bool(p.get("TerminateOnUserTargetChange", False)),
              modify_new=bool(p.get("ModifyNewlySpawnedTowers", True)),
-             modify_moving=bool(p.get("ModifyMovingTowers", True)),  # [package 8] moving_power of power tasks
+             modify_moving=bool(p.get("ModifyMovingTowers", True)),
              # [package 8] powers_economy.attach_round_duration (power tasks only; anchor "cast")
              round_duration=int(p.get("RoundDuration", 0)) if p.get("RoundDuration") is not None else 0,
              tower_filter=dict(p.get("TargetingFilter") or {}))

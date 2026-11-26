@@ -301,6 +301,11 @@ def create_tower(side: "SideState", gd: "GameData", ctx: "StepContext", type_nam
     if kind == "tower":
         _sync_rotates_to_target(gd, t, rt)
     side.towers[t.id] = t
+    if kind != "power":
+        # CTowerManager::Add @0x10016c9da: CTowerSpawnedEvent (the modifier tasks subscribed first)
+        from bloonsim.engine.modifiers import on_tower_spawned
+
+        on_tower_spawned(side, ctx, t)
     # Weapons limited to round starts: placed mid-round they start as at a round start; placed between rounds
     # see UnknownsConfig.farm_between_rounds (ES §6.4, UNKNOWN 7). [RE-ECO] CONFIRMED "fire_immediately":
     # CWeapon::HandleEvent(CTowerSpawnedEvent) @0x10036cbd4 resets only while the round is active; between rounds the
@@ -613,12 +618,13 @@ def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerS
     is listed in frame 12486 with ``removed`` = 1 and gone in 12487. Modelled with ``flags["sold"]`` (+0x184), which
     ``process_towers`` removes after the tower's own Process (audit item 11 / R3)."""
     t = side.towers.pop(tower_id)
-    if t.flags.get("has_aura"):
-        # CApplyTowerModifierTask::HandleEvent(CTowerRemovedEvent) @0x100399660: the source's removal takes its
-        # modifiers off every tower at once (RemoveAllModifiers), before any later tower's Process
-        from bloonsim.engine.modifiers import mark_all_dirty
+    # CApplyTowerModifierTask::HandleEvent(CTowerRemovedEvent) @0x100399660: the source's removal takes its modifiers
+    # off every tower at once (RemoveAllModifiers), before any later tower's Process
+    from bloonsim.engine.modifiers import mark_all_dirty, on_tower_removed as _modifiers_on_removed
 
+    if t.flags.get("has_aura"):
         mark_all_dirty(side)
+    _modifiers_on_removed(side, ctx, t)
     if t.flags.get("bloon_round_reducer") and getattr(ctx, "ms", None) is not None:
         # [WS9] CBoostReducerTask::Terminate @0x10034829c -> RemoveBloonRoundReducer @0x10024f37a
         ctx.ms.players[t.owner].send_unlock_reducers -= 1

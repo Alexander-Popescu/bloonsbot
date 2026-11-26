@@ -713,7 +713,10 @@ def _do_place(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
             c = side.towers.get(cid)
             if c is not None and c.kind != "subtower":
                 c.rng_state = t.rng_state
-    _sab.on_tower_placed(side, ctx, t)  # [pw-sabotage] moving power modifiers reached the placing tower
+    # tower_placement::move_tower's CTowerMovedEvent: ModifyMovingTowers modifiers reached the placing tower
+    from bloonsim.engine.modifiers import on_tower_moved
+
+    on_tower_moved(side, ctx, t)
     towers.draw_sort_towers(side, gd)  # [verify1] complete_placement 0x10053db6d
     economy.spend(ms, ctx, p, price)
     ctx.emit(Event(kind=EventKind.TOWER_PLACED, tick=ctx.tick, player=p, side=p,

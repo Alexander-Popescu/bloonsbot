@@ -868,6 +868,7 @@ void air_spawn_list_aircraft(Ctx& c, Side& side, i64 parent_id) {
     dset(t.flags, K2::has_aura, Val::bo(L.has_aura));
     i64 id = t.id;
     side.towers.push_back(std::move(t));
+    on_tower_spawned(c, side, id);  // CAircraftManager::Add -> CTowerManager::Add: CTowerSpawnedEvent
     Tower& a = side.towers.back();
     // AllowFiringOnlyOnRoundStart aircraft weapons: refused by static.py (no list aircraft has one)
     fire_placement_sequence(c, side, a, ts, L.placement_seq);
@@ -973,6 +974,7 @@ static void launch_aircraft(Ctx& c, const TaskNode& n, TCtx& t) {
     dset(nt.flags, K2::has_aura, Val::bo(TL.has_aura));
     i64 id = nt.id;
     side.towers.push_back(std::move(nt));
+    on_tower_spawned(c, side, id);  // CAircraftManager::Add -> CTowerManager::Add: CTowerSpawnedEvent
     Tower& tb = side.towers.back();
     for (auto& ws : tb.weapons) {
         if (!ws.present) continue;

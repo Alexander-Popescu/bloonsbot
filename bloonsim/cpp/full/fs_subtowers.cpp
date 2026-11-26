@@ -157,6 +157,7 @@ static void create_subtower(Ctx& c, const TaskNode& n, TCtx& t) {
     dset(nt.flags, K2::has_aura, Val::bo(L.has_aura));
     i64 id = nt.id;
     side.towers.push_back(std::move(nt));
+    on_tower_spawned(c, side, id);  // CTowerManager::Add: CTowerSpawnedEvent (modifiers.on_tower_spawned)
     Tower& tb = side.towers.back();
     for (auto& ws : tb.weapons) {
         if (!ws.present) continue;
