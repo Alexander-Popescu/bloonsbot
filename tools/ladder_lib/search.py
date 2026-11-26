@@ -52,7 +52,8 @@ higher path is at most 4 and the lower at most 2), eco to each of ``ECO_STEPS`` 
 target before it (merged into a free eco item it follows); in ``defence`` each tower type at its first free spot
 and each open tier of a tower of the list, each without a round, by round K+1 and by round K+2. An economy child
 with an eco item whose target is at or below the highest eco target before it in its list (the fixed items
-counted) is dropped. It stops at the first layer whose best beats the best valued before it by less than
+counted) is dropped. A child that appends an economy item to a beam plan whose games all ended with an economy item
+not done is not valued: it gets that plan's value and no beam place. It stops at the first layer whose best beats the best valued before it by less than
 ``MIN_GAIN``, or when no node has fewer than ``MAX_ITEMS`` items; the spot pass then runs once more on the best
 plan. Two plans with the same lists are one node. A node costs the common start from round K's start to round K+2's
 (K = 1: from the match's start), the saver's game over the same rounds and the three games (a rush game twice when
@@ -494,6 +495,9 @@ class Game:
                         h = self.fwd(h, CHUNK, **kl)
                     sm.append(self.eco(h))
                     done[key] = {**self.end(h, name, said, lives0, sm), "lives": [*lives, int(h.lives(ME))],
+                             # the items of each list not done at the game's end (economy, defence)
+                             "open": [len(P.open_steps(plan, h.state, ME, kl["line"]["dropped"], d))
+                                      for d in (False, True)],
                                  "rounds": [y - x for x, y in zip(ends, ends[1:])],
                                  "saver": f"cash {sv['cash']:.0f}, income {sv['inc']:.0f}, lives {sv['lives']} at "
                                           f"r{last}'s start ({sv['into']}), bought {sv['bought']}"}
@@ -765,6 +769,14 @@ def search(g: Game, pool: Any, save: Any, seed: Plan | None = None, until: float
     layer = 0
     while beam:
         kids = list(dict.fromkeys(c for p in beam if len(p.all) < MAX_ITEMS for c in children(g, p) if c not in vals))
+        # an economy item appended behind an economy item its parent left undone in every game is never bought
+        # (``plan.next`` plays the first open economy item first): the child gets the parent's value, no beam place
+        behind = {c: p for p in beam for c in kids if c.defence == p.defence and c.economy[:-1] == p.economy
+                  and all(x["open"][0] for x in vals[p][1])}
+        for c, p in behind.items():
+            vals[c] = vals[p]
+            print(f"behind: {words(c)} valued as {words(p)}", flush=True)
+        kids = [c for c in kids if c not in behind]
         if not kids:
             break
         top = max(v[0] for v in vals.values())

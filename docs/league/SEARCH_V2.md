@@ -280,7 +280,9 @@ Every call (`act`, `player.py:275`), in order:
   4. The first beam (`:744`): the best `WIDTH` of all valued plans + the best of each defence opening (the
      (tower, round) of every free defence item) not among them.
   5. A layer (`:745-759`): the children of the beam's plans with fewer than `MAX_ITEMS` items, not yet valued,
-     valued by the pool; none: stop. Then the best of all valued saved, `done` false. Stop when the layer's best
+     valued by the pool; none: stop. A child that appends an economy item to a beam plan whose three games all
+     ended with an economy item not done (the game's `open`: per list the items not done at its end) is not
+     valued: it gets that plan's value, printed `behind:`, and is in no beam. Then the best of all valued saved, `done` false. Stop when the layer's best
      beats the best valued before the layer by less than `MIN_GAIN`. Else the next beam: the layer's best `WIDTH`
      + the layer's best of each defence timing (the round of the first free defence item with a round; none) not
      among them.
