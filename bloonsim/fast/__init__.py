@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from bloonsim.match.config import MatchConfig
 
 #: ABI of bloonsim/cpp/full this Python code calls; a stale build is ignored
-ABI = 22  # [pwf] the spawner's self queue, [ug-hold] the bloons' held path flags (pack layout), Sim.dump(light)
+ABI = 23  # [portP7] the tower modifier task's persists (NumPersists) in its pack
 
 #: why ``lib`` is None ("" when the extension loaded)
 LOAD_ERROR = ""

@@ -280,11 +280,12 @@ def functionally_enabled(tower: "TowerState") -> bool:
 
 def _in_range_inclusive(task: Any, tower: "TowerState") -> bool:
     """``CApplyTowerModifierTask::IsInRange`` (inclusive, ES §6.1c) for a power task (no source tower)."""
-    from bloonsim.engine.modifiers import _d2, _tower_filter_ok
+    from bloonsim.engine.modifiers import _d2, _tower_filter_ok, tower_levels
 
     r = f32(task.range)
     ox, oy = task.origin
-    return _d2(tower.x, tower.y, ox, oy) <= f32(r * r) and _tower_filter_ok(task.tower_filter, tower.type_name)
+    return _d2(tower.x, tower.y, ox, oy) <= f32(r * r) and _tower_filter_ok(task.tower_filter, tower.type_name,
+                                                                            tower_levels(tower))
 
 
 def _moving_power_tasks(side: "SideState") -> list[Any]:

@@ -1557,6 +1557,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 19: [C8-5] weapon private "disabled_tasks" carried and read (the WeaponSt mirror: a build without it would
     // ignore the runtime set), node code 46 (ChangeSubtaskEnabled) with x3 "to_enable" / "to_disable"
     // 21: [pwf] the spawner pack carries the self queue (4 items); [ug-hold] the bloons pack carries ug_hold (28 items)
-    PyModule_AddIntConstant(m, "ABI", 22);
+    // 23: [portP7] the tower modifier task pack carries persists (32 items), TowerModifier nodes "persists"
+    PyModule_AddIntConstant(m, "ABI", 23);
     return m;
 }

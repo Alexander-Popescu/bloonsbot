@@ -109,11 +109,13 @@ def ability_cooldown(gd: "GameData", tower: "TowerState", slot: int) -> float:
 
 
 def ability_ready(tower: "TowerState", slot: int) -> bool:
-    """A ManuallyFired weapon is usable while it waits in IDLE (ES §6.1)."""
+    """A ManuallyFired weapon is usable while it waits in IDLE (ES §6.1) and its slot is enabled
+    (``CManualWeaponManager::HasWeaponAbilityAvailable`` 0x10035820b: CModifierStack::CalculateWeaponSlotEnabled)."""
+    from bloonsim.engine.modifiers import slot_enabled
     from bloonsim.engine.towers import WeaponPhase
 
     ws = tower.weapons[slot] if 0 <= slot < len(tower.weapons) else None
-    return ws is not None and ws.phase == WeaponPhase.IDLE and ws.enabled
+    return ws is not None and ws.phase == WeaponPhase.IDLE and slot_enabled(tower, slot)
 
 
 def _tower_targeted(w: "WeaponSpec") -> bool:

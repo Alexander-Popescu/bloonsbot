@@ -495,7 +495,7 @@ def _c_tower_modifier(gd: "GameData", weapon: Any, task: Any, path: tuple[int, .
     d.update(code=TT_TOWER_MODIFIER, level=int(p.get("PriorityLevel", 0)),
              duration=f32(float(raw)) if raw is not None and float(raw) > 0 else None,
              values=parse_modifier_values(p.get("Modifier")), range=f32(float(p.get("Range", 0.0))),
-             target_is_wto=bool(p.get("TargetIsWeaponTaskOrigin")),
+             target_is_wto=bool(p.get("TargetIsWeaponTaskOrigin")), persists=int(p.get("NumPersists", -1)),
              apply_to_user=bool(atu) if atu is not None else False,  # UnknownsConfig.apply_to_user_tower_default
              replaces_level=bool(p.get("ReplacesPriorityLevel", False)), stackable=bool(p.get("Stackable", True)),
              term_upg=bool(p.get("TerminateOnUserUpgrade", False)),

@@ -781,7 +781,9 @@ def run_weapon_slots(gd: "GameData", tower: TowerState, rt: "ResolvedTower",
         ws = tower.weapons[s] if 0 <= s < len(tower.weapons) else None
         if ws is None:
             continue
-        enabled = ws.enabled
+        from bloonsim.engine.modifiers import slot_enabled
+
+        enabled = slot_enabled(tower, s)  # +0x48, set before the call (0x1002b27bf)
         fired = run(s)
         if fired is None:
             return

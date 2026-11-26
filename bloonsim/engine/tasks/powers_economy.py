@@ -614,7 +614,7 @@ def weapon_burst_fire(task: "TaskSpec", tctx: TaskContext) -> None:
 
     Genetically Enhanced Crops: every Banana Farm fires its whole weapon 2 x MaxShots times at once (a farm 4 banana
     bunches, a Monkey Bank 90 deposits); the regular round-start shots and their timer are untouched."""
-    from bloonsim.engine.modifiers import _candidate_towers, _d2, _tower_filter_ok
+    from bloonsim.engine.modifiers import _candidate_towers, _d2, _tower_filter_ok, tower_levels
     from bloonsim.engine.towers import ctx_policy, spec as tower_spec
     from bloonsim.engine.weapons import fire
 
@@ -628,7 +628,7 @@ def weapon_burst_fire(task: "TaskSpec", tctx: TaskContext) -> None:
     r2 = f32(r * r)
     ox, oy = tctx.origin
     for t in _candidate_towers(side):
-        if t.id not in side.towers or not _tower_filter_ok(flt, t.type_name):
+        if t.id not in side.towers or not _tower_filter_ok(flt, t.type_name, tower_levels(t)):
             continue
         if not _d2(t.x, t.y, ox, oy) < r2:
             continue

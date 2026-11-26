@@ -1072,7 +1072,7 @@ static void burst_fire(Ctx& c, const PwNode& n, TCtx& t) {
         if (tw.kind != K2::k_aircraft && tw.kind != K2::k_power) ids.push_back(tw.id);
     for (i64 id : ids) {
         Tower* tw = side.tower(id);
-        if (!tw || !filter_ok(n.flt, tw->type_name)) continue;
+        if (!tw || !filter_ok(n.flt, *tw)) continue;
         double dx = f32(tw->x - t.ox), dy = f32(tw->y - t.oy);
         if (!(f32(f32(dx * dx) + f32(dy * dy)) < r2)) continue;
         const TowerSpec& ts = spec_of(c.s, *tw);

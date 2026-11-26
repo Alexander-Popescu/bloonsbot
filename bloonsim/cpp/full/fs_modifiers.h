@@ -44,10 +44,13 @@ using ModRef = std::shared_ptr<const ModInst>;
 using ModList = std::vector<ModRef>;               // TowerState.modifiers (level, insertion id order)
 using ModSnap = std::shared_ptr<const ModList>;    // a fire-time snapshot (nullptr = the empty tuple)
 
-// TowerModifierTask.tower_filter as engine.modifiers._tower_filter_ok reads it (Include / Exclude TowerType)
+// TowerModifierTask.tower_filter as engine.modifiers._tower_filter_ok reads it (Include / Exclude TowerType and
+// TowerMinPath: CreateUpgradeLevelMaskForMinUpgrades masks)
 struct TowerFilter {
     bool has_inc = false, has_exc = false;
     std::vector<int> inc, exc;  // interned type names
+    bool has_mp_inc = false, has_mp_exc = false;
+    u32 mp_inc = 0, mp_exc = 0;
 };
 
 // A compiled TowerModifier task node (bloonsim/fast/static.py _c_tower_modifier)
@@ -61,6 +64,7 @@ struct ModNodeSpec {
     bool apply_to_user = false;  // ApplyToUserTower (default UnknownsConfig.apply_to_user_tower_default = False)
     bool replaces_level = false, stackable = true, term_upg = false, term_tgt = false, modify_new = true;
     bool modify_moving = true;  // ModifyMovingTowers (default true)
+    i64 persists = -1;          // NumPersists (ctor -1)
     i64 round_duration = 0;     // [package 8] RoundDuration (> 0: powers_economy.attach_round_duration)
     Val tower_filter;  // dict(TargetingFilter or {})
     TowerFilter flt;
@@ -92,6 +96,7 @@ struct ModTask {
     std::vector<std::pair<i64, i64>> targets;  // (tower id, insertion id)
     double range_now = 0.0;  // +0x3f0: the modified Range (FireAt, then each CTowerModifierApplied of the user tower)
     bool modify_moving = false, src_enabled = true, target_is_wto = false;
+    i64 persists = -1;  // NumPersists +0x244: AddModifier does nothing at 0, counts down while > 0
 };
 
 // engine.tasks.powers_economy.RoundDurationState (live kind "tower_modifier_round_duration")

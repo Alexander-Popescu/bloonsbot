@@ -238,7 +238,7 @@ def draw_target_range(gd: "GameData", ctx: "StepContext", tower: "TowerState") -
     specs = tower_spec(gd, tower, _policy(ctx)).weapons
     best = f32(0.0)
     for i, w in enumerate(specs):
-        if w is None or i >= len(tower.weapons) or tower.weapons[i] is None or not tower.weapons[i].enabled:
+        if w is None or i >= len(tower.weapons) or not modifiers.slot_enabled(tower, i):
             continue
         r = weapon_range(tower, w)
         if r > best and not w.params.get("ManuallyFired", False) and w.params.get("ShowRange", True):
@@ -538,13 +538,14 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
         if f32(effective_cooldown(tower, spec, ws) - ws.timer) <= 0.0:
             # 0x10036d173-0x10036d1d5: ManuallyFired, slot disabled (+0x48), mode in DisabledOnTargetModes (+0x1a0)
             # or a refused BeginFiring -> BecomeIdle
-            if (manual or not ws.enabled or tower.targeting in (p.get("DisabledOnTargetModes") or ())
+            if (manual or not modifiers.slot_enabled(tower, ws.slot)
+                    or tower.targeting in (p.get("DisabledOnTargetModes") or ())
                     or not begin_firing(side, tower, ws, spec, sandbox=sandbox) or round_start_only):
                 ws.phase = WeaponPhase.IDLE
                 ws.timer = 0.0
         return
-    # IDLE (0x10036d07e: only while the slot is enabled)
-    if manual or not ws.enabled or round_start_only:
+    # IDLE (0x10036d07e: only while the slot is enabled, +0x48 = modifiers.slot_enabled)
+    if manual or not modifiers.slot_enabled(tower, ws.slot) or round_start_only:
         return
     disabled_modes = p.get("DisabledOnTargetModes") or ()
     if tower.targeting in disabled_modes:
@@ -1030,7 +1031,7 @@ def _fire_on_round_start(side: "SideState", gd: "GameData", ctx: "StepContext", 
     (farm 731, ``MonkeyBankIncome`` = weapon slot 2, CooldownTime 1.0) shows COOLDOWN timer 1/60 in the round-start frame
     12501 and IDLE again 60 ticks later without a second shot; a weapon still cooling down at the next round start
     does not fire (0x10036ca62)."""
-    if not ws.enabled or ws.phase != WeaponPhase.IDLE:
+    if not modifiers.slot_enabled(tower, ws.slot) or ws.phase != WeaponPhase.IDLE:
         return
     n = int(ws.private.get("rounds_since_shot", 0)) + 1
     ws.private["rounds_since_shot"] = n

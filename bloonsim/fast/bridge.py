@@ -938,7 +938,7 @@ def _modtask_pack(t: Any) -> tuple:
             bool(t.stackable), bool(t.terminate_on_upgrade), bool(t.terminate_on_target_change),
             bool(t.modify_new_towers), bool(t.apply_to_user), t.tower_filter, t.weapon_slot, tuple(t.task_path),
             t.created_upgrades, t.created_targeting, t.power, list(t.targets), float(t.range_now),
-            bool(t.modify_moving), bool(t.src_enabled), bool(t.target_is_wto), bool(t.alive))
+            bool(t.modify_moving), bool(t.src_enabled), bool(t.target_is_wto), bool(t.alive), int(t.persists))
 
 
 def _modtask_unpack(t: tuple) -> Any:
@@ -955,7 +955,7 @@ def _modtask_unpack(t: tuple) -> Any:
         stackable=t[14], terminate_on_upgrade=t[15], terminate_on_target_change=t[16], modify_new_towers=t[17],
         apply_to_user=t[18], tower_filter=t[19], weapon_slot=t[20], task_path=t[21], created_upgrades=t[22],
         created_targeting=t[23], power=t[24], targets=t[25], range_now=t[26], modify_moving=t[27], src_enabled=t[28],
-        target_is_wto=t[29], alive=t[30])
+        target_is_wto=t[29], alive=t[30], persists=t[31])
 
 
 def _col_task_pack(gd: "GameData", c: Any) -> tuple:

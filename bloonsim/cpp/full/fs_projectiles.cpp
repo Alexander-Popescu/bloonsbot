@@ -588,7 +588,7 @@ static double draw_target_range(Ctx& c, const Tower& t) {
     double best = 0.0;
     for (size_t i = 0; i < ts.weapons.size(); i++) {
         const WeaponSpec* w = ts.weapons[i].get();
-        if (!w || i >= t.weapons.size() || !t.weapons[i].present || !t.weapons[i].enabled) continue;
+        if (!w || i >= t.weapons.size() || !slot_enabled(t, (i64)i)) continue;
         double r = f32(mod_value(t.mods, KM::TargetRange, w->target_range));
         if (r > best && !w->manually_fired && w->show_range) best = r;
     }

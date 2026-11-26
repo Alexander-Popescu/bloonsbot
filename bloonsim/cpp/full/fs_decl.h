@@ -299,6 +299,7 @@ double snap_value(const ModSnap& s, int stat, double base);
 bool mod_flag(const ModList& mods, int stat, bool base);
 bool snap_flag(const ModSnap& s, int stat, bool base);
 bool functionally_enabled(const Tower& t);
+bool slot_enabled(const Tower& t, i64 slot);  // modifiers.slot_enabled (the weapon's +0x48)
 ModSnap take_snapshot(const Tower& t);
 void recombine_if_dirty(Ctx& c, Side& side, Tower& t);
 void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t);

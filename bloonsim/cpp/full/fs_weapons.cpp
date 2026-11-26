@@ -593,7 +593,8 @@ FS_SPLIT static bool process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt
         if (sub_tap_to_idle(ws)) return false;  // [pkg7] [seg-a] a tower-targeted ability's tap: IDLE, screen open
         if (f32(effective_cooldown(t, ws, w) - ws.timer) <= 0.0) {
             // [C10-5] the empty-list test first: std::find on an int vector is a wmemchr call even when empty
-            if (manual || !ws.enabled || (!w.disabled_on_modes.empty() && contains(w.disabled_on_modes, t.targeting)) ||
+            if (manual || !slot_enabled(t, ws.slot) ||
+                (!w.disabled_on_modes.empty() && contains(w.disabled_on_modes, t.targeting)) ||
                 !begin_firing(side, t, ws, w) || round_start_only) {
                 ws.phase = WP_IDLE;
                 ws.timer = 0.0;
@@ -601,7 +602,7 @@ FS_SPLIT static bool process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt
         }
         return false;
     }
-    if (manual || !ws.enabled || round_start_only) return false;
+    if (manual || !slot_enabled(t, ws.slot) || round_start_only) return false;
     if (!w.disabled_on_modes.empty() && contains(w.disabled_on_modes, t.targeting)) return false;  // [C10-5] as above
     if (!can_store) return false;  // CBloonStore::Process: IDLE begins firing only while CanFire
     begin_firing(side, t, ws, w);
@@ -650,7 +651,7 @@ static void reset_for_round(Side& side, WeaponSt& ws, const WeaponSpec& w, bool 
 }
 
 static void fire_on_round_start(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
-    if (!ws.enabled || ws.phase != WP_IDLE) return;
+    if (!slot_enabled(t, ws.slot) || ws.phase != WP_IDLE) return;
     const Val* v = dget(ws.priv, K2::rounds_since_shot);
     i64 n = (v ? v->i : 0) + 1;
     dset(ws.priv, K2::rounds_since_shot, Val::in(n));

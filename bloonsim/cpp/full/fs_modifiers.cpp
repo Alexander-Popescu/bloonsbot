@@ -15,7 +15,7 @@ int Cooldown, AbilityCooldown, FireDelay, TargetRange, CanTargetCamo, CanPopAllB
     ProjectileLifetime, ProjectileCutOff, ProjectileSpeed, IsFunctionallyEnabled, CollectableMoney;
 }
 static int k_Cost, k_CashPerPop, k_task, k_power_expired, k_Include, k_Exclude, k_TowerType,
-    k_tower_modifier, k_round_duration, k_power_name, k_empty_str;
+    k_tower_modifier, k_round_duration, k_power_name, k_empty_str, k_ActiveWeapon, k_TowerMinPath;
 static int AURA_CARRY[9];  // constants.AURA_CARRY_STATS, in order
 
 void init_keys_mod() {
@@ -29,7 +29,7 @@ void init_keys_mod() {
     I(k_Cost, "Cost") I(k_CashPerPop, "CashPerPop") I(CollectableMoney, "CollectableMoney") I(k_task, "task")
     I(k_power_expired, "power_expired") I(k_Include, "Include") I(k_Exclude, "Exclude") I(k_TowerType, "TowerType")
     I(k_tower_modifier, "tower_modifier") I(k_round_duration, "tower_modifier_round_duration")
-    I(k_power_name, "power") I(k_empty_str, "")
+    I(k_power_name, "power") I(k_empty_str, "") I(k_ActiveWeapon, "ActiveWeapon") I(k_TowerMinPath, "TowerMinPath")
 #undef I
     int carry[9] = {k_Cost, TargetRange, FireDelay, Cooldown, AbilityCooldown, k_CashPerPop, PoppingPower,
                     CanTargetCamo, CanPopAllBloons};
@@ -85,6 +85,26 @@ bool functionally_enabled(const Tower& t) {
     return x;
 }
 
+// modifiers.slot_enabled: CModifierStack::CalculateWeaponSlotEnabled @0x1002b7f1a (the weapon's per-tick +0x48): the
+// slot's active byte (+0x10), then per modifier the first ActiveWeapon entry (slot, bool) naming the slot
+// (CTowerStatModifier::CalculateWeaponSlotEnabled @0x1002b6b3e); no weapon in the slot -> false
+bool slot_enabled(const Tower& t, i64 slot) {
+    if (slot < 0 || slot >= (i64)t.weapons.size() || !t.weapons[(size_t)slot].present) return false;
+    bool x = t.weapons[(size_t)slot].enabled;
+    for (auto& m : t.mods) {
+        const ModPair* p = m->values ? m->values->get(k_ActiveWeapon) : nullptr;
+        if (!p || (p->a.t != Val::LIST && p->a.t != Val::TUPLE)) continue;
+        for (auto& e : p->a.l) {
+            if ((e.t != Val::LIST && e.t != Val::TUPLE) || e.l.size() < 2) continue;
+            if ((i64)val_num(&e.l[0], -1.0) == slot) {
+                x = e.l[1].truthy();
+                break;
+            }
+        }
+    }
+    return x;
+}
+
 // modifiers.snapshot: the stack as CWeapon::Fire copies it (instances are immutable and shared)
 ModSnap take_snapshot(const Tower& t) {
     if (t.mods.empty()) return nullptr;
@@ -102,10 +122,28 @@ static inline double d2f(double ax, double ay, double bx, double by) {  // modif
 
 static inline bool has_i64(const std::vector<i64>& v, i64 x) { return std::find(v.begin(), v.end(), x) != v.end(); }
 
-static bool filter_ok(const TowerFilter& f, int type_name) {  // modifiers._tower_filter_ok
+// modifiers._tower_filter_ok (CTargetingFilter::Filter on a CTowerTargetingFilter): TowerType, and TowerMinPath against
+// the level bit 1 << (l2 + 5 l1)
+static bool filter_ok(const TowerFilter& f, int type_name, i64 l1 = 0, i64 l2 = 0) {
     if (f.has_inc && !contains(f.inc, type_name)) return false;
     if (f.has_exc && contains(f.exc, type_name)) return false;
+    u32 bit = 1u << (u32)(l2 + 5 * l1);
+    if (f.has_mp_inc && !(f.mp_inc & bit)) return false;
+    if (f.has_mp_exc && (f.mp_exc & bit)) return false;
     return true;
+}
+
+// modifiers.tower_levels: the path levels (+0x190, +0x1a0)
+static inline void tower_levels(const Tower& t, i64* l1, i64* l2) {
+    *l1 = 0;
+    *l2 = 0;
+    for (i64 p : t.upgrade_seq) (p == 0 ? *l1 : *l2) += 1;
+}
+
+static bool filter_ok(const TowerFilter& f, const Tower& t) {
+    i64 l1, l2;
+    tower_levels(t, &l1, &l2);
+    return filter_ok(f, t.type_name, l1, l2);
 }
 
 static void insert_mod(Tower& t, ModRef m) {  // modifiers._insert: append, stable sort by (level, insertion id)
@@ -218,7 +256,10 @@ void end_upgrade_modifiers(Ctx& c, Side& side, i64 tower_id) {
 // CApplyTowerModifierTask::AddModifier @0x100398be8: clear the level first if ReplacesPriorityLevel or not Stackable (a
 // power's own entries are kept: power_reactivation "stack"); add with a fresh global insertion id; then
 // CTowerModifierApplied for the tower (on_stack_changed)
-static void add_to_tower(Ctx& c, Side& side, ModTask& m, Tower& t) {
+// flag: FireSubTasks, CTowerModifierApplied and the NumPersists count down (false from the moved handler: move_tower's
+// event flag is 0)
+static void add_to_tower(Ctx& c, Side& side, ModTask& m, Tower& t, bool flag = true) {
+    if (m.persists == 0) return;  // NumPersists used up
     if (m.replaces_level || !m.stackable) {
         i64 lv = m.level;
         t.mods.erase(std::remove_if(t.mods.begin(), t.mods.end(), [lv](const ModRef& x) { return x->level == lv; }),
@@ -236,7 +277,9 @@ static void add_to_tower(Ctx& c, Side& side, ModTask& m, Tower& t) {
     i64 iid = mi->iid;
     insert_mod(t, std::move(mi));
     m.targets.emplace_back(t.id, iid);
+    if (!flag) return;
     on_stack_changed(c, side, t);
+    if (m.persists > 0) m.persists -= 1;
 }
 
 // CApplyTowerModifierTask::RemoveModifiers @0x100399520: the task's entries leave the tower (and its map), then
@@ -288,7 +331,7 @@ void on_tower_spawned(Ctx& c, Side& side, i64 tower_id) {
     for (Task* k : live_modtasks(side)) {
         ModTask& m = *k->m;
         if (m.is_aura || !m.modify_new || (m.has_src && m.source_tower == tower_id) || !user_enabled(side, m)) continue;
-        if (!is_in_range(m, *at) || !filter_ok(m.flt, tw->type_name)) continue;
+        if (!is_in_range(m, *at) || !filter_ok(m.flt, *tw)) continue;
         remove_from_tower(c, side, m, *tw);
         add_to_tower(c, side, m, *tw);
     }
@@ -301,11 +344,11 @@ void on_tower_moved(Ctx& c, Side& side, i64 tower_id) {
     for (Task* k : live_modtasks(side)) {
         ModTask& m = *k->m;
         if (m.is_aura || !m.modify_moving || (m.has_src && m.source_tower == tower_id) || !user_enabled(side, m)) continue;
-        if (is_in_range(m, *tw) && filter_ok(m.flt, tw->type_name)) {
+        if (is_in_range(m, *tw) && filter_ok(m.flt, *tw)) {
             bool have = false;
             for (auto& tg : m.targets)
                 if (tg.first == tower_id) { have = true; break; }
-            if (!have) add_to_tower(c, side, m, *tw);
+            if (!have) add_to_tower(c, side, m, *tw, false);  // move_tower's event flag 0
         } else {
             remove_from_tower(c, side, m, *tw);
         }
@@ -346,7 +389,7 @@ static void on_stack_changed(Ctx& c, Side& side, Tower& tower) {
             for (auto& t : side.towers) {
                 if (t.kind == K2::k_aircraft || t.kind == K2::k_power) continue;  // modifiers._candidate_towers
                 if (t.id == tid || has_i64(have, t.id) || !(d2f(t.x, t.y, m.ox, m.oy) < r2)) continue;
-                if (filter_ok(m.flt, t.type_name)) ids.push_back(t.id);
+                if (filter_ok(m.flt, t)) ids.push_back(t.id);
             }
             for (i64 id : ids)
                 if (Tower* t = side.tower(id)) add_to_tower(c, side, m, *t);
@@ -371,7 +414,7 @@ static std::vector<i64> targets_in_range(Side& side, const ModTask& m) {
     std::vector<i64> out;
     auto take = [&](const Tower& t, bool filtered) {
         if (has_i64(out, t.id)) return;
-        if (filtered && !filter_ok(m.flt, t.type_name)) return;
+        if (filtered && !filter_ok(m.flt, t)) return;
         out.push_back(t.id);
     };
     if (src && m.apply_to_user) take(*src, false);
@@ -380,7 +423,7 @@ static std::vector<i64> targets_in_range(Side& side, const ModTask& m) {
     for (auto& t : side.towers) {
         if (t.kind == K2::k_aircraft || t.kind == K2::k_power) continue;
         if (has_src && t.id == src_id) continue;
-        if (!(d2f(t.x, t.y, m.ox, m.oy) < r2) || !filter_ok(m.flt, t.type_name)) continue;
+        if (!(d2f(t.x, t.y, m.ox, m.oy) < r2) || !filter_ok(m.flt, t)) continue;
         take(t, true);
         for (i64 cid : t.children) {
             Tower* ch = side.tower(cid);
@@ -394,7 +437,7 @@ static std::vector<i64> targets_in_range(Side& side, const ModTask& m) {
 // powers_sabotage._in_range_inclusive (CApplyTowerModifierTask::IsInRange)
 static bool in_range_inclusive(const ModTask& m, const Tower& t) {
     double r = f32(m.range);
-    return d2f(t.x, t.y, m.ox, m.oy) <= f32(r * r) && filter_ok(m.flt, t.type_name);
+    return d2f(t.x, t.y, m.ox, m.oy) <= f32(r * r) && filter_ok(m.flt, t);
 }
 
 // powers_sabotage.on_modifier_task_process (a tower-sourced task): the source's IsFunctionallyEnabled transition
@@ -503,6 +546,7 @@ void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t) {
     m.apply_to_user = s.apply_to_user;
     m.modify_moving = s.modify_moving;
     m.target_is_wto = s.target_is_wto;
+    m.persists = s.persists;
     m.tower_filter = s.tower_filter;
     m.flt = s.flt;
     m.has_slot = t.has_slot;
@@ -551,7 +595,8 @@ static bool changes_stat(int stat, const ModPair& p) {
 // per carried stat, the first live aura (task order) in range (d^2 <= Mod.TargetRange(Range)^2, inclusive) whose
 // source is functionally enabled, passes the filter and changes the stat (flag pairs always); a source never auras
 // itself unless ApplyToUserTower
-static std::vector<ModPair> combine_auras(Side& side, double x, double y, int type_name, i64 exclude_source) {
+static std::vector<ModPair> combine_auras(Side& side, double x, double y, int type_name, i64 exclude_source,
+                                          i64 l1 = 0, i64 l2 = 0) {
     std::vector<ModPair> out;
     std::vector<Task*> auras = live_auras(side);
     if (auras.empty()) return out;
@@ -561,7 +606,7 @@ static std::vector<ModPair> combine_auras(Side& side, double x, double y, int ty
         if (!src) continue;
         if (src->id == exclude_source && !a.apply_to_user) continue;
         if (!src->mods.empty() && !functionally_enabled(*src)) continue;  // [pw-sabotage] 0x10016db5c
-        if (!filter_ok(a.flt, type_name)) continue;
+        if (!filter_ok(a.flt, type_name, l1, l2)) continue;
         double r = f32(a.range);
         if (a.use_range_modifier) r = mod_value(src->mods, KM::TargetRange, r);
         if (d2f(x, y, src->x, src->y) > f32(r * r)) continue;
@@ -586,7 +631,9 @@ void recombine_if_dirty(Ctx& c, Side& side, Tower& t) {
     ModList keep;
     for (auto& m : t.mods)
         if (!m->is_aura) keep.push_back(m);
-    std::vector<ModPair> comb = combine_auras(side, t.x, t.y, t.type_name, t.id);
+    i64 l1, l2;
+    tower_levels(t, &l1, &l2);
+    std::vector<ModPair> comb = combine_auras(side, t.x, t.y, t.type_name, t.id, l1, l2);
     if (!comb.empty()) {
         auto vals = std::make_shared<ModValues>();
         vals->pairs = std::move(comb);
@@ -656,6 +703,17 @@ static bool tower_filter_from(const Val& v, TowerFilter* f) {
         const Val* s = dget(v.d, which == 0 ? k_Include : k_Exclude);
         if (!s || !s->truthy()) continue;
         if (s->t != Val::DICT) return false;
+        const Val* mp = dget(s->d, k_TowerMinPath);
+        if (mp && mp->t != Val::NONE) {  // modifiers.min_path_mask (CreateUpgradeLevelMaskForMinUpgrades)
+            if (mp->t != Val::LIST && mp->t != Val::TUPLE) return false;
+            u32 a = mp->l.size() > 0 ? (u32)(i64)val_num(&mp->l[0], 0.0) & 0xFF : 0;
+            u32 b = mp->l.size() > 1 ? (u32)(i64)val_num(&mp->l[1], 0.0) & 0xFF : 0;
+            u32 mask = 0;
+            for (u32 i = a; i < 5; i++)
+                for (u32 j = b; j < 5; j++) mask |= 1u << (j + 5 * i);
+            (which == 0 ? f->mp_inc : f->mp_exc) = mask;
+            (which == 0 ? f->has_mp_inc : f->has_mp_exc) = true;
+        }
         const Val* tt = dget(s->d, k_TowerType);
         if (!tt || tt->t == Val::NONE) continue;
         if (tt->t != Val::LIST && tt->t != Val::TUPLE) return false;
@@ -746,7 +804,7 @@ bool modnode_from(PyObject* d, TaskNode* n) {
               dk_bool(d, "target_is_wto", &s->target_is_wto) && dk_bool(d, "apply_to_user", &s->apply_to_user) &&
               dk_bool(d, "replaces_level", &s->replaces_level) && dk_bool(d, "stackable", &s->stackable) &&
               dk_bool(d, "term_upg", &s->term_upg) && dk_bool(d, "term_tgt", &s->term_tgt) &&
-              dk_bool(d, "modify_new", &s->modify_new);
+              dk_bool(d, "modify_new", &s->modify_new) && dk_i64(d, "persists", &s->persists);
     if (!ok) return false;
     if (PyObject* mm = PyDict_GetItemString(d, "modify_moving"))  // [package 8] (absent = True)
         if (!as_bool(mm, &s->modify_moving)) return false;
@@ -764,7 +822,7 @@ bool modnode_from(PyObject* d, TaskNode* n) {
 //  duration|None, elapsed, is_aura, use_range_modifier, replaces_level, stackable, terminate_on_upgrade,
 //  terminate_on_target_change, modify_new_towers, apply_to_user, tower_filter, weapon_slot|None, task_path,
 //  created_upgrades, created_targeting, power|None, targets, range_now, modify_moving, src_enabled, target_is_wto,
-//  alive)
+//  alive, persists)
 // ("tower_modifier_round_duration", id, modifier_task, end_round, power, alive, remove_on_round_end)
 bool modtask_from(PyObject* o, Task& task) {
     Seq s(o);
@@ -780,7 +838,7 @@ bool modtask_from(PyObject* o, Task& task) {
         r.power = intern(s[4]);
         return as_bool(s[5], &task.alive) && as_bool(s[6], &r.remove_on_round_end);
     }
-    if (kind != k_tower_modifier || s.size() != 31) {
+    if (kind != k_tower_modifier || s.size() != 32) {
         PyErr_SetString(PyExc_ValueError, "tower modifier task tuple");
         return false;
     }
@@ -829,7 +887,7 @@ bool modtask_from(PyObject* o, Task& task) {
         }
     }
     return as_f64(s[26], &m.range_now) && as_bool(s[27], &m.modify_moving) && as_bool(s[28], &m.src_enabled) &&
-           as_bool(s[29], &m.target_is_wto) && as_bool(s[30], &task.alive);
+           as_bool(s[29], &m.target_is_wto) && as_bool(s[30], &task.alive) && as_i64(s[31], &m.persists);
 }
 
 PyObject* modtask_to(const Task& task) {
@@ -839,13 +897,13 @@ PyObject* modtask_to(const Task& task) {
                              task.alive ? Py_True : Py_False, r.remove_on_round_end ? Py_True : Py_False);
     }
     const ModTask& m = *task.m;
-    PyObject* t = PyTuple_New(31);
+    PyObject* t = PyTuple_New(32);
     auto B = [](bool b) { return PyBool_FromLong(b); };
     auto S = [](int id) { PyObject* o = pystr(id); Py_INCREF(o); return o; };
     PyObject* targets = PyList_New((Py_ssize_t)m.targets.size());
     for (size_t i = 0; i < m.targets.size(); i++)
         PyList_SET_ITEM(targets, (Py_ssize_t)i, Py_BuildValue("(LL)", m.targets[i].first, m.targets[i].second));
-    PyObject* items[31] = {
+    PyObject* items[32] = {
         S(k_tower_modifier), PyLong_FromLongLong(m.id), PyLong_FromLongLong(m.owner_player), S(m.source_name),
         opt_int_py(m.has_src, m.source_tower), PyLong_FromLongLong(m.level), values_to(m.values),
         PyFloat_FromDouble(m.range), val_to_py(m.origin), opt_float_py(m.has_duration, m.duration),
@@ -853,8 +911,9 @@ PyObject* modtask_to(const Task& task) {
         B(m.term_upg), B(m.term_tgt), B(m.modify_new), B(m.apply_to_user), val_to_py(m.tower_filter),
         opt_int_py(m.has_slot, m.weapon_slot), ints_to_tuple(m.task_path), PyLong_FromLongLong(m.created_upgrades),
         S(m.created_targeting), m.power >= 0 ? S(m.power) : (Py_INCREF(Py_None), Py_None), targets,
-        PyFloat_FromDouble(m.range_now), B(m.modify_moving), B(m.src_enabled), B(m.target_is_wto), B(task.alive)};
-    for (int i = 0; i < 31; i++) PyTuple_SET_ITEM(t, i, items[i]);
+        PyFloat_FromDouble(m.range_now), B(m.modify_moving), B(m.src_enabled), B(m.target_is_wto), B(task.alive),
+        PyLong_FromLongLong(m.persists)};
+    for (int i = 0; i < 32; i++) PyTuple_SET_ITEM(t, i, items[i]);
     return t;
 }
 

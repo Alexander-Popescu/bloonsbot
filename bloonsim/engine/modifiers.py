@@ -103,6 +103,9 @@ class TowerModifierTask:
     src_enabled: bool = field(default=True, metadata={"digest": "unless_default"})
     #: TargetIsWeaponTaskOrigin (+0x3e9): the task ends when its last modified tower is removed
     target_is_wto: bool = field(default=False, metadata={"digest": "unless_default"})
+    #: NumPersists (+0x244, ctor -1 @0x100397ec6): AddModifier @0x100398be8 does nothing at 0 and counts down each add
+    #: while > 0 (-1 = no limit)
+    persists: int = field(default=-1, metadata={"digest": "unless_default"})
     kind: str = "tower_modifier"
     alive: bool = True
 
@@ -182,17 +185,43 @@ def value_from_snapshot(snap: tuple[Any, ...], stat: str, base: float) -> float:
     return apply_stack(snap, stat, base)
 
 
+def slot_enabled(tower: "TowerState", slot: int) -> bool:
+    """``CModifierStack::CalculateWeaponSlotEnabled`` @0x1002b7f1a: x = the slot's active byte (+0x10,
+    ``WeaponState.enabled``); per active modifier (level, id order) ``CTowerStatModifier::CalculateWeaponSlotEnabled``
+    @0x1002b6b3e: no weapon in the slot -> false, else the first ``ActiveWeapon`` entry (+0xe8 vector of (slot, bool))
+    naming the slot, else x. CBaseTower::Process stores the result in the weapon's +0x48 before each ProcessWeapon
+    (0x1002b27bf / 0x1002b29ea); GetDrawTargetRange (0x1002b37ba) calls it directly."""
+    ws = tower.weapons[slot] if 0 <= slot < len(tower.weapons) else None
+    if ws is None:
+        return False
+    x = bool(ws.enabled)
+    for m in tower.modifiers:
+        pair = m.values.get("ActiveWeapon")
+        if pair is None:
+            continue
+        for s, e in pair[0]:
+            if int(s) == slot:
+                x = bool(e)
+                break
+    return x
+
+
 def flag_from_snapshot(snap: tuple[Any, ...], flag: str, base: bool) -> bool:
     if not snap:
         return base
     return apply_flag(snap, flag, base)
 
 
+#: Modifier keys whose value is a list of entries, not an (a, b) pair (CTowerFactory::ReadTowerModifier @0x1000a064a)
+LIST_KEYS = ("ActiveWeapon", "EnabledSubtasks")
+
+
 def parse_modifier_values(raw: Mapping[str, Any] | None) -> dict[str, tuple[Any, Any]]:
-    """``Modifier`` dict of a TowerModifier task -> {stat: (a, b)}; non-pair values are kept as (v, v)."""
+    """``Modifier`` dict of a TowerModifier task -> {stat: (a, b)}; non-pair values (and :data:`LIST_KEYS`) are kept
+    as (v, v)."""
     out: dict[str, tuple[Any, Any]] = {}
     for k, v in (raw or {}).items():
-        if isinstance(v, (list, tuple)) and len(v) == 2:
+        if isinstance(v, (list, tuple)) and len(v) == 2 and k not in LIST_KEYS:
             out[k] = (v[0], v[1])
         else:
             out[k] = (v, v)
@@ -255,15 +284,37 @@ def mark_all_dirty(side: "SideState") -> None:
         t.modifiers_dirty = True
 
 
-def _tower_filter_ok(flt: Mapping[str, Any], type_name: str) -> bool:
+def min_path_mask(a: int, b: int) -> int:
+    """``CreateUpgradeLevelMaskForMinUpgrades(uchar a, uchar b)`` @0x1002b649e: the bits ``1 << (j + 5 i)`` of every
+    level pair i >= a, j >= b (both <= 4)."""
+    a, b = int(a) & 0xFF, int(b) & 0xFF
+    return sum(1 << (j + 5 * i) for i in range(a, 5) for j in range(b, 5))
+
+
+def tower_levels(t: "TowerState") -> tuple[int, int]:
+    """The path levels (+0x190, +0x1a0); a placement probe without ``upgrade_seq`` is 0 / 0."""
+    seq = getattr(t, "upgrade_seq", ())
+    return seq.count(0), seq.count(1)
+
+
+def _tower_filter_ok(flt: Mapping[str, Any], type_name: str, levels: tuple[int, int] = (0, 0)) -> bool:
+    """``CTargetingFilter::Filter`` @0x1001609ae on a CTowerTargetingFilter (GetFlags @0x100160810: term 1 the tower
+    type, term 2 ``CreateUpgradeLevelMask(levels) = 1 << (l2 + 5 l1)``). Terms from ``CWeaponFactory::CreateFilterTerms``
+    @0x1000af424: TowerType (term 1) and TowerMinPath (term 2, :func:`min_path_mask`); an Include term passes when
+    ``flags & mask != 0``, an Exclude term when it is 0."""
     if not flt:
         return True
-    inc = (flt.get("Include") or {}).get("TowerType")
-    exc = (flt.get("Exclude") or {}).get("TowerType")
-    if inc is not None and type_name not in inc:
-        return False
-    if exc is not None and type_name in exc:
-        return False
+    bit = 1 << (int(levels[1]) + 5 * int(levels[0]))
+    for key, include in (("Include", True), ("Exclude", False)):
+        part = flt.get(key) or {}
+        tt = part.get("TowerType")
+        if tt is not None and (type_name in tt) != include:
+            return False
+        mp = part.get("TowerMinPath")
+        if mp is not None:
+            mask = min_path_mask(mp[0] if len(mp) > 0 else 0, mp[1] if len(mp) > 1 else 0)
+            if bool(mask & bit) != include:
+                return False
     return True
 
 
@@ -301,10 +352,16 @@ def _candidate_towers(side: "SideState") -> list["TowerState"]:
     return [t for t in side.towers.values() if t.kind not in ("aircraft", "power")]
 
 
-def _add_to_tower(side: "SideState", ctx: "StepContext", task: TowerModifierTask, tower: "TowerState") -> None:
+def _add_to_tower(side: "SideState", ctx: "StepContext", task: TowerModifierTask, tower: "TowerState",
+                  flag: bool = True) -> None:
     """``CApplyTowerModifierTask::AddModifier`` @0x100398be8 (ES §6.2): clear the level first if ReplacesPriorityLevel
     or not Stackable; then add with a fresh global insertion id; the stack change sends CTowerModifierApplied
-    (0x100398d5b, :func:`on_stack_changed`)."""
+    (0x100398d5b, :func:`on_stack_changed`). Nothing when NumPersists (+0x244) is 0. Only with ``flag`` (FireAt and
+    the spawned / modifier-applied handlers pass true; the moved handler passes the event's +0x10, which
+    ``tower_placement::move_tower`` @0x10053a031 sets to 0): FireSubTasks, CTowerModifierApplied, then NumPersists
+    counts down while > 0."""
+    if task.persists == 0:
+        return
     if task.replaces_level or not task.stackable:
         tower.modifiers = [m for m in tower.modifiers if m.level != task.level]
     elif task.power is not None and ctx.unknowns.power_reactivation != "stack":
@@ -316,7 +373,11 @@ def _add_to_tower(side: "SideState", ctx: "StepContext", task: TowerModifierTask
                                     terminate_on_target_change=task.terminate_on_target_change,
                                     task_id=task.id))
     task.targets.append((tower.id, iid))
+    if not flag:
+        return
     on_stack_changed(side, ctx, tower)
+    if task.persists > 0:
+        task.persists -= 1
 
 
 def _remove_from_tower(side: "SideState", ctx: "StepContext", task: TowerModifierTask,
@@ -375,7 +436,7 @@ def on_tower_spawned(side: "SideState", ctx: "StepContext", tower: "TowerState")
             continue
         if not _user_enabled(side, task):
             continue
-        if not _is_in_range(task, at) or not _tower_filter_ok(task.tower_filter, tower.type_name):
+        if not _is_in_range(task, at) or not _tower_filter_ok(task.tower_filter, tower.type_name, tower_levels(tower)):
             continue
         _remove_from_tower(side, ctx, task, tower)
         _add_to_tower(side, ctx, task, tower)
@@ -393,9 +454,9 @@ def on_tower_moved(side: "SideState", ctx: "StepContext", tower: "TowerState") -
             continue
         if not _user_enabled(side, task):
             continue
-        if _is_in_range(task, tower) and _tower_filter_ok(task.tower_filter, tower.type_name):
+        if _is_in_range(task, tower) and _tower_filter_ok(task.tower_filter, tower.type_name, tower_levels(tower)):
             if all(tid != tower.id for tid, _ in task.targets):
-                _add_to_tower(side, ctx, task, tower)
+                _add_to_tower(side, ctx, task, tower, flag=False)  # move_tower's event flag 0
         else:
             _remove_from_tower(side, ctx, task, tower)
 
@@ -435,7 +496,7 @@ def on_stack_changed(side: "SideState", ctx: "StepContext", tower: "TowerState")
             for t in _candidate_towers(side):
                 if t.id == tower.id or t.id in have or not _d2(t.x, t.y, task.origin[0], task.origin[1]) < r2:
                     continue
-                if _tower_filter_ok(task.tower_filter, t.type_name):
+                if _tower_filter_ok(task.tower_filter, t.type_name, tower_levels(t)):
                     _add_to_tower(side, ctx, task, t)
         elif new < old:
             for tid in list(dict.fromkeys(tid for tid, _ in task.targets)):
@@ -452,7 +513,8 @@ def _targets_in_range(side: "SideState", ctx: "StepContext", task: TowerModifier
     +0x128 entries (``CAircraft`` only: AircraftList and launched planes, never sentries, which are tower-manager
     candidates of their own) get the modifier with no range or filter test (0x10039a22e-0x10039a26e). Aircraft are
     always reached (``UnknownsConfig.boosts_affect_aircraft``, CONFIRMED True; ModifyMovingTowers only subscribes to
-    CTowerMovedEvent). NumPersists counting (moot for -1) is not modelled."""
+    CTowerMovedEvent). FireAt stops the loop once NumPersists reaches 0 (after a tower and its aircraft): :func:`_add_to_tower` does
+    nothing then."""
     src = side.towers.get(task.source_tower) if task.source_tower is not None else None
     r = _range_now(side, task)
     r2 = f32(r * r)
@@ -463,7 +525,7 @@ def _targets_in_range(side: "SideState", ctx: "StepContext", task: TowerModifier
     def take(t: "TowerState", filtered: bool = True) -> None:
         if t.id in chosen:
             return
-        if filtered and not _tower_filter_ok(task.tower_filter, t.type_name):
+        if filtered and not _tower_filter_ok(task.tower_filter, t.type_name, tower_levels(t)):
             return
         chosen.add(t.id)
         out.append(t)
@@ -473,7 +535,7 @@ def _targets_in_range(side: "SideState", ctx: "StepContext", task: TowerModifier
     for t in _candidate_towers(side):
         if src is not None and t.id == src.id:
             continue
-        if not _d2(t.x, t.y, ox, oy) < r2 or not _tower_filter_ok(task.tower_filter, t.type_name):
+        if not _d2(t.x, t.y, ox, oy) < r2 or not _tower_filter_ok(task.tower_filter, t.type_name, tower_levels(t)):
             continue
         take(t)
         for cid in t.children:
@@ -522,7 +584,7 @@ def fire_tower_modifier(task: "TaskSpec", tctx: "TaskContext") -> TowerModifierT
         # [WS9] ctor @0x100397f9f: ModifyNewlySpawnedTowers (+0x249) and ModifyMovingTowers (+0x24a) default true
         modify_new_towers=bool(p.get("ModifyNewlySpawnedTowers", True)), apply_to_user=bool(apply_to_user),
         modify_moving=bool(p.get("ModifyMovingTowers", True)),
-        target_is_wto=bool(p.get("TargetIsWeaponTaskOrigin", False)),
+        target_is_wto=bool(p.get("TargetIsWeaponTaskOrigin", False)), persists=int(p.get("NumPersists", -1)),
         tower_filter=dict(p.get("TargetingFilter") or {}), weapon_slot=tctx.weapon_slot, task_path=tctx.path,
         created_upgrades=len(src.upgrade_seq) if src is not None else 0,
         created_targeting=src.targeting if src is not None else "", power=power,
@@ -585,7 +647,7 @@ def _changes_stat(stat: str, pair: tuple[Any, Any]) -> bool:
 
 
 def combine_auras(side: "SideState", ctx: "StepContext | None", x: float, y: float, type_name: str | None,
-                  exclude_source: int | None) -> dict[str, tuple[Any, Any]]:
+                  exclude_source: int | None, levels: tuple[int, int] = (0, 0)) -> dict[str, tuple[Any, Any]]:
     """``CTowerManager::CombineModifiers`` for a point: per carried stat, the first aura (task order) in range that
     changes it (ES §6.2). Range: ``d^2 <= Mod.TargetRange(Range)^2`` with the source tower's stack when
     UseRangeModifier."""
@@ -606,7 +668,7 @@ def combine_auras(side: "SideState", ctx: "StepContext | None", x: float, y: flo
 
             if not functionally_enabled(src):
                 continue
-        if type_name is not None and not _tower_filter_ok(a.tower_filter, type_name):
+        if type_name is not None and not _tower_filter_ok(a.tower_filter, type_name, levels):
             continue
         r = f32(a.range)
         if a.use_range_modifier:
@@ -631,7 +693,8 @@ def recombine_if_dirty(side: "SideState", gd: "GameData", ctx: "StepContext", to
     if not tower.modifiers_dirty:
         return
     keep = [m for m in tower.modifiers if not m.is_aura]
-    combined = combine_auras(side, ctx, tower.x, tower.y, tower.type_name, exclude_source=tower.id)
+    combined = combine_auras(side, ctx, tower.x, tower.y, tower.type_name, exclude_source=tower.id,
+                             levels=tower_levels(tower))
     if combined:
         keep.append(ModifierInstance(insertion_id=0, level=AURA_PRIORITY_LEVEL, source="aura", values=combined,
                                      is_aura=True))

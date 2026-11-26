@@ -43,6 +43,7 @@ import numpy as np
 
 from bloonsim import constants as C
 from bloonsim import core as _core
+from bloonsim.f32 import f32
 
 if TYPE_CHECKING:
     from bloonsim.data.gamedata import GameData
@@ -368,11 +369,6 @@ def direction(h: float) -> tuple[float, float]:
     return math.sin(h), -math.cos(h)
 
 
-def _angle_diff(a: np.ndarray | float, b: float) -> Any:
-    d = (np.asarray(a) - b + math.pi) % (2 * math.pi) - math.pi
-    return np.abs(d)
-
-
 def find_target(side: "SideState", gd: "GameData", ctx: "StepContext", rows: np.ndarray, mode: str,
                 origin: tuple[float, float], facing: float = 0.0, arc: float = 0.0) -> int | None:
     """Return one bloon id (or None) for ``mode``. ``rows`` are eligible rows in scan order (already range-tested,
@@ -403,14 +399,29 @@ def find_target(side: "SideState", gd: "GameData", ctx: "StepContext", rows: np.
         best = np.lexsort((np.arange(rows.size), d2e, -rbe))[0]
         return int(b.id[rows[best]])
     if mode == "Arc":
-        hs = np.arctan2(b.x[rows].astype(np.float64) - origin[0], -(b.y[rows].astype(np.float64) - origin[1]))
-        off = _angle_diff(hs, facing)
-        ok = off < arc / 2.0  # [RE-AIR] CONFIRMED 0x1002b3441: best starts at Arc/2, a bloon wins when best > |diff|
-        if not ok.any():
-            return None
-        cand = np.flatnonzero(ok)
-        best = cand[np.argmin(off[cand])]
-        return int(b.id[rows[best]])
+        # CBaseTower::FindTarget @0x1002b338c (mode 256), float32 throughout: best = Mod.WeaponTargetingArc(weapon
+        # +0xd8 * 2) * 0.5 with +0xd8 = f32(TargetingArc) * 0.5 (CWeaponFactory::Create; no 6.24 modifier sets
+        # WeaponTargetingArc), facing v = DegToRad(rot - 90) (= heading - pi/2); per bloon in scan order: a =
+        # f32(atan2(f32(by - y), f32(bx - x))), + 2pi when < 0, d = a - v wrapped into [-pi, pi] by fmodf; the bloon
+        # wins when best > |d| (the first of equal ones)
+        pi_f, tau_f = f32(math.pi), f32(2.0 * math.pi)
+        v = f32(facing - math.pi / 2.0)
+        best_d = f32(f32(arc) * 0.5)
+        ox, oy = f32(origin[0]), f32(origin[1])
+        pick = None
+        for k, r in enumerate(rows):
+            a = f32(math.atan2(f32(float(b.y[r]) - oy), f32(float(b.x[r]) - ox)))
+            if a < 0.0:
+                a = f32(a + tau_f)
+            d = f32(a - v)
+            if d > pi_f:
+                d = f32(f32(math.fmod(f32(d + pi_f), tau_f)) - pi_f)
+            elif d < -pi_f:
+                d = f32(f32(math.fmod(f32(d - pi_f), tau_f)) + pi_f)
+            if best_d > abs(d):
+                best_d = abs(d)
+                pick = k
+        return None if pick is None else int(b.id[rows[pick]])
     ctx.report_unimplemented(f"target_mode:{mode}")
     return None
 

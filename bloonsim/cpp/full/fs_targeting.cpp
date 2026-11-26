@@ -756,19 +756,25 @@ i64 find_target(Ctx& c, Side& side, const std::vector<i64>& rows, int mode, doub
         return b.id[rows[best]];
     }
     if (mode == K2::Arc) {
-        // hs = arctan2(x - ox, -(y - oy)) (float64); off = |((hs - facing + pi) % 2pi) - pi|; ok = off < arc / 2
-        bool any = false;
-        size_t best = 0;
-        double bo = 0;
+        // targeting.find_target Arc (CBaseTower::FindTarget @0x1002b338c, float32): best = f32(TargetingArc) * 0.5;
+        // v = heading - pi/2; a = f32(atan2(dy, dx)) (+ 2pi when < 0), d = a - v wrapped by fmodf; best > |d| wins
+        const float pi_f = (float)PI_D, tau_f = (float)(2.0 * PI_D);
+        const float v = (float)(facing - PI_D / 2.0);
+        float bd = (float)arc * 0.5f;
+        const float fx = (float)ox, fy = (float)oy;
+        i64 pick = -1;
         for (size_t k = 0; k < rows.size(); k++) {
             i64 i = rows[k];
-            double hs = std::atan2((double)b.x[i] - ox, -((double)b.y[i] - oy));
-            double off = std::fabs(py_mod(hs - facing + PI_D, 2 * PI_D) - PI_D);
-            if (!(off < arc / 2.0)) continue;
-            if (!any || off < bo) { any = true; best = k; bo = off; }
+            float dy = b.y[i] - fy, dx = b.x[i] - fx;
+            float a = (float)std::atan2((double)dy, (double)dx);
+            if (a < 0.0f) a = a + tau_f;
+            float d = a - v;
+            if (d > pi_f) d = std::fmod(d + pi_f, tau_f) - pi_f;
+            else if (d < -pi_f) d = std::fmod(d - pi_f, tau_f) + pi_f;
+            if (bd > std::fabs(d)) { bd = std::fabs(d); pick = (i64)k; }
         }
-        if (!any) return -1;
-        return b.id[rows[best]];
+        if (pick < 0) return -1;
+        return b.id[rows[(size_t)pick]];
     }
     // unknown mode
     c.report(K::unimplemented, intern("target_mode:" + str_of(mode)));

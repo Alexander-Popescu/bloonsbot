@@ -1253,7 +1253,7 @@ void aircraft_ability_slots(const TowerSpec& ts, std::vector<i64>& out) {
 
 static bool ability_ready_c(const Tower& t, i64 slot) {
     return slot >= 0 && slot < (i64)t.weapons.size() && t.weapons[(size_t)slot].present &&
-           t.weapons[(size_t)slot].phase == WP_IDLE && t.weapons[(size_t)slot].enabled;
+           t.weapons[(size_t)slot].phase == WP_IDLE && slot_enabled(t, slot);
 }
 
 // [sim-chinook-ability] abilities.aircraft_user: a tower whose own spec has no ability fires the ability of its live
@@ -1300,8 +1300,7 @@ static ActionRes do_ability(Ctx& c, const PendingAction& a) {
     }
     const TowerSpec& ts = *tsp;
     if (stat_truthy(c.s.players[p].stats, KA::abilities_blocked)) return reject(c, a, KA::R_ABILITIES_BLOCKED);
-    bool ready = slot >= 0 && slot < (i64)t->weapons.size() && t->weapons[(size_t)slot].present &&
-                 t->weapons[(size_t)slot].phase == WP_IDLE && t->weapons[(size_t)slot].enabled;
+    bool ready = ability_ready_c(*t, slot);
     if (!t->enabled || !ready) return reject(c, a, KA::R_ABILITY_NOT_READY);
     int sub = sub_use_ability(c, a, *t, slot);  // package 7: Overclock tap / pick / target (fs_subtowers.cpp)
     if (sub >= 0) return reject(c, a, sub);

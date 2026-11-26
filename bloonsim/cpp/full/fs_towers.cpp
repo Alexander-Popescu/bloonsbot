@@ -78,7 +78,7 @@ void run_weapon_slots(Tower& t, const TowerSpec& ts, std::vector<i64>& res, int 
         i64 p = dget(t.flags, K2::seq_pos)->l[g].i;
         i64 s = grp[(size_t)(((p % n) + n) % n)];
         if (s < 0 || s >= (i64)t.weapons.size() || !t.weapons[(size_t)s].present) continue;
-        bool enabled = t.weapons[(size_t)s].enabled;
+        bool enabled = slot_enabled(t, s);
         int fired = run(s);
         if (fired < 0) return;
         const WeaponSt& ws = t.weapons[(size_t)s];
