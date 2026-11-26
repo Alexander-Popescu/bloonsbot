@@ -121,18 +121,20 @@ is_flag_pair = _is_flag_pair  # public name (match.tower_price)
 
 def apply_stack(mods: Iterable[ModifierInstance], stat: str, base: float) -> float:
     """Evaluate ``stat`` through ``mods`` (already in level, insertion order): ``x = x*a + b`` per modifier, float32
-    after every operation; integer stats are truncated after each step (ES §5.4, §5.6, §6.2)."""
+    after every operation; integer stats are truncated after each step (ES §5.4, §5.6, §6.2).
+    ``CTowerStatModifier::Calculate*`` @0x1002b690c..0x1002b6cc8: a and b are the float32 fields ReadTowerModifier
+    stored (``Read<float>``), so the JSON values are rounded to float32 first."""
     x = base
     is_int = stat in MODIFIER_INT_STATS
     for m in mods:
         pair = m.values.get(stat)
         if pair is None or _is_flag_pair(pair):
             continue
-        a, b = pair
+        a, b = f32(float(pair[0])), f32(float(pair[1]))
         if is_int:
-            x = int(math.trunc(f32(f32(x * float(a)) + float(b))))
+            x = int(math.trunc(f32(f32(x * a) + b)))
         else:
-            x = f32(f32(x * float(a)) + float(b))
+            x = f32(f32(x * a) + b)
     return x
 
 
@@ -574,11 +576,11 @@ def process_tower_modifier_task(side: "SideState", gd: "GameData", ctx: "StepCon
 def _changes_stat(stat: str, pair: tuple[Any, Any]) -> bool:
     """[RE-UPG] CONFIRMED CTowerManager::CombineModifiers @0x10016d59c: a modifier "changes" a numeric stat when
     ``|f(100) - 100| > 0.01``, f = its own calc (``x*a + b``; PoppingPower as an int)."""
-    a, b = pair
+    a, b = f32(float(pair[0])), f32(float(pair[1]))  # the float32 fields (apply_stack)
     if stat in MODIFIER_INT_STATS:
-        v = float(int(math.trunc(f32(f32(100 * float(a)) + float(b)))))
+        v = float(int(math.trunc(f32(f32(100 * a) + b))))
     else:
-        v = f32(f32(100.0 * float(a)) + float(b))
+        v = f32(f32(100.0 * a) + b)
     return abs(v - 100.0) > 0.01
 
 

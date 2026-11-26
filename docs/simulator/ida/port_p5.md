@@ -130,3 +130,46 @@ has Range 0); NumPersists (DoubleRange / EvilTemple only, both 10 with ApplyToUs
 HandleEvent(CWeaponTasksTerminatedEvent) @0x100399dd4 (drops terminated tasks from the sub-task list +0x400) and
 FireSubTasks @0x100398f36 (+0x3e8) and Terminate @0x10039a506 (+0xf0 = 1; with Stackable false it also terminates the
 sub-tasks): no TowerModifier of the 6.24 data has sub-tasks, so Terminate is `alive = False`.
+
+## CTowerStatModifier and CModifierStack
+
+- CTowerStatModifier ctor @0x1002b64fa / @0x1002b65b0: active +0x8 = 1, every (a, b) pair (1, 0), target mode +0xb0 =
+  0, the flag overrides off (IsEnabled +0xd0 override 0 / value 1). The per-stat calcs are `f32(f32(x * a) + b)` on the
+  float32 fields: Cost @0x1002b690c (+0x20), TargetRange @0x1002b6920, FireDelay @0x1002b6934, Cooldown @0x1002b6948,
+  CashPerPop @0x1002b6a48, AbilityCooldown @0x1002b695c, ProjectileLifetime @0x1002b6970, ProjectileCutOff
+  @0x1002b6984, StatusDuration @0x1002b6998, StatusSpeedScale @0x1002b69ac, WeaponTargetingArc @0x1002b69c0,
+  AircraftSpeed @0x1002b69da, ProjectileSpeed @0x1002b69f4, PlacementWidth @0x1002b6c94, PlacementHeight
+  @0x1002b6cae; the integer ones truncate the float result: PoppingPower @0x1002b6a0e, MotionCurveLoops
+  @0x1002b6a5c, FireCount @0x1002b6a7c and CollectableMoney @0x1002b6cc8 (x converted from int first); TargetMode
+  @0x1002b6a9e: the modifier's mode when non-zero, else x; the flags `value if override else x`: CanPopAllBloons
+  @0x1002b6ace, IsEnabled @0x1002b6cea, IsFunctionallyEnabled @0x1002b6d08.
+- CModifierStack: ctor @0x1002b6d26 (empty level vector), SetUserTower @0x1002b6d62, SubscribeToEvents @0x1002b6d6c
+  (CTowerRemovedEvent / CTowerSpawnedEvent -> HandleEvent @0x1002b8592 / @0x1002b8648: UpdateActivity on every
+  modifier, which ActiveTowerRequirement drives and no 6.24 file sets, so every modifier stays active),
+  IsPriorityLevelEmpty @0x1002b6f1e, RemoveModifier @0x1002b6f58 (the (level, id) node), RemoveAllModifiers
+  @0x1002b7020, RemoveModifiersAtPriority @0x1002b705c (the level's map cleared). The Calculate* walk the levels in
+  order and each level's map in id (insertion) order, applying an active modifier's calc: AbilityCooldown
+  @0x1002b7300, ProjectileLifetime @0x1002b7394, ProjectileCutOff @0x1002b7428, StatusDuration @0x1002b74c6,
+  StatusSpeedScale @0x1002b7564, WeaponTargetingArc @0x1002b7602, AircraftSpeed @0x1002b76a0, CashPerPop
+  @0x1002b77dc, PlacementWidth @0x1002b80e2, PlacementHeight @0x1002b8180 (float, as above), MotionCurveLoops
+  @0x1002b79dc (int truncation per step), TargetMode @0x1002b7b3e (the last non-zero mode), IsEnabled @0x1002b82ce and
+  IsFunctionallyEnabled @0x1002b837c (override / value bytes). Sim `engine/modifiers.apply_stack` / `apply_flag`
+  (`_insert`: level, insertion id order), `fs_modifiers.cpp apply_stack`.
+  Changed: the sim multiplied by the JSON double of a and added the double of b; the game's a and b are float32
+  (`CTowerFactory::ReadTowerModifier`, `Read<float>`), so `x * a` differed in the last bit for pairs such as 0.833333
+  or 1.17647. Now `f32(a)`, `f32(b)` in `modifiers.apply_stack` / `_changes_stat` and `fs_modifiers.cpp apply_stack` /
+  `changes_stat` (the purchase price, `match.tower_price` / `fs_actions.cpp tower_price`, already did). No 6.24
+  Modifier sets MotionCurveLoops, TargetMode, IsEnabled, AircraftSpeed, the placement sizes, StatusDuration /
+  StatusSpeedScale or WeaponTargetingArc.
+
+## Not done (found in this pass, not modelled)
+
+- The `ActiveWeapon` (weapon slot overrides, CModifierStack::CalculateWeaponSlotEnabled @0x1002b7f1a /
+  CTowerStatModifier::CalculateWeaponSlotEnabled @0x1002b6b3e) and `EnabledSubtasks` (CalculateSubtaskEnabled
+  @0x1002b6bb0, HasEnabledSubTasksModifiers @0x1002b842a / @0x1002b84ac, HasDisabledSubTasksModifiers @0x1002b84c4 /
+  @0x1002b8546) Modifier keys: no sim code reads them. 6.24 data: DartMonkey/SuperMonkeyFanClub.weapon (`ActiveWeapon`
+  [[0, false], [1, true], [2, true]]: the affected dart monkeys switch weapons for 15 s) and SuperMonkey/EvilTemple.weapon
+  (`EnabledSubtasks`).
+- The TowerModifier TargetingFilter key `TowerMinPath` (SuperMonkeyFanClub: Exclude [3, 0]): `_tower_filter_ok` /
+  `filter_ok` read only TowerType.
+- NumPersists of a TowerModifier (AddModifier stops at 0): SuperMonkeyFanClub 7, EvilTemple 10, DoubleRange 10.

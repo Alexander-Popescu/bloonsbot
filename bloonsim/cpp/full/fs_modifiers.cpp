@@ -51,8 +51,9 @@ static double apply_stack(const ModList& mods, int stat, double base) {
     for (auto& m : mods) {
         const ModPair* p = m->values ? m->values->get(stat) : nullptr;
         if (!p || p->flag) continue;
-        if (is_int) x = (double)py_int(f32(f32(x * p->fa) + p->fb));
-        else x = f32(f32(x * p->fa) + p->fb);
+        // CTowerStatModifier::Calculate*: a and b are float32 fields (modifiers.apply_stack)
+        if (is_int) x = (double)py_int(f32(f32(x * f32(p->fa)) + f32(p->fb)));
+        else x = f32(f32(x * f32(p->fa)) + f32(p->fb));
     }
     return x;
 }
@@ -542,8 +543,8 @@ void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t) {
 // [RE-UPG] CTowerManager::CombineModifiers @0x10016d59c: a modifier "changes" a numeric stat when |f(100) - 100| > 0.01
 static bool changes_stat(int stat, const ModPair& p) {
     double v;
-    if (is_int_stat(stat)) v = (double)py_int(f32(f32(100.0 * p.fa) + p.fb));
-    else v = f32(f32(100.0 * p.fa) + p.fb);
+    if (is_int_stat(stat)) v = (double)py_int(f32(f32(100.0 * f32(p.fa)) + f32(p.fb)));
+    else v = f32(f32(100.0 * f32(p.fa)) + f32(p.fb));
     return std::fabs(v - 100.0) > 0.01;
 }
 
