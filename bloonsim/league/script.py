@@ -23,8 +23,9 @@ the first call the cash covers it (an item refused is issued again; one with no 
   most RBE (ties: the cheaper).
 
 ``eco``: ``{"send": S or "auto", "above": X, "from": R0, "to": R1}``: in rounds R0 (default 1) to R1 (default
-99), while no ``sends`` item is waiting, one send of S (``auto``: ``plan.eco_set``) at every call the queue has room
-and the cash after it stays above X (default 0).
+99), while no ``sends`` item and no build item due is waiting, one send of S (``auto``: ``plan.eco_set``) at every
+call the queue has room and the cash after it stays above X (default 0). ``stats()`` notes every all-in (its
+actions, RBE, cost and the cash) or that no rush row was found.
 
 Sends go out as the queue takes them (its room counted with our sends on their way) and while the cash, less the
 cost of our actions on their way, pays them; a refused send is not issued again.
@@ -125,7 +126,12 @@ class ScriptPlayer:
             if it.get("all_in"):
                 rows = R.rushes(st, me, gd, max(0.0, cash))
                 if rows:
-                    self.stream += max(rows, key=lambda x: (x[1], -x[2]))[3]
+                    best = max(rows, key=lambda x: (x[1], -x[2]))
+                    self.stream += best[3]
+                    self.notes.append(f"r{rnd} all-in: {len(best[3])} actions, rbe {best[1]:.0f}, cost {best[2]:.0f}, "
+                                      f"cash {cash:.0f}")
+                else:
+                    self.notes.append(f"r{rnd} all-in: no rush row for cash {cash:.0f}")
             else:
                 a = SendBloons(str(it["send"]), camo=bool(it.get("camo")), regrow=bool(it.get("regrow")))
                 self.stream += [a] * int(it.get("n", 1))
@@ -137,7 +143,8 @@ class ScriptPlayer:
             out.append(a)
             cash, room = cash - c, room - (type(a).__name__ == "SendBloons")
         eco = self.spec.get("eco")
-        if eco and not self.stream and room > 0 and int(eco.get("from", 1)) <= rnd <= int(eco.get("to", 99)):
+        due = self.i < len(build) and rnd >= int(build[self.i].get("round", 0))  # a build item waiting for cash
+        if eco and not self.stream and not due and room > 0 and int(eco.get("from", 1)) <= rnd <= int(eco.get("to", 99)):
             name = P.eco_set(st, me, gd) if eco.get("send", "auto") == "auto" else str(eco["send"])
             if name is not None and cash - cost(SendBloons(name)) > float(eco.get("above", 0)):
                 out.append(SendBloons(name))

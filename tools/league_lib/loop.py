@@ -731,7 +731,9 @@ def main(argv: list | None = None) -> int:
             p.add_argument("--generations", type=int, default=1)
             p.add_argument("--max-round", type=int, default=8,
                            help="the last round of the exact checks and of an opponent without its own max_round")
-            p.add_argument("--margin", type=float, default=0.0)
+            # the larger sd of the champion's within-spare scores over engine seeds 0, 4, 8, 12, 16 (a host, left,
+            # snowy_castle): allin6_bot 540 (17238, 17198, 18152), pure_eco 0 (15826.4 three times)
+            p.add_argument("--margin", type=float, default=540.0)
             p.add_argument("--arena", default="league_lib.arena:play")
             p.add_argument("--dry", action="store_true", help="print the games to play next, play none")
     a = ap.parse_args(argv)
