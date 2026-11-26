@@ -16,7 +16,9 @@ JSON (no times). ``--rush B``: on the first map side, P2's round-3 rushes of bud
 and with ``--prefix FILE`` (a search result, or a plan file of ``decision_core/plans``: its plan of the side;
 without it S1 is the prefix) the prefix, each with two economy items (:func:`plus2`), and the prefix's items
 bought by round K's start with its next two (:func:`next2`, named prefix next2); ``--seed FILE``: also another map side's result moved here as ``search-one --seed``
-values it (named seed);
+values it (named seed); ``--jitter``: in place of those plans, at K = 1 the ``--prefix`` plan (named win) and P2,
+at K > 1 prefix+2, each with its variants (:func:`jitter`: spots moved 1-2 px, eco targets one step up and down) and
+their spread (:func:`spread`: value, each game's economy, dollars per tick of round length, two fixed-tick readings);
 per rush game also the sends taken from the rush round's start and their dollars against what BlueGroup1 would
 land (:func:`traced`), flagged against the recorded median (:func:`rush_refs`, its table printed first). ``--why``: the first plan only, each round's last seen fields.
 
@@ -202,6 +204,84 @@ def mirrored(g, d):
     return plan, "\n".join(lines)
 
 
+def jitter(g, plans: dict) -> dict:
+    """``--jitter``: each plan, then its variants: each jittered tower (K = 1: the first buy of each list; K > 1:
+    the buys not in the prefix, ``g.prev``) moved by 1 and 2 pixels in each direction (its upgrades with it), and
+    the jittered eco items (K = 1: all; K > 1: those not in the prefix) one ``ECO_STEP`` up and down."""
+    import dataclasses
+
+    from bloonsim.decision_core.plan import Plan
+
+    from ladder_lib import search as S
+
+    out = {}
+    for name, p in plans.items():
+        out[name] = p
+        new = [s for s in p.all if g.k == 1 or s not in g.prev.all]
+        buys = [next(s for s in lst if s.kind == "buy") for lst in (p.economy, p.defence)
+                if any(s.kind == "buy" for s in lst)] if g.k == 1 else [s for s in new if s.kind == "buy"]
+        for b in buys:
+            for dx, dy in ((1, 0), (2, 0), (-1, 0), (-2, 0), (0, 1), (0, 2), (0, -1), (0, -2)):
+                out[f"{name} {b.tower[:6]} {dx:+d},{dy:+d}"] = S.move(p, (b.tower, b.spot),
+                                                                         (b.spot[0] + dx, b.spot[1] + dy))
+        for d in (S.ECO_STEP, -S.ECO_STEP):
+            f = lambda s: dataclasses.replace(s, income=s.income + d) if s.kind == "eco" and s in new else s  # noqa: E731
+            out[f"{name} eco {d:+.0f}"] = Plan(tuple(map(f, p.economy)), p.defence)
+    return out
+
+
+def spread(plans: list, k: int) -> str:
+    """``--jitter``'s summary per plan and its variants: per variant the value and per game its economy, lives lost
+    and round lengths; the spread (min, max, standard deviation) of the value and each game's economy (variants
+    with a life past the spare or dead left out); per game the economy against the ticks to round K+2's end
+    (dollars per tick, correlation); and two fixed-tick readings at the game's earliest round-K+2 end among the
+    variants (T): the last economy sample at or before T, the mean of the samples to T (the value's rule cut at T),
+    each per game and as the mean of the three games."""
+    def st(xs):
+        return f"min {min(xs):.0f} max {max(xs):.0f} range {max(xs) - min(xs):.0f} sd {statistics.pstdev(xs):.0f}" \
+            if xs else "-"
+
+    by: dict = {}
+    for name, v, _w, _s, _f, games in plans:
+        by.setdefault(name.split(" ")[0], []).append((name, v, games))
+    out = []
+    for base, rows in by.items():
+        out += [f"\n### {base} and {len(rows) - 1} variants (K={k})",
+                "| plan | value | " + " | ".join(f"{x['name']}: eco, lost, rounds" for x in rows[0][2]) + " |",
+                "|---|---|" + "---|" * len(rows[0][2])]
+        out += [f"| {n} | {v:.0f} | " + " | ".join(f"{x['eco']:.0f}, {x['lost']}, {'/'.join(map(str, x['rounds']))}"
+                                                  for x in gs) + " |" for n, v, gs in rows]
+        out.append(f"value ({sum(v > -1e6 for _n, v, _g in rows)} of {len(rows)} within the spare): "
+                   f"{st([v for _n, v, _g in rows if v > -1e6])}")
+        ok = [(n, v, gs) for n, v, gs in rows if not any(x["dead"] for x in gs)]  # the games' stats: alive
+        out.append(f"mean of the three games' economy ({len(ok)} alive): "
+                   f"{st([statistics.mean(x['eco'] for x in gs) for _n, _v, gs in ok])}")
+        at, upto = [[] for _ in ok], [[] for _ in ok]
+        for j, x0 in enumerate(rows[0][2]):
+            ecos, ticks = [gs[j]["eco"] for _n, _v, gs in ok], [sum(gs[j]["rounds"]) for _n, _v, gs in ok]
+            ends = [gs[j]["tick"] for _n, _v, gs in ok]
+            line = f"{x0['name']}: eco {st(ecos)}; ticks to r{k + 2}'s end {st(ticks)}"
+            for what, xs in ((f"r{k + 2}'s end", ticks), ("the game's end tick", ends)):
+                if len(set(xs)) > 1:
+                    sl = statistics.linear_regression(xs, ecos).slope
+                    line += f"; ${sl:.2f} per tick of {what} (r {statistics.correlation(xs, ecos):.2f})"
+            line += f"; the game's end tick {st(ends)}"
+            sm = [gs[j].get("samples") or [] for _n, _v, gs in ok]
+            if all(s and s[0][0] is not None for s in sm):
+                t = min(s[0][0] + gs[j]["rounds"][-1] for s, (_n, _v, gs) in zip(sm, ok))
+                a = [[e for tk, e in s if tk <= t][-1] for s in sm]
+                u = [statistics.mean(e for tk, e in s if tk <= t) for s in sm]
+                for i in range(len(ok)):
+                    at[i].append(a[i])
+                    upto[i].append(u[i])
+                line += f"; at fixed t{t}: sample {st(a)}, mean to it {st(u)}"
+            out.append(line)
+        if ok and all(len(x) == len(rows[0][2]) for x in at):
+            out.append(f"value at the fixed ticks: last sample {st([statistics.mean(x) for x in at])}; "
+                       f"mean to it {st([statistics.mean(x) for x in upto])}")
+    return "\n".join(out)
+
+
 def next2(g):
     """The prefix's items bought by round K's start (``g.frozen``) and its next two (economy, then defence); fewer
     than two left: those and :func:`plus2`'s two."""
@@ -219,10 +299,19 @@ def traced(S, info: list) -> None:
     sends the queue takes, their dollars, lives on the standing board) (in ``info``, in call order)."""
     from bloonsim.decision_core import plan as P
 
-    end0, rush0 = S.Game.end, S.Game.rush
+    end0, rush0, eco0 = S.Game.end, S.Game.rush, S.Game.eco
+
+    class At(float):
+        """An economy figure that carries the tick it was read at."""
+
+    def eco(self, r):
+        v = At(eco0(self, r))
+        v.tick = int(r.tick)
+        return v
 
     def end(self, g, name, said, lives0, samples):
         d = end0(self, g, name, said, lives0, samples)
+        d["samples"] = [(getattr(v, "tick", None), round(float(v), 1)) for v in samples]
         d["his_inc"] = float(g.income(S.HIM))
         d["his_sent"] = [(int(x.tick), str(x.action.bloonset), float((x.info or {}).get("cost", 0)))
                          for x in g.state.action_results if int(x.player) == S.HIM and x.accepted
@@ -235,7 +324,7 @@ def traced(S, info: list) -> None:
                          cands=[(c["tag"], c["words"], c["taken"], c["dollars"], c["lives"]) for c in cands]))
         return said, cands
 
-    S.Game.end, S.Game.rush = end, rush
+    S.Game.end, S.Game.rush, S.Game.eco = end, rush, eco
 
 
 def clocked(S, seen: dict) -> None:
@@ -295,7 +384,7 @@ def task(job: tuple) -> dict:
     import plan_vs_pros as PV
     from ladder_lib import search as S
 
-    mp, side, shape, where, profile, k, prefix, why, seed, mirror = job
+    mp, side, shape, where, profile, k, prefix, why, seed, mirror, jit = job
     out = {"map": mp, "side": side, "k": k, "plans": []}
     try:
         t0 = time.perf_counter()
@@ -328,6 +417,9 @@ def task(job: tuple) -> dict:
             plans["seed"] = S.after_base(g, S.seeded(g, d))
             if mirror and side != "left":
                 plans["mirrored"], out["mirror"] = mirrored(g, d)
+        if jit:  # K = 1: the prefix (named win) and P2; K > 1: prefix+2; each with its variants
+            plans = jitter(g, {"prefix+2": plans["prefix+2"]} if k > 1 else
+                           {**({"win": pre} if pre is not None else {}), "P2": fixed(g)["P2"]})
         info: list = []
         traced(S, info)
         if why:
@@ -521,6 +613,8 @@ def main() -> int:
     ap.add_argument("--mirror", action="store_true", help="with --seed, on a side but left: also the seed moved to "
                     "the left side passed through search.other_side (named mirrored), its spots printed")
     ap.add_argument("--why", action="store_true", help="the first plan only, with each round's last fields (clocked)")
+    ap.add_argument("--jitter", action="store_true", help="K = 1: the --prefix plan (win) and P2, K > 1: prefix+2, "
+                    "each with spots moved 1-2 px and eco targets one step up and down (jitter()), and the spread")
     ap.add_argument("--out", default=None, help="also write everything printed (and errors) to this file")
     a = ap.parse_args()
     if a.out:
@@ -546,7 +640,7 @@ def main() -> int:
         g = game(maps[0], a.side[0])
         return rush(g, fixed(g)["P2"], a.rush)
     dump = []
-    jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why, a.seed, a.mirror)
+    jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why, a.seed, a.mirror, a.jitter)
             for m in maps for s in a.side if PV.seats(m, s)]
     by, _nrec, fail = SF.recorded_rounds()
     print(f"{len(jobs)} map sides: " + " ".join(f"{m}:{s}" for m, s, *_ in jobs), flush=True)
@@ -605,6 +699,8 @@ def main() -> int:
                       flush=True)
             for s in res.get("profile") or ():
                 print(s, flush=True)
+            if a.jitter:
+                print(spread(res["plans"], a.k), flush=True)
             fl = flags(res, med, fail)
             flagged += [f"{mp} {side}: {f}" for f in fl]
             print("flags: " + ("; ".join(fl) or "none"), flush=True)
