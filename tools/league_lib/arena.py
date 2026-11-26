@@ -1,4 +1,4 @@
-"""The arena: one engine game between two player specs, both thinking live, from tick 0 (freeze check).
+"""The arena: one engine game between two player specs, both thinking live, from tick 0.
 
     tools/league.py game --a <spec.json | FILE#NAME | bot> --b <...> --map M --seed N [N ...] [--max-round R]
 
