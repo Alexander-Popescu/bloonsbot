@@ -49,13 +49,18 @@ bool sub_tick_lifetime(Ctx& c, Side& side, Tower& t) {
             return false;
         }
     }
+    sub_tick_round_lifetime(side, t);
+    return true;
+}
+
+// towers.tick_round_lifetime: TowerLifetime (CreateTower only): CCreateTowerTask::Process @0x1003b8db4 (whether the
+// tower is enabled or not) / CBaseTower::Process @0x1002b2658 set the remove flag +0x184 at <= 0; the tower's Process
+// still runs, process_towers removes it after
+void sub_tick_round_lifetime(Side& side, Tower& t) {
     if (t.sub.has_rlife && lifetime_runs(side)) {
-        // TowerLifetime (CreateTower only): CCreateTowerTask::Process @0x1003b8db4 / CBaseTower::Process @0x1002b2658
-        // set the remove flag +0x184 at <= 0; the tower's Process still runs, process_towers removes it after
         t.sub.rlife = f32(t.sub.rlife - DT);
         if (t.sub.rlife <= 0.0) dset(t.flags, K2::sold, Val::bo(true));
     }
-    return true;
 }
 
 bool sub_pending(const Tower& t) {
