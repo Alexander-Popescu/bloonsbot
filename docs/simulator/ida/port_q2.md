@@ -69,3 +69,43 @@ Sim before:
 Not state: id +10000 (the ids are the sim's own), colour, range indicator, +0x240 (CWeapon::RegisterSpecialAbility's
 test), the sub-tasks (6.24: an Effect without tasks in both files, MonkeyEngineer/SpawnTurret.weapon and
 NinjaMonkey/ShadowDouble.weapon).
+
+## Status effects
+
+- CStunStatusEffect: ctor @0x1001f4402 (forwarder @0x1001f4490) = CModifySpeedStatusEffect(type 0x40, speed 0.0,
+  duration, layers, filter, keep false), duration = remaining. Process @0x1001f478e: remaining -= dt, <= 0 -> expired
+  (+0x58). GetCopy @0x1001f4728: new Stun(duration +0x14, layers +0x68, filter), CopyTo, remaining +0x18 copied.
+  Apply @0x1001f4532 / Remove @0x1001f47fa: the confused sprite only. Sim: generic StatusInstance
+  (`status._process_one`, `_copy_for_child`), the stop from type 0x40 in `tick_statuses` / `fs_status.cpp`. The
+  speed 0.0 against the sim's SpeedScale (default 1.0) changes nothing: a Stun stops the bloon in every tick it is
+  on (6.24: MortarTower.weapon, PopAndAwe.weapon, FlashBomb.weapon). Equal.
+- CGlueStatusEffect: ctor @0x1001d8a14 = CModifySpeedStatusEffect(type, speed, duration, layers, filter, false),
+  +0x1cc rate, +0x1d0 timer, +0x1d4 speed, +0x1c8 = 0, duration = remaining. Apply @0x1001d8302: +0x1c8 = bloon
+  +0x2ac & 2 (read only by the graphic refresh in Process @0x1001d8766), sprites. Remove @0x1001d8728: sprites.
+  Equal (the sim's glue has no Apply / Remove effect).
+- CWeaponStatusEffect: ctor @0x1001f8dac (forwarder @0x1001f8ee6): CStatusEffect(NumPersists, default filter, so
+  duration 2.0), type +0x74, factory, weapon clone +0x80, FireMode +0x88, ApplyDelay +0x8c, MaxReapplies +0x90,
+  +0x94 = 0, AddRef on the user tower, clone +0xdc = 1 / +0xc8 = the bloon. GetCopy @0x1001f8ff8: a new effect on a
+  Clone() of the weapon, then layers +0x68, duration / remaining +0x14, ApplyDelay / MaxReapplies +0x8c copied.
+  FireWeapon @0x1001f918a: clone +0xdc = 1, +0xc8 = the bloon, vtable +0x70 (fire). GetType @0x1001f90b6: +0x74.
+  Sim `status._new_weapon_status` / `_wse_copy` / `_wse_fire` (`fs_status.cpp wse_copy`). Equal.
+- CEffectStatusEffect: ctor @0x1001f99d6 (forwarder @0x1001f9ae4): CStatusEffect(layers, default filter), type
+  (64-bit) +0x220, duration = remaining, +0x70 = 1. Process @0x1001f9d04: only while remaining > 0, remaining -= dt,
+  <= 0 -> expired (a negative duration never expires). GetCopy @0x1001f9ca6: new effect(type, layers +0x6c,
+  duration = the parent's remaining), user tower copied. GetType @0x1001f9d88: the type. Apply @0x1001f9b7a / Remove
+  @0x1001f9d78: animation. Only caller of the ctor: CTransferGameTask::FireAt @0x100615e38 (the Misdirection marker
+  0x20000000, duration -1). Sim: a status with remaining -1 is permanent (`StatusInstance.permanent`), copied as is.
+  Equal for the marker; CTransferGameTask itself (Cobra Misdirection) is not in the sim (engine_semantics § 6.1f;
+  not a class of this quarter, open).
+- CFreeplayStatusEffect: ctor @0x1001c75ba (forwarder @0x1001c7678): CStatusEffect(layers -1, default filter), no
+  countdown (Process @0x1001c77a8 and Remove @0x1001c77c4 only drive the sprite). GetCopy @0x1001c7756: new effect,
+  layers +0x68 copied. A pop keeps it (layers -1 never reach 0 in ClearStatusEffects) and copies it to every child.
+  Sim: the `BloonTable.freeplay` column, inherited by children (`UnknownsConfig.freeplay_status_inherited` = True,
+  `bloons.py` / `fs_bloons.cpp`). Equal.
+- CVacStatusEffect: forwarder ctor @0x1001c53e2; GetCopy @0x1001c5780: Vac(duration +0x14, layers +0x68), layers
+  and remaining copied, user tower; GetType @0x1001c57e4: 0x4000000. HandleEvent(CBloonPoppedEvent) @0x1001c59e6:
+  the popped bloon is the attached one (+0x8) -> ReleaseBloon((1, 1)); ReleaseBloon @0x1001c56dc clears +0x8, so a
+  released Vac never matches again. HandleEvent(CTowerRemovedEvent) @0x1001c5a46: its user tower -> expired, and
+  while attached ReleaseBloon((1, 1)). Sim `status.on_pop` / `on_tower_removed` (both test "released"),
+  `_vac_copy`. Equal.
+- CMoveToPathStatusEffect::GetType @0x1001e28f2 = 0x10, forwarder ctor @0x1001e26aa. Equal.
