@@ -129,7 +129,30 @@ None), so the extra test never runs on game data. Not changed.
   bloons (0 → none; −1 → all); children `FireAt(bloon, AoE pos, dir)`. `GetBloonsInRange` @0x100108af6: not
   popped, not +0x2f8, +0x2f9 set, `(range + HitAddon)² ≥ d²`, filter. Matches `_aoe_rows` / `_aoe_apply`
   (core.py 400-450).
-- ChainTasks: ES §5.6c (fix-chain), not re-read.
+- ChainTasks (re-read 2026-11-25 on database `proj2`; sim `engine/tasks/core.py` 640-828, cpp `fs_tasks.cpp`
+  chain section):
+  - `CChainWeaponTask::FireAt` @0x1003a1632: chain id (+0x21c) = `GenerateProjID`; null bloon → Terminate; sub-tasks
+    built; state (+0x268) = 0, linger (+0x230) = 0.65 (0x3f266666); `Path(bloon, null, firePos)` NumPersists
+    (+0x208) times. No popped test on the bloon. Sim `chain_tasks`: the same (row alive, popped allowed).
+  - `Path` @0x1003a124a: bloon id not in the lit list (+0x238): every sub-task cloned and given
+    `FireAt(bloon, bloonPos, dir)`, the chain id into the ring of a type < 0x1000 bloon (same ring code as §1), id
+    appended to the lit list. Then `jumps = parent ? parent.jumps (+4) : NumJumps (+0x20c)`; `jumps < 0` → return;
+    a node {timer 0, jumps, bloonPos, line} is appended to the node list (+0x1d8); a root gets a new line and
+    `ProduceNoise(firePos, bloonPos)`. Sim `_chain_path`: the same.
+  - `Attack` @0x1003a0dcc: null node or no CWeapon (+0xd8) → Terminate. Candidates: `GetBloonsInRange(node pos,
+    CutOffDistance +0x210)` under a copy of the weapon's WeaponInfo filter (weapon +0x1a8) plus the camo term unless
+    CanHitCamo. Every candidate whose id is not in the lit list and for which `CBloon::CheckHit(bloon, chainId)` is
+    false replaces the pick, so the **last** such candidate in grid order wins. Found → `ProduceNoise(line's last
+    point, target)`; then NumJumps (+0x20c) times: `node.jumps −= 1; Path(target, node)`. So one Attack appends up
+    to NumJumps nodes at the same target with jumps j−1, j−2, …, (each ≥ 0 kept). Sim `_chain_attack`: the same.
+  - `Process` @0x1003a17e0: state 0: each node, front to back (nodes appended during the pass included): timer +=
+    dt; timer > 0.05 → Attack, node erased; no node left → state 1. State 1: linger −= dt; linger ≤ 0 → Terminate.
+    The binary keeps looping after a Terminate inside Attack (each further Attack terminates again, guarded); the
+    sim returns: no difference in effect. Sim `live_chain`: the same.
+  - The sub-tasks' FireAt direction in `Path` is a constant (Hex-Rays shows the double 0.007812501848093234,
+    i.e. the float pair (−0.0, 1.0) if read as (x, y)); the sim passes no direction (its fallback is the heading-0
+    vector (0, −1)). The ChainTasks sub-tasks in the data (Damage; Village EnergyBeacon also StatusEffect) do not
+    read a direction. Not changed; the constant's reading is unverified.
 
 ## 4. Damage
 
