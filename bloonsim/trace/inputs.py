@@ -510,7 +510,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     manual_state: list[dict[tuple[int, int], int]] = [{}, {}]
     round_seen: list[tuple[int, bool] | None] = [None, None]
     cursor_seen: list[tuple[float, float] | None] = [None, None]
-    prev_ptrs: list[set[Any]] = [set(), set()]  # task pointers of the field's previous frame
+    prev_ptrs: list[set[Any]] = [set(), set()]  # pointers of the live tasks of the field's previous frame
     prev_crates: list[set[tuple[Any, int]]] = [set(), set()]  # [sim-chinook-ability] (pointer, owner) of its crates
     get_classes = classes if callable(classes) else (lambda: classes)
 
@@ -897,7 +897,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 used_now.add((pid, aslot))
                 add(t, s, A.UseAbility(ptk.ref, aslot))
             prev_crates[s] = crates_now
-        prev_ptrs[s] = {k.get("ptr") for k in fr.tasks}
+        # a task listed dead is freed after its frame and its pointer can come back as a new task (mine 035532 t34041:
+        # the Monkey Glue pile 15860 at the pointer of projectile 15849, dead in t34040)
+        prev_ptrs[s] = {k.get("ptr") for k in fr.tasks if not k["dead"]}
     for tu, su, pname in target_wait:
         add(tu, su, A.ActivatePower(pname), late_power(pname))
         notes.append(f"tick {tu}: power {pname} used by player {su}; no target tower seen")

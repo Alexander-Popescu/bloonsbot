@@ -239,12 +239,79 @@ Findings without a fix:
 - e10_match12 t19843 (task 4): the difference was there before the rank-up fix (an earlier run of this branch,
   log `g_x2`); after fix 12 it is gone.
 
+## Fifth pass (branch `mine`)
+
+Cause of mine 035532 t15325 (open 2): Pink 5091 is underground in the game at t15325, so no First scan sees it.
+
+- The trace: route 1 of mine (path_index 1) has the tunnel node#8, points at 871.1256 and 945.1324, entered by a link
+  with flags 0x3 (underground bit 2); node#9 starts at 967.1551, so (945.1324, 967.1551] is a link gap. Zebra 4968
+  (947.73 at t15322) pops in the gap; its Pink 5091 is created at t15324 at 942.37 (inside the tunnel), moves to
+  945.03 at t15325 (still inside) and to 947.69 at t15326 (past it). The recorded First targets of the Apprentices
+  over t14000-t16000 agree with "no bloon on a normal move inside a tunnel node is targetable" in 1968 of 2001
+  frames of tower 608; the other 33 are all bloons that do not move (MoveOnCurve, MoveToPath, a Chipper's hold).
+- The game: `CBloon::IsUnderground` @0x100173460 = type <= 0xFFF and (+0x37c & 2) and not (+0x355 & 2). +0x37c is
+  the copy of the move flags `CBloon::UpdateMotion` @0x1001731f0 writes after `CPath::Move(d, SMoveResult)`
+  @0x100240866 (flags = the located link's flags `GetNodeLinkTo`, | 0x200 when the located a4 and a5 nodes differ:
+  a link gap). `CBloonManager::PopBloon` @0x10010b13c places each child with `CPath::Move` + `UpdateMotion(0, 0)` at
+  its own distance (+0x37c from its own position) and then copies the parent's move result +0x344..+0x37b over the
+  child's (the flags +0x354 included, +0x37c not). So until its first `UpdateMotion` a child is underground when its
+  own located link carries the underground bit and the parent's flags carry no gap; its first move (the copied
+  cursor, `LocatePositionOnPath` @0x100240aea searching back from the parent's node) writes both from its own
+  position. Bloons that do not move (`CBloon::Process` @0x100173012 skips `UpdateMotion` with +0x2fa set, a
+  stopping status) keep their flags, also when their distance changes without a move:
+  `CMoveToPathStatusEffect::SelectTargetLocation` @0x1001e2754 scales +0x340 and calls the two-argument
+  `CPath::Move` (no move result written), `CMoveOnCurveStatusEffect::Apply` adds the release offset.
+- 5091: created in the gap's shadow (Zebra in the gap: not underground at t15324), underground after its first move
+  (945.03 in (871.13, 945.13]), visible at t15326. The sim's [ug-hold] rule (the parent's path flag until the child
+  passes the parent's distance, ~950) kept 5091 visible at t15325. interchange 230913 t6940 (the case the rule was
+  made for): Pink 5241 is created at 103.95 inside the underpass by Black 5144 at 112.39 in the gap after it, and is
+  hit in its creation tick (popped in the frame it first appears): the creation-tick rule above.
+- mine t15660 (found after the first change): Yellow 5420, a Chipper shred child at 907.96 (inside the tunnel), is
+  targeted in the game; its parent Green 5203 last moved at 1350.37 (a link gap), then MoveToPath set its distance to
+  907.96 without a move, the Chipper sucked and shredded it: 5420 inherits the gap flag.
+- Hypotheses (a)-(d) of the brief: (a) the eligibility bytes +0x2f8 / +0x2f9 of 5091 are 0 / 1 at t15324-t15326; the
+  First scan has no hit-list term (`GetFirstBloon` @0x10010781c: eligibility, range, `CTargetingFilter::Filter`); the
+  filter's IsUnderground term is the cause. (b) `RebuildGrid` @0x10010c1f0 sorts every cell by
+  `BloonCompare_DistanceThenStrength` (boost list sort), and First compares across cells; the order is not the cause.
+  (c) range: 70.44 from the tower, launch offset (0, 0) recorded; not the cause. (d) 5091 has no status at t15324-6.
+
+Fixes:
+
+13. Underground of new children (class c, both engines; `engine/bloons.py _pop / _move_gap / hold_move_gap /
+    _drop_ug_hold`, `engine/paths.py RuntimeRoute.gaps / underground_raw`, `engine/status.py _mtp_apply /
+    _curve_apply`, `cpp/full/fs_bloons.cpp pop_one / hold_move_gap / move`, `fs_status.cpp`, `fs.h`, `fs_io.cpp`,
+    `fast/static.py`, `fast/bridge.py`, ABI 28). `BloonTable.ug_hold` is now id -> the inherited gap flag, for every
+    child on a route with underground links and for a bloon whose distance changes without a move, dropped at the
+    bloon's next move. A child's underground = can go underground and its distance in an `underground_raw` interval
+    (last point of node k-1, last point of node k] of an underground node k and not the parent's gap flag (held, else
+    the route's gap at the parent's distance).
+14. Track-power pile (class a; `trace/inputs.py`). The previous frame's task pointers that mark a task as not new
+    now leave out the tasks listed dead (freed after their frame): mine t34041, the Monkey Glue pile 15860 sits at the
+    pointer of projectile 15849, dead in t34040, so the use had no position and was refused (open 6).
+
+Results, fifth pass (fixes 13 and 14, the ten 2026-11-26 traces):
+
+| trace | lives timeline | first divergence on our field |
+|---|---|---|
+| arena_20261126a glacier | reproduced | none |
+| arena_20261126b bottomless_pit | reproduced | t12253 r11 cash +60 for 15 frames (open 1) |
+| arena_20261126c in_ruins | reproduced | t13440 r12 cash +60 (open 1); t48631 r33 a Green / Red pop order |
+| arena_20261126d swan_lake | reproduced | t10927 r10 cash +60 (open 1); t39933 tower RNGs inside the hold; t48958 r35 a bolt y 5e-4 |
+| arena_20261126e mine | reproduced (was: differs t22724 r20) | none (was t15325) |
+| arena_20261126f sprinkler | reproduced | t12676 r12 cash +60 for 5 frames (open 1) |
+| arena_20261126g shallow_river | reproduced | none |
+| arena_20261126h battle_sands | reproduced | none |
+| practice_20261126a / b | reproduced | none |
+
+Totals: lives reproduced in 10 of 10; mean |lives lost real - sim| per round 0.000 over 182 rounds. With fix 13
+alone mine reproduced to round 25 and differed in round 26 (the refused Glue, real 59 sim 0 at the end).
+
 ## Open after the second pass
 
 1. Banana pulls (a): the cursor of a pull's Process between HUD samples is not recorded. bottomless_pit t12253 (the
    first step is 17.5 px, no ray sample; the sim collects at once, 15 frames), sprinkler t12676 (5 frames),
    e10_match14 t13144 (282 frames), e10_match15 t18423. A ray sample claims or not: either rule leaves cases.
-2. mine 035532 t15325 r15 (c): the Apprentice (First, windup) loses its target (Green 58 leaves range) and the game
+2. (closed in the fifth pass, fix 13) mine 035532 t15325 r15 (c): the Apprentice (First, windup) loses its target (Green 58 leaves range) and the game
    picks Pink 5110 (distance 939.60, on a Bloonchipper release curve, 17 px from the tower) over Pink 5091 (945.03,
    no status, 70.4 px, in range, same route 1, alone in its cell (8,10) of the 21x24 grid). Bloon positions,
    distances and routes of the window's cells are equal in both; GetFirstBloon @0x10010781c with
@@ -255,7 +322,7 @@ Findings without a fix:
    t2460 (real 0.95, sim 0.9667): the sim's Knock Out does not stop the plane's weapons at the frame the game does.
 4. park 163103 t11450 r10 (c): White / Zebra order, a BloonSpeedBoostEffect on the sim's White.
 5. frozen_river 153445 t6377 (c): an Engineer sentry projectile (lives reproduced).
-6. mine 035532 t34040: our Monkey Glue use has no derived position (no pile task in the frames; the last round, the
+6. (closed in the fifth pass, fix 14) mine 035532 t34040: our Monkey Glue use has no derived position (no pile task in the frames; the last round, the
    sim is already dead).
 7. The sim's match does not end with the real one: the game sets `over2` from the opponent's message (bottomless_pit
    t13045: the mirror's lives are still 5 at t13044). Frames after over2 are not judged; no input ends the sim's
