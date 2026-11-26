@@ -1289,8 +1289,9 @@ class Importer:
           rate) (0 when remaining <= 0.0001: the layer is taken, or a child copy), timer = layers x rate - remaining;
           engine flags no-move, and inactive unless MOAB-class. The accumulated distance (a MOAB's release) is 0.
         - MoveOnCurve (a released bloon on its way back): ``_new_curve`` with the record's remaining, elapsed = 0.8 -
-          remaining, its distance already the path end (Apply ran in the game), no curve (the control points come
-          from tower RNG at Apply: the bloon keeps the frame's position until it expires), engine flag no-move.
+          remaining, its distance already the path end (Apply ran in the game), the control points from
+          :meth:`_curve_points` (none in the curve's first frame: the bloon keeps that position until it expires),
+          engine flag no-move.
         - The store of each bloon-store weapon: its shredding bloons that were seen with BloonChipperSuck (the
           grabbed ones; a shredding bloon's children carry ShredBloon only).
         BloonChipperSuck (a grab in flight) is not imported: the grab projectile is not, so the bloon is free."""
@@ -1312,6 +1313,9 @@ class Importer:
                 task = next((k for k in w.walk() if k.params.get("Status") == "ShredBloon"), None)
                 stores.append((t, t.weapons[j], task.params if task is not None else {}))
                 t.weapons[j].private["bloon_store"] = []
+
+        prev_curve = {int(b["id"]): (b, f32(float(x["remaining"]))) for b in (self.prev[s].bloons if s in self.prev else ())
+                      for x in b["statuses"] if int(x["type"]) == _CURVE and not x["expired"]}
 
         def nearest(x: float, y: float) -> Any:
             return min(stores, key=lambda e: (e[0].x - x) ** 2 + (e[0].y - y) ** 2) if stores else None
@@ -1342,6 +1346,7 @@ class Importer:
                     inst = _new_curve(0.0, tower.id, s)
                     inst.remaining = rem
                     inst.params["elapsed"] = f32(_CURVE_DURATION - rem)
+                    inst.params["curve"] = self._curve_points(s, b, rem, prev_curve.get(bid))
                     tb.statuses.setdefault(bid, {})[_CURVE] = inst
                     set_bloon_flags(side, bid, on=BF_NOMOVE)
                     continue
@@ -1360,6 +1365,36 @@ class Importer:
                 if bid in grabbed:
                     ws.private["bloon_store"].append(bid)
         grabbed &= alive
+
+    def _curve_points(self, s: int, b: dict[str, Any], rem: float, prev: Any) -> Any:
+        """A MoveOnCurve's control points (P0, P1, E, E) (``engine.status._curve_apply``; P0 and P1 come from tower
+        RNG at Apply): E = the path position at the bloon's distance (already the end), P0 and P1 solved from the
+        bloon's position on the curve in this frame and the previous one (B(t) = u^3 P0 + 3u^2 t P1 + (3u t^2 + t^3)
+        E, u = 1 - t, t = elapsed / 0.8 = (0.8 - remaining) / 0.8). None (the bloon keeps its position) without a
+        previous frame on the same curve."""
+        from bloonsim.engine.status import _CURVE_DURATION
+
+        if prev is None or prev[1] == rem:
+            return None
+        route = self.routes.routes[s].get(self.routes.resolve(s, int(b["path_index"]), float(b["distance"]),
+                                                              *self.ctx.xy(s, float(b["x"]), float(b["y"]))))
+        if route is None:
+            return None
+        ex, ey = (f32(v) for v in route.position_at(f32(float(b["distance"]))))
+        rows = []
+        for rec, r_ in ((prev[0], prev[1]), (b, rem)):
+            t = float(f32(f32(_CURVE_DURATION - r_) / _CURVE_DURATION))
+            u = 1.0 - t
+            x, y = self.ctx.xy(s, float(rec["x"]), float(rec["y"]))
+            k = 3.0 * u * t * t + t ** 3
+            rows.append((u ** 3, 3.0 * u * u * t, x - k * ex, y - k * ey))
+        (a1, b1, rx1, ry1), (a2, b2, rx2, ry2) = rows
+        det = a1 * b2 - a2 * b1
+        if abs(det) < 1e-9:
+            return None
+        p0 = (f32((rx1 * b2 - rx2 * b1) / det), f32((ry1 * b2 - ry2 * b1) / det))
+        p1 = (f32((a1 * rx2 - a2 * rx1) / det), f32((a1 * ry2 - a2 * ry1) / det))
+        return (p0, p1, (ex, ey), (ex, ey))
 
     def _put_grabs(self, s: int, fr: "Frame", ctx: Any) -> None:
         """A Bloonchipper grab in flight (a projectile record of a bloon-store weapon's tower whose target carries
