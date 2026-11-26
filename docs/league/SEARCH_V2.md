@@ -176,7 +176,9 @@ Every call (`act`, `player.py:275`), in order:
   prefix)`, `setup`, a pool of `WORKERS` spawned processes, each building and setting up the same game (`pool`,
   `:766-771`; `_init`, `:535`), `search`, then the result file written with `done` true and printed (`show_lines`).
   `--seed FILE`: another map side's result file (this round's), put on this side by `seeded` and then `after_base`
-  (`:936`); the first stage values it in place of the enumeration.
+  (`:936`); the first stage values it in place of the enumeration. `--seconds N`: past N seconds from the command's
+  start the stage in progress takes the results already finished (at least one; `Capped`), the best so far is
+  saved with `done` false and `capped` (the stage, its plans valued), exit 0.
 - `Game(map, side, K, lp, prefix)` (`:124-156`): the game data, mode and ruleset of the pool's first ladder seat
   (`arena`, `:111`), both loadouts `BOT_TOWERS` + `bot_powers_for` (his gives a rush its Bloon Boost), seed 1, map
   sides (side, the other), visibility `memory`, core `cpp_full`, `rc_transit`; his lives raised (`raise_lives`). Two
@@ -286,7 +288,7 @@ Every call (`act`, `player.py:275`), in order:
      `search-one` (`:938-939`).
 - The result file (`save`, `:915-934`): `game_data/league/ladder/<version>/own/r<K>/search/<map>_<side>.json`:
   `schema` (`plan-search/3`), `map`, `side`, `k`, `towers`, `val`, `games` (the three games' ends), `prev` (`prev`'s
-  value), `done`, `fixed` (the fixed counts), `nodes` (plans valued), `width`, `steps` (per side), `early` (the best
+  value; null when not valued), `done`, `capped` (null, or the stage the time cap stopped), `fixed` (the fixed counts), `nodes` (plans valued), `width`, `steps` (per side), `early` (the best
   valued plan with a defence item with round 1 or 2: value, words, games), `spots` (`spot_table()`), `notes`,
   `wall_s`, and `code()` (`:863`): `commit`, `dirty`, `argv`, `date`, `worktree`.
 - A mirrored map (`mirrored`, `:103`: a stored side transform) is searched on `left` only (`:965-966`); `save`
