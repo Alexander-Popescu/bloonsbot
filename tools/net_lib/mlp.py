@@ -1,5 +1,5 @@
 """The network: two hidden layers of :data:`HIDDEN` (ReLU), a policy head (a softmax over the unmasked moves) and a
-value head (tanh). Forward only (numpy, float32); weights in an ``.npz`` of the names in :data:`NAMES`."""
+value head (linear: a game's return can pass 1). Forward only (numpy, float32); weights in an ``.npz`` of the names in :data:`NAMES`."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ class MLP:
         h = np.maximum(h @ w["w2"] + w["b2"], 0.0)
         z = np.where(mask, h @ w["wp"] + w["bp"], -np.inf)
         p = np.exp(z - z.max())
-        return p / p.sum(), float(np.tanh(h @ w["wv"] + w["bv"])[0])
+        return p / p.sum(), float((h @ w["wv"] + w["bv"])[0])
 
 
 __all__ = ["HIDDEN", "MLP", "NAMES"]

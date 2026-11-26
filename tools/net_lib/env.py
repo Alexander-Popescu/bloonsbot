@@ -26,7 +26,9 @@ another, each counted as on its way (:meth:`Env.note`: cash, queue room, powers,
 it picks "wait" or :data:`MAX_PICKS` moves; each decision's actions land a lag drawn from :data:`LAG_TICKS` later
 (``random.Random(seed)``); bananas are clicked at every decision.
 ``weights`` null: a randomly initialised network is run and the move is drawn uniformly from the unmasked ones;
-else the network's most probable unmasked move is played.
+else the network's most probable unmasked move is played, or with ``"sample": true`` a move drawn from its
+probabilities, each pick kept as a step (``stats()["steps"]``: observation, mask, move, its log-probability, the
+decision's number, our and his lives then, capped at :data:`LIVES_CAP`; ``net_lib.ppo``'s episodes).
 """
 
 from __future__ import annotations
@@ -489,6 +491,7 @@ class NetPlayer:
         self.env = Env(gd)
         w = self.spec.get("weights")
         self.uniform = w is None
+        self.sample = bool(self.spec.get("sample"))
         self.net = MLP.random(self.env.n_obs, len(self.env.moves), self.seed) if w is None else MLP.load(w)
         self.view: Any = None
         self.index = 0
@@ -506,6 +509,7 @@ class NetPlayer:
         self.decisions = 0
         self.chosen: dict[str, int] = {}
         self.log: list[tuple[int, int, str, int]] = []  # (tick, round, move, cash) of each move but wait
+        self.steps: list[tuple] = []  # (x, mask, move, log p, decision, our lives, his lives) of each sampled pick
 
     def decide(self, st: Any, tick: int) -> list[tuple[int, Any]]:
         """One decision on ``st``: ``(lag in ticks, action)`` of every action it takes (bananas: the panel-free
@@ -518,6 +522,7 @@ class NetPlayer:
         self.decisions += 1
         lag = self.rng.randint(*LAG_TICKS)
         out = [(delay(a), a) for a in bananas(st, me)]
+        lv = tuple(min(max(int(st.players[i].lives), 0), LIVES_CAP) for i in (me, 1 - me))
         for _ in range(MAX_PICKS):  # picks on the numbers the earlier picks leave, until "wait"
             x = env.obs(st, me)
             m = env.mask(st, me)
@@ -526,6 +531,10 @@ class NetPlayer:
             if self.uniform:
                 ok = np.flatnonzero(m)
                 j = int(ok[self.rng.randrange(len(ok))])
+            elif self.sample:  # the first move whose cumulative probability reaches the draw (never a masked one)
+                c = np.cumsum(p, dtype=np.float64)
+                j = min(int(np.searchsorted(c, self.rng.random() * c[-1])), len(p) - 1)
+                self.steps.append((x, m, j, math.log(max(float(p[j]), 1e-30)), self.decisions, *lv))
             else:
                 j = int(p.argmax())
             self.t_forward += time.perf_counter() - t0
@@ -553,8 +562,16 @@ class NetPlayer:
         return out
 
     def stats(self) -> dict[str, Any]:
-        return {"decisions": self.decisions, "chosen": dict(sorted(self.chosen.items(), key=lambda kv: -kv[1])),
-                "moves": list(self.log)}
+        out = {"decisions": self.decisions, "chosen": dict(sorted(self.chosen.items(), key=lambda kv: -kv[1])),
+               "moves": list(self.log)}
+        if self.sample:
+            s, n = self.steps, len(self.env.moves)
+            out["steps"] = {"x": np.array([r[0] for r in s], np.float32).reshape(-1, self.env.n_obs),
+                            "m": np.array([r[1] for r in s], bool).reshape(-1, n),
+                            "a": np.array([r[2] for r in s], np.int16), "lp": np.array([r[3] for r in s], np.float32),
+                            "d": np.array([r[4] for r in s], np.int32),
+                            "lives": np.array([r[5:7] for r in s], np.int16).reshape(-1, 2)}
+        return out
 
 
 __all__ = ["ALL_IN", "DECIDE_TICKS", "Env", "LAG_TICKS", "NetPlayer", "bananas"]

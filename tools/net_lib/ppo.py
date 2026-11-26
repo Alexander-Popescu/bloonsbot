@@ -1,0 +1,483 @@
+"""Stage 4 of ``docs/PLAN_2026-11-26_GENERATE.md``: self-play with PPO for :class:`~net_lib.mlp.MLP` (numpy).
+
+**Trainer** (:func:`update`): each pick of a decision (``NetPlayer`` with ``"sample": true``) is one step of the
+episode; the policy is the masked softmax over the moves, the value head is linear on the second layer. Discount
+:data:`GAMMA` per step, GAE lambda :data:`LAM`, advantages normalised over the batch, clipped ratio :data:`CLIP`,
+clipped value loss (same range) times :data:`VF`, entropy bonus :data:`ENT`, Adam (:data:`LR`), :data:`EPOCHS`
+passes over minibatches of :data:`MINIBATCH` steps, gradient norm clipped to :data:`MAX_NORM`. The values are those of
+the network at the update. The first batch only fits the value head (ridge regression of the steps' returns on the
+second layer, the policy untouched). :func:`toy` is the known-answer check.
+
+**Games** (:func:`draw`): game ``g`` is drawn by ``default_rng([SEED, g])``: against the current network
+(:data:`MIX`'s shares; both players' steps are learned from), a past snapshot (one kept every :data:`SNAP_EVERY`
+updates; the first is the start), a human opponent (``league_lib/humans.json``, neither dropped nor held out:
+``arena.seat_game``, to the recording's last round) or a script (``league_lib/seed_league.json``, ``arena.play`` to
+its ``max_round``); maps: the plan maps; the seed draws slot and side. All networks sample. Reward: +1 when the
+opponent dies, -1 when we die, 0 otherwise; while fewer than :data:`SHAPING_GAMES` games are learned from, also
+(lives taken - lives lost) / 150 between decisions.
+
+**Run** (:func:`run`): ``workers`` processes play games (at most two per process waiting), the main process updates
+every :data:`BATCH_GAMES` finished games and saves everything (``state.pkl``: weights, Adam, counters, snapshots,
+the sums since the last check) under ``game_data/net/selfplay/``; a run started again goes on from there (the games
+still playing when a run stops are not used). Every :data:`CHECK_MINUTES` of training (and at the start) the checks
+(:func:`checks`) run with the network playing its most probable move; their line is printed and appended to
+``log.txt``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import pickle
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from net_lib.mlp import MLP, NAMES
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / "game_data" / "net" / "selfplay"
+CLIP, LAM, GAMMA, ENT, VF, LR, EPOCHS, MINIBATCH, MAX_NORM = 0.2, 0.95, 1.0, 0.01, 0.5, 1e-4, 4, 4096, 0.5
+BATCH_GAMES, SNAP_EVERY, CHECK_MINUTES, SEED = 64, 10, 20.0, 2026112604
+PLANNED_GAMES = 100_000
+SHAPING_GAMES = PLANNED_GAMES // 4
+MIX = (("self", 0.5), ("past", 0.2), ("human", 0.2), ("script", 0.1))
+
+
+# ---- the network's training math ----
+def _forward(w: dict, x: np.ndarray) -> tuple:
+    h1 = np.maximum(x @ w["w1"] + w["b1"], 0.0)
+    h2 = np.maximum(h1 @ w["w2"] + w["b2"], 0.0)
+    return h1, h2, h2 @ w["wp"] + w["bp"], (h2 @ w["wv"] + w["bv"])[:, 0]
+
+
+def _logp(z: np.ndarray, m: np.ndarray) -> np.ndarray:
+    z = np.where(m, z, -np.inf)
+    z = z - z.max(axis=1, keepdims=True)
+    return z - np.log(np.exp(z).sum(axis=1, keepdims=True))
+
+
+def values(w: dict, x: np.ndarray, batch: int = 16384) -> tuple[np.ndarray, np.ndarray]:
+    """(value, second layer) of each row."""
+    v, h = np.zeros(len(x), np.float32), np.zeros((len(x), w["w2"].shape[1]), np.float32)
+    for i in range(0, len(x), batch):
+        _h1, h[i:i + batch], _z, v[i:i + batch] = _forward(w, x[i:i + batch])
+    return v, h
+
+
+def _grads(w: dict, x, m, a, lp0, adv, ret, v0) -> tuple[dict, dict]:
+    """The PPO loss's gradients on one minibatch, and its numbers."""
+    n = len(a)
+    h1, h2, z, v = _forward(w, x)
+    lp = _logp(z, m)
+    p = np.exp(lp)
+    r = np.arange(n)
+    ratio = np.exp(lp[r, a] - lp0)
+    s1, s2 = ratio * adv, np.clip(ratio, 1 - CLIP, 1 + CLIP) * adv
+    lp_ = np.where(m, lp, 0.0)
+    ent = -(p * lp_).sum(axis=1)
+    g = np.where(s1 <= s2, -adv * ratio, 0.0) / n  # d loss / d log p(a): only where the unclipped term is the minimum
+    dz = -g[:, None] * p
+    dz[r, a] += g
+    dz += (ENT / n) * p * (lp_ + ent[:, None])  # the entropy bonus
+    vc = v0 + np.clip(v - v0, -CLIP, CLIP)
+    l1, l2 = (v - ret) ** 2, (vc - ret) ** 2
+    dv = np.where(l1 >= l2, v - ret, np.where(np.abs(v - v0) < CLIP, vc - ret, 0.0)) * (VF / n)
+    gr = {"wp": h2.T @ dz, "bp": dz.sum(axis=0), "wv": h2.T @ dv[:, None], "bv": dv.sum(keepdims=True)}
+    dh = (dz @ w["wp"].T + dv[:, None] * w["wv"].T) * (h2 > 0)
+    gr["w2"], gr["b2"] = h1.T @ dh, dh.sum(axis=0)
+    dh = (dh @ w["w2"].T) * (h1 > 0)
+    gr["w1"], gr["b1"] = x.T @ dh, dh.sum(axis=0)
+    info = {"policy": float(-np.minimum(s1, s2).mean()), "value": float(0.5 * np.maximum(l1, l2).mean()),
+            "entropy": float(ent.mean()), "kl": float((lp0 - lp[r, a]).mean()),
+            "clipped": float((np.abs(ratio - 1) > CLIP).mean())}
+    return gr, info
+
+
+class Adam:
+    def __init__(self, w: dict) -> None:
+        self.m = {k: np.zeros_like(v) for k, v in w.items()}
+        self.v = {k: np.zeros_like(v) for k, v in w.items()}
+        self.t = 0
+
+    def step(self, w: dict, g: dict, lr: float) -> float:
+        """One step on the gradients ``g`` scaled to norm :data:`MAX_NORM` at most; their norm before."""
+        norm = math.sqrt(sum(float((x.astype(np.float64) ** 2).sum()) for x in g.values()))
+        s = min(1.0, MAX_NORM / max(norm, 1e-12))
+        self.t += 1
+        b1, b2 = 0.9, 0.999
+        for k in w:
+            gk = g[k] * s
+            self.m[k] = b1 * self.m[k] + (1 - b1) * gk
+            self.v[k] = b2 * self.v[k] + (1 - b2) * gk * gk
+            w[k] -= (lr * (self.m[k] / (1 - b1 ** self.t)) / (np.sqrt(self.v[k] / (1 - b2 ** self.t)) + 1e-5)
+                     ).astype(np.float32)
+        return norm
+
+
+def returns(w: dict, r: np.ndarray, done: np.ndarray, x: np.ndarray) -> tuple:
+    """(GAE advantages, value targets, values) of the steps (episodes one after another, ``done`` on each last)."""
+    v, _h = values(w, x)
+    adv = np.zeros(len(r), np.float32)
+    last = 0.0
+    for i in range(len(r) - 1, -1, -1):
+        nv = 0.0 if done[i] else float(v[i + 1])
+        if done[i]:
+            last = 0.0
+        last = float(r[i]) + GAMMA * nv - float(v[i]) + GAMMA * LAM * last
+        adv[i] = last
+    return adv, adv + v, v
+
+
+def warm_value(w: dict, x: np.ndarray, r: np.ndarray, done: np.ndarray) -> float:
+    """The value head fitted to the steps' returns (ridge regression on the second layer); the fit's mean squared
+    error."""
+    g = np.zeros(len(r), np.float64)
+    acc = 0.0
+    for i in range(len(r) - 1, -1, -1):
+        acc = (0.0 if done[i] else GAMMA * acc) + float(r[i])
+        g[i] = acc
+    _v, h = values(w, x)
+    hb = np.hstack([h.astype(np.float64), np.ones((len(h), 1))])
+    sol = np.linalg.solve(hb.T @ hb + 1e-3 * len(h) * np.eye(hb.shape[1]), hb.T @ g)
+    w["wv"], w["bv"] = sol[:-1, None].astype(np.float32), sol[-1:].astype(np.float32)
+    return float(((hb @ sol - g) ** 2).mean())
+
+
+def update(w: dict, opt: Adam, b: dict, rng: np.random.Generator, warm: bool = False) -> dict:
+    """One PPO update of ``w`` on the batch ``b`` (``x``, ``m``, ``a``, ``lp``, ``r``, ``done``); ``warm``: only the
+    value head (:func:`warm_value`). The mean of the minibatches' numbers."""
+    if warm:
+        return {"warm_mse": warm_value(w, b["x"], b["r"], b["done"]), "steps": len(b["r"])}
+    adv, ret, v0 = returns(w, b["r"], b["done"], b["x"])
+    adv = ((adv - adv.mean()) / (adv.std() + 1e-8)).astype(np.float32)
+    a = b["a"].astype(np.int64)
+    tot: dict[str, float] = {}
+    k = 0
+    for _ in range(EPOCHS):
+        order = rng.permutation(len(a))
+        for i in range(0, len(a), MINIBATCH):
+            j = order[i:i + MINIBATCH]
+            g, info = _grads(w, b["x"][j], b["m"][j], a[j], b["lp"][j], adv[j], ret[j], v0[j])
+            info["grad_norm"] = opt.step(w, g, LR)
+            for kk, vv in info.items():
+                tot[kk] = tot.get(kk, 0.0) + vv
+            k += 1
+    return {**{kk: vv / max(1, k) for kk, vv in tot.items()}, "steps": len(a)}
+
+
+# ---- the known-answer check ----
+def toy(iters: int = 300, episodes: int = 4096, seed: int = 0) -> bool:
+    """A 3-step masked episode: at each step the observation is ``train.toy``'s (the first 8 inputs a permutation of
+    0, 1/8, ..., 7/8, the other 197 noise; a random mask over the first 8 moves); the reward, only at the last step,
+    is the share of the 3 steps whose move was the unmasked one of the first 8 with the largest input. The best
+    policy's return is 1; the trainer must bring its sampled return to 0.95."""
+    g = np.random.default_rng(seed)
+    w = MLP.random(205, 48, seed).w
+    opt, n_steps = Adam(w), 3
+
+    def obs(n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        x = g.random((n, 205), dtype=np.float32)
+        x[:, :8] = g.permuted(np.tile(np.arange(8, dtype=np.float32) / 8, (n, 1)), axis=1)
+        m = np.zeros((n, 48), dtype=bool)
+        m[:, :8] = g.random((n, 8)) < 0.6
+        m[np.arange(n), g.integers(0, 8, n)] = True
+        return x, m, np.where(m[:, :8], x[:, :8], -1.0).argmax(axis=1)
+
+    ret = 0.0
+    for it in range(iters):
+        xs, ms, acts, lps, hits = [], [], [], [], np.zeros(episodes)
+        for _t in range(n_steps):
+            x, m, best = obs(episodes)
+            lp = _logp(_forward(w, x)[2], m)
+            p = np.exp(lp)
+            c = p.cumsum(axis=1)
+            a = np.minimum((c < g.random((episodes, 1)) * c[:, -1:]).sum(axis=1), 47)
+            hits += a == best
+            xs.append(x), ms.append(m), acts.append(a), lps.append(lp[np.arange(episodes), a])
+        # steps of episode e: (e, 0), (e, 1), (e, 2)
+        st = lambda zs: np.stack(zs, axis=1).reshape(episodes * n_steps, *zs[0].shape[1:])  # noqa: E731
+        r = np.zeros((episodes, n_steps), np.float32)
+        r[:, -1] = hits / n_steps
+        done = np.zeros((episodes, n_steps), bool)
+        done[:, -1] = True
+        b = {"x": st(xs), "m": st(ms), "a": st(acts), "lp": st(lps).astype(np.float32), "r": r.ravel(),
+             "done": done.ravel()}
+        info = update(w, opt, b, g, warm=it == 0)
+        ret = float(hits.mean() / n_steps)
+        if it % 25 == 0 or ret >= 0.95:
+            print(f"toy iteration {it}: sampled return {ret:.3f} " + ", ".join(f"{k} {v:.4f}" for k, v in info.items()
+                                                                                 if k != "steps"), flush=True)
+        if ret >= 0.95:
+            break
+    print(f"toy: {'pass' if ret >= 0.95 else 'FAIL'} (sampled return {ret:.3f}, 0.95 needed; best 1.0)")
+    return ret >= 0.95
+
+
+# ---- games ----
+_AR: list[Any] = []
+
+
+def game(job: dict) -> dict:
+    """One game of ``job`` (:func:`draw`; ``job["how"]``: ``net`` ``net_lib.play`` against the network
+    ``job["opp"]``, ``seat`` ``arena.seat_game``, ``arena`` ``arena.play`` on ``job["map"]``): the result and the
+    sampled steps of the learner (and of the opponent when ``job["both"]``)."""
+    from league_lib import arena as A
+
+    from ladder_lib.search import arena
+
+    from net_lib.play import play
+
+    if not _AR:
+        _AR.append(arena())
+    a = {"kind": "net", "name": "learner", "weights": job["w"], "sample": job["sample"]}
+    t0 = time.time()
+    if job["how"] == "net":
+        b = {"kind": "net", "name": "opp", "weights": job["opp"], "sample": job["sample"]}
+        res = play(a, b, job["map"], job["seed"], 30, _AR[0])
+        res["why"] = "death" if res["winner"] is not None else "cap"
+    elif job["how"] == "seat":
+        res = A.seat_game(a, job["opp"], job["seed"])
+    else:
+        res = A.play(a, job["opp"], job["map"], job["seed"], int(job["opp"].get("max_round") or 30))
+    z = {0: 1, 1: -1}.get(res.get("winner"), 0) if res.get("why") == "death" else 0
+    st = res.get("stats") or [None, None]
+    keep = [0, 1] if job.get("both") else [0]
+    return {"g": job.get("g"), "kind": job["kind"], "z": z, "why": res.get("why"), "round": res.get("round"),
+            "lives": res.get("lives"), "errors": (res.get("errors") or [])[:1], "seconds": time.time() - t0,
+            "steps": [(st[i] or {}).get("steps") for i in keep]}
+
+
+def episodes(res: dict, shaping: bool) -> list[dict]:
+    """The episodes of a finished game: per kept player the steps with their rewards and ``done`` on the last."""
+    out = []
+    for i, s in enumerate(res["steps"]):
+        if s is None or not len(s["a"]):
+            continue
+        lv = s["lives"].astype(np.float64)
+        fin = np.minimum(np.maximum(np.array(res["lives"] or [0, 0], np.float64), 0), 150)
+        fin = fin if i == 0 else fin[::-1]
+        nxt = np.vstack([lv[1:], fin[None]])
+        r = ((lv[:, 1] - nxt[:, 1]) - (lv[:, 0] - nxt[:, 0])) / 150.0 if shaping else np.zeros(len(lv))
+        r[-1] += res["z"] if i == 0 else -res["z"]
+        done = np.zeros(len(r), bool)
+        done[-1] = True
+        out.append({"x": s["x"], "m": s["m"], "a": s["a"], "lp": s["lp"], "r": r.astype(np.float32), "done": done})
+    return out
+
+
+def pools() -> tuple[list[str], list[dict], list[dict], list[dict]]:
+    """(plan maps, the training humans, the held-out humans, the scripts)."""
+    from ladder_lib.search import arena
+
+    from net_lib.data import plan_maps, scripts
+
+    hs = json.loads((ROOT / "tools" / "league_lib" / "humans.json").read_text(encoding="utf-8"))["players"]
+    use = [e for e in hs if not e["dropped"]]
+    return plan_maps(arena()[0]), [e for e in use if not e["held_out"]], [e for e in use if e["held_out"]], scripts()
+
+
+def draw(g: int, st: dict, pl: tuple) -> dict:
+    """Game ``g``'s job (module docstring)."""
+    maps, hum, _held, sc = pl
+    r = np.random.default_rng([SEED, g])
+    u, acc, kind = r.random(), 0.0, MIX[-1][0]
+    for k, share in MIX:
+        acc += share
+        if u < acc:
+            kind = k
+            break
+    job = {"g": g, "kind": kind, "w": st["cur"], "sample": True, "seed": int(r.integers(1 << 20)),
+           "map": maps[int(r.integers(len(maps)))]}
+    if kind in ("self", "past"):
+        opp = st["cur"] if kind == "self" else st["snaps"][int(r.integers(len(st["snaps"])))]
+        job.update(how="net", opp=opp, both=kind == "self")
+    elif kind == "human":
+        job.update(how="seat", opp=hum[int(r.integers(len(hum)))])
+    else:
+        job.update(how="arena", opp=sc[int(r.integers(len(sc)))])
+    return job
+
+
+# ---- checks ----
+def _kdl(rs: list[dict]) -> str:
+    n = len(rs)
+    k, d = sum(r["z"] > 0 for r in rs), sum(r["z"] < 0 for r in rs)
+    lv = sum(int((r["lives"] or [0])[0]) for r in rs) / max(1, n)
+    e = sum(r["why"] == "error" for r in rs)
+    return f"{n} games: kills {k}, deaths {d}, mean lives {lv:.1f}" + (f", errors {e}" if e else "")
+
+
+def checks(pool: Any, w: str, start: str, pl: tuple, maps5: list[str]) -> tuple[str, dict]:
+    """(a) the held-out humans, (b) the nine scripts on ``maps5`` x 4 cells, (c) 200 games against the start
+    (``net_lib.play``, map ``i % M``, seed ``i``); the network plays its most probable move. Their line and numbers."""
+    maps, _hum, held, sc = pl
+    base = {"w": w, "sample": False}
+    jobs = ([{**base, "kind": "held", "how": "seat", "opp": e, "seed": 0} for e in held]
+            + [{**base, "kind": "scripts", "how": "arena", "opp": s, "map": m, "seed": c}
+               for m in maps5 for s in sc for c in range(4)]
+            + [{**base, "kind": "copy", "how": "net", "opp": start, "map": maps[i % len(maps)], "seed": i}
+               for i in range(200)])
+    rs = pool.map(game, jobs, chunksize=1)
+    by = {k: [r for r in rs if r["kind"] == k] for k in ("held", "scripts", "copy")}
+    c = by["copy"]
+    wn, ls = sum(r["z"] > 0 for r in c), sum(r["z"] < 0 for r in c)
+    line = (f"held-out humans {_kdl(by['held'])} | scripts {_kdl(by['scripts'])} | vs start: wins {wn}, losses {ls}, "
+            f"draws {len(c) - wn - ls} (wins per 100 decided {100 * wn / max(1, wn + ls):.0f})")
+    errs = [r["errors"][0][:200] for r in rs if r["errors"]][:2]
+    return line + (f" | errors: {errs}" if errs else ""), {"copy_wins": wn, "copy_losses": ls}
+
+
+def botcheck(pool: Any, w: str, maps10: list[str]) -> str:
+    """40 games against today's bot (``arena.BOT``): ``maps10`` x 4 cells."""
+    from league_lib.arena import BOT
+
+    jobs = [{"w": w, "sample": False, "kind": "bot", "how": "arena", "opp": dict(BOT), "map": m, "seed": c}
+            for m in maps10 for c in range(4)]
+    rs = pool.map(game, jobs, chunksize=1)
+    k, d = sum(r["z"] > 0 for r in rs), sum(r["z"] < 0 for r in rs)
+    return f"against today's bot: {_kdl(rs)}; wins per 100 decided {100 * k / max(1, k + d):.0f}"
+
+
+# ---- the run ----
+def _save(st: dict) -> None:
+    tmp = OUT / "state.pkl.tmp"
+    tmp.write_bytes(pickle.dumps(st))
+    tmp.replace(OUT / "state.pkl")
+
+
+def _weights(w: dict, path: Path) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(path, **w)
+    return str(path)
+
+
+def _log(s: str) -> None:
+    print(s, flush=True)
+    with open(OUT / "log.txt", "a", encoding="utf-8") as fh:
+        fh.write(s + "\n")
+
+
+def _new(start: str) -> dict:
+    w = MLP.load(start).w
+    return {"w": w, "opt": Adam(w), "rng": np.random.default_rng(SEED), "start": str(start), "games": 0,
+            "next_g": 0, "updates": 0, "train_s": 0.0, "last_check_s": None, "snaps": [str(start)],
+            "cur": _weights(w, OUT / "w" / "u000000.npz"), "acc": {}, "checks": 0}
+
+
+def _acc(st: dict, rs: list[dict], info: dict) -> None:
+    a = st["acc"]
+    for r in rs:
+        k = r["kind"]
+        a[f"n_{k}"] = a.get(f"n_{k}", 0) + 1
+        a["kills"] = a.get("kills", 0) + (r["z"] > 0)
+        a["deaths"] = a.get("deaths", 0) + (r["z"] < 0)
+        lv = r["lives"] or [0, 0]
+        a["cap_wins"] = a.get("cap_wins", 0) + (r["z"] == 0 and lv[0] > lv[1])
+        a["rounds"] = a.get("rounds", 0) + int(r["round"] or 0)
+        a["errors"] = a.get("errors", 0) + (r["why"] == "error")
+        a["seconds"] = a.get("seconds", 0.0) + r["seconds"]
+    for k in ("entropy", "value", "kl", "clipped"):
+        if k in info:
+            a[k] = a.get(k, 0.0) + info[k]
+    a["updates"] = a.get("updates", 0) + ("entropy" in info)
+    a["games"] = a.get("games", 0) + len(rs)
+    a["steps"] = a.get("steps", 0) + info.get("steps", 0)
+
+
+def _acc_line(st: dict) -> str:
+    a, n = st["acc"], max(1, st["acc"].get("games", 0))
+    u = max(1, a.get("updates", 0))
+    wins = a.get("kills", 0) + a.get("cap_wins", 0)
+    return (f"training since last check: {a.get('games', 0)} games ("
+            + ", ".join(f"{k} {a.get('n_' + k, 0)}" for k, _s in MIX)
+            + f"), kills {a.get('kills', 0)}, deaths {a.get('deaths', 0)}, errors {a.get('errors', 0)}; "
+            f"kills per win {a.get('kills', 0) / max(1, wins):.2f} (wins = kills + more lives at the end); "
+            f"mean game length {a.get('rounds', 0) / n:.1f} rounds; entropy {a.get('entropy', 0) / u:.3f}; "
+            f"value loss {a.get('value', 0) / u:.4f}; kl {a.get('kl', 0) / u:.4f}; clipped {a.get('clipped', 0) / u:.3f}")
+
+
+def run(start: str, minutes: float, workers: int, maps5: list[str], maps10: list[str], bot: bool = False) -> None:
+    """Train for ``minutes`` from the saved state (none: from the weights ``start``); ``bot``: only the 40 games
+    against today's bot with the current weights (module docstring)."""
+    import multiprocessing as mp
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    end = t0 + 60 * minutes
+    st = pickle.loads((OUT / "state.pkl").read_bytes()) if (OUT / "state.pkl").exists() else _new(start)
+    pl = pools()
+    pool = mp.get_context("spawn").Pool(workers)
+    try:
+        if bot:
+            _log(f"update {st['updates']}, games {st['games']}: {botcheck(pool, st['cur'], maps10)}")
+            return
+        _log(f"run: from update {st['updates']}, games {st['games']}, {st['train_s'] / 3600:.2f} h trained, "
+             f"{minutes} min, {workers} workers; {len(pl[1])} training humans, {len(pl[2])} held out")
+        done: list[dict] = []
+        sent, back_n = [0], [0]  # games submitted (main thread), games returned (the pool's result thread)
+
+        def back(res: dict) -> None:
+            done.append(res)
+            back_n[0] += 1
+
+        def fail(e: BaseException) -> None:
+            print(f"game crashed: {type(e).__name__}: {e}", flush=True)
+            back_n[0] += 1
+
+        per_update = None
+        while True:
+            if st["last_check_s"] is None or st["train_s"] - st["last_check_s"] >= 60 * CHECK_MINUTES:
+                if time.time() + 1.5 * st.get("check_s", 300.0) > end:
+                    break
+                q = time.time()
+                line, _nums = checks(pool, st["cur"], st["start"], pl, maps5)
+                check_s = st["check_s"] = time.time() - q
+                st["checks"] += 1
+                _log(f"CHECK {st['checks']} at update {st['updates']}, games {st['games']}, "
+                     f"{st['train_s'] / 3600:.2f} h trained ({check_s:.0f} s): {line}")
+                if st["acc"]:
+                    _log("  " + _acc_line(st))
+                st["acc"], st["last_check_s"] = {}, st["train_s"]
+                _save(st)
+            if per_update is not None and time.time() + 1.2 * per_update > end:
+                break
+            q = time.time()
+            while len(done) < BATCH_GAMES:
+                while sent[0] - back_n[0] < 2 * workers:
+                    sent[0] += 1
+                    pool.apply_async(game, (draw(st["next_g"], st, pl),), callback=back, error_callback=fail)
+                    st["next_g"] += 1
+                time.sleep(0.05)
+            rs, done[:] = done[:BATCH_GAMES], done[BATCH_GAMES:]
+            eps = [e for r in rs for e in episodes(r, st["games"] < SHAPING_GAMES)]
+            b = {k: np.concatenate([e[k] for e in eps]) for k in ("x", "m", "a", "lp", "r", "done")}
+            q2 = time.time()
+            info = update(st["w"], st["opt"], b, st["rng"], warm=st["updates"] == 0)
+            st["updates"] += 1
+            st["games"] += len(rs)
+            old = st["cur"]
+            st["cur"] = _weights(st["w"], OUT / "w" / f"u{st['updates']:06d}.npz")
+            if st["updates"] % SNAP_EVERY == 0:
+                st["snaps"].append(_weights(st["w"], OUT / "snaps" / f"s{st['updates']:06d}.npz"))
+            stale = OUT / "w" / f"u{st['updates'] - 6:06d}.npz"  # games still playing use the last few
+            if stale.exists() and str(stale) != old:
+                os.remove(stale)
+            _acc(st, rs, info)
+            per_update = time.time() - q
+            st["train_s"] += per_update
+            _save(st)
+            if st["updates"] % 10 == 0:
+                print(f"u{st['updates']} g{st['games']} {len(rs) / per_update:.1f} g/s (update {time.time() - q2:.1f} s) "
+                      + " ".join(f"{k[:4]} {v:.4f}" for k, v in info.items() if k in ("entropy", "value", "kl")),
+                      flush=True)
+        _log(f"run end: update {st['updates']}, games {st['games']}, {st['train_s'] / 3600:.2f} h trained; "
+             f"weights {st['cur']}")
+    finally:
+        pool.terminate()
+
+
+__all__ = ["Adam", "botcheck", "checks", "draw", "episodes", "game", "run", "toy", "update"]

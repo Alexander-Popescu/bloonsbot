@@ -19,6 +19,11 @@
     tools/net.py train [--dirs D1,D2] [--epochs E] [--out F]  supervised training (net_lib.train), a tenth held out
     tools/net.py gate --weights W                        today's bot and the network each against the nine scripts
                                                          on 10 maps x 4 cells (resumable): deaths, kills, lives
+    tools/net.py ppotoy                                  the PPO trainer's known-answer check (net_lib.ppo.toy)
+    tools/net.py selfplay --weights W [--minutes M]      stage 4 (net_lib.ppo.run): self-play from the start weights
+                                                         W, resumed from game_data/net/selfplay/state.pkl when there;
+                                                         checks on 5 of the gate maps; --bot: only the 40 games
+                                                         against today's bot (the 10 gate maps x 4 cells)
 """
 
 from __future__ import annotations
@@ -373,8 +378,9 @@ def mapsum() -> None:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/net.py")
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
-                                    "deaths"))
+                                    "deaths", "ppotoy", "selfplay"))
     ap.add_argument("--other", action="store_true", help="gate: 10 other maps")
+    ap.add_argument("--bot", action="store_true", help="selfplay: only the 40 games against today's bot")
     ap.add_argument("--passive", action="store_true", help="collect: only the passive games of the range")
     ap.add_argument("--start", type=int, default=0, help="collect: the first game of the schedule")
     ap.add_argument("trace", nargs="?", default=None)
@@ -402,6 +408,10 @@ def main(argv: list[str]) -> int:
         from net_lib.train import toy
 
         toy()
+    elif a.cmd == "ppotoy":
+        from net_lib.ppo import toy as ppo_toy
+
+        ppo_toy()
     elif a.cmd == "train":
         train(a.dirs.split(","), a.epochs, a.out, a.wait_weight)
     elif a.cmd == "speed":
@@ -423,6 +433,11 @@ def main(argv: list[str]) -> int:
             gate(a.weights, a.workers, a.minutes, a.other)
         elif a.cmd == "deaths":
             deaths(a.weights)
+        elif a.cmd == "selfplay":
+            from net_lib.ppo import run
+
+            gm = gate_maps(False)
+            run(a.weights, a.minutes, a.workers, gm[::2], gm, a.bot)
         else:
             mapcheck(a.part, a.of, a.games or 40)
     return 0

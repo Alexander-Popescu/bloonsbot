@@ -12,7 +12,8 @@ from typing import Any
 
 def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 20, arena: Any = None) -> dict:
     """One game of spec ``a`` against spec ``b`` (both ``kind: net``). ``{"winner": 0 (a) | 1 (b) | None, "round",
-    "tick", "lives": [a, b], "seconds", "time": {"step", "export", "obs", "mask", "forward", "act"}}``. ``arena``:
+    "tick", "lives": [a, b], "seconds", "time": {"step", "export", "obs", "mask", "forward", "act"}, "stats": [a, b]
+    (``NetPlayer.stats``)}``. ``arena``:
     ``ladder_lib.search.arena()``'s (gd, mode, ruleset), read once by the caller."""
     from bloonsim.fast import Rollout
     from bloonsim.fast.rollout import StopWhen
@@ -60,7 +61,7 @@ def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 20, arena:
           "forward": sum(p.t_forward for p in players)}
     return {"winner": win, "round": int(o.round), "tick": int(o.tick), "lives": ab(list(o.lives)),
             "seconds": time.perf_counter() - t0, "time": tm, "decisions": sum(p.decisions for p in players),
-            "python_ticks": int(r.python_ticks)}
+            "python_ticks": int(r.python_ticks), "stats": ab([p.stats() for p in players])}
 
 
 __all__ = ["play"]
