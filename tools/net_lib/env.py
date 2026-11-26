@@ -281,7 +281,7 @@ class Env:
         """Per move: True when the engine would take it now (module docstring), with the cash, queue room and powers
         our actions on their way leave."""
         from bloonsim.decision_core import react as R
-        from bloonsim.lab.answers import power_refused_now
+        from bloonsim.lab.answers import power_refused_now, price_actions
         from bloonsim.match.actions import UpgradeTower
 
         t0 = time.perf_counter()
@@ -323,8 +323,13 @@ class Env:
             ok = c is not None and c <= cash
             if k == "place":  # not where a placement of ours is on its way
                 ok = ok and not any(type(b).__name__ == "PlaceTower" and b == a for b in fl)
-            elif k == "up":  # not a tower whose sale is on its way
-                ok = ok and self._tower(st, me, mv[1], mv[2]) not in sold
+            elif k == "up":  # not a tower whose sale is on its way; after its upgrades on their way: the next tier
+                tid = self._tower(st, me, mv[1], mv[2])
+                ok = ok and tid not in sold
+                prev = [b for b in fl if type(b).__name__ == "UpgradeTower" and int(b.tower_id) == tid]
+                if ok and prev:
+                    p0, p1 = (price_actions(st, me, self.gd, prev + x) for x in ([], [UpgradeTower(tid, mv[3])]))
+                    ok = p0 is not None and p1 is not None and p1 - p0 <= cash
             elif k == "sell_farm":  # a farm not already being sold
                 ok = ok and self._farm(a) is not None
             elif k in ("send", "all_in"):
