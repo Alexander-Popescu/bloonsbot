@@ -133,10 +133,7 @@ here on is from `portQ3b`, and the batch-A gameplay addresses (0x10008cc18, 0x10
 - STrack ctor @0x1003fa474 (CTrackList::GetTrack / ParseTrackFromListJson): PathPointDistanceFromEnd and
   SentPathPointDistanceFromEnd default 80.0. Equal (`powers_track.SHIELD_DISTANCE_DEFAULT`, the shield points passed to
   C++ by `fast/static.py`).
-- CTransferGameTask (Cobra Misdirection) ctor @0x100615d2e (map +0x1d8 empty, the rest 0), Clone @0x100615d88
-  (CooldownTimes map, +0x1f0..+0x21f and +0x220 copied), ReleaseBloon @0x100616640 (bloon +0x2f9 = 1, +0x2fa = 0,
-  RemoveStatusEffect(~0xc00), +0x220 = 0). The sim reports TransferGame as unimplemented
-  (`engine/tasks/special.binary_only`, `engine_semantics.md` § 6.1f): open (see the end).
+- CTransferGameTask (Cobra Misdirection): under "Not done" at the end.
 - GetAngleFromVector2 @0x1008d7138: `f32(atan2f(y, x) * 180) / pi`. Equal up to the float/double atan2 rounding
   (`projectiles.py` spread, `fs_projectiles.cpp`).
 - CInput::GetPosition @0x100850a92: touch position (slot <= 5). Not gameplay (input).
@@ -200,3 +197,24 @@ ReadTask @0x1000b0c72 cases 0x13 / 0x16 / 0x18 / 0x2b build the classes below.
 - ctor @0x1002450d4, Load @0x10024578a, LoadMap @0x10024588a, ExtractPropInfo @0x100245a00 (Layers, Scale of the
   prop compound sprite), Process @0x100245fec (the sprite's Process): map decoration sprites and their animations.
   Not gameplay (drawing).
+
+## Not done
+
+- Cobra Misdirection (`CobraMonkey/CobraMonkeyMisdirection.weapon`, Type TransferGame; reachable in arena) is not
+  implemented in either engine (`engine/tasks/special.binary_only`, `fs_tasks.cpp` report). Rows left open: ctor
+  0x100615d2e (map +0x1d8 empty, the rest 0), Clone 0x100615d88 (CooldownTimes map, +0x1f0..+0x21f and +0x220
+  copied), ReleaseBloon 0x100616640 (bloon +0x2f9 = 1, +0x2fa = 0, RemoveStatusEffect(~0xc00), +0x220 = 0); and
+  FireAt 0x100615e38, Process 0x10061611a, TransferGame 0x1006164f4, which carried `verified` from an earlier build
+  citing `engine_semantics.md` § 6.1f (headed NOT IMPLEMENTED), set back to not-modelled. Re-read here (portQ3b),
+  adding to § 6.1f: the field edges are the own map's
+  CMap +0x68 / +0x6c (local player index 1: target x = min(start x, +0x68), transfer once x <= +0x68; index 0: target
+  x = max(start x, +0x6c), transfer once x >= +0x6c), where start = the other game's natural path start
+  (CPath::GetStartPosition of its CBloonManager +0x30d8 path); flight `f32(dt * 315)` along the normalised remaining
+  vector ((1, 1) divisor when the length is 0); TransferGame keeps the bloon's position unchanged when it moves to
+  the other CBloonManager (Add vt+0x10), so both games share one screen frame; then distance +0x340 = 0 and the
+  arrival point = the start of the bloon's path +0x338; arrival when the remaining vector's dot with the direction is
+  < 0: position = arrival point, +0x2f9 = 1 / +0x2fa = 0, RemoveStatusEffect(~0xc00), Terminate. FireAt also sends
+  CBloonMisdirectedEvent, adds the Misdirection Effect status (0x20000000, duration -1), sets the weapon's +0x194
+  (CooldownTime) to CooldownTimes[the bloon's type flag] when that key exists (lower_bound, then equal) and the word
+  +0x2f9 = 0x100. Implementing it needs the mapping between the sim's per-field local coordinates and that shared
+  frame for both map sides, and a cross-field bloon move in both engines: a design decision, not taken here.
