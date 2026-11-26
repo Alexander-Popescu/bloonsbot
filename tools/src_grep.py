@@ -10,4 +10,4 @@ for r in sys.argv[2:] or ["bloonsim"]:
         if p.suffix in (".py", ".cpp", ".h", ".md", ".tsv") and p.is_file():
             for i, s in enumerate(p.read_text(errors="replace").splitlines(), 1):
                 if rx.search(s):
-                    print(f"{p.relative_to(ROOT)}:{i}: {s.strip()[:220]}")
+                    print(f"{p.relative_to(ROOT) if p.is_relative_to(ROOT) else p}:{i}: {s.strip()[:220]}")
