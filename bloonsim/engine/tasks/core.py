@@ -302,6 +302,15 @@ def multi_fire(task: "TaskSpec", tctx: TaskContext) -> None:
                     extra["mark_moab"] = bid
             else:
                 ring_add(tctx.side, bid, mid)  # 0x100417d06-0x100417d6a: before the popped test
+    # [ida-proj] FireAt 0x100417d71-0x100417d86: a popped target (+0x1f8) is nulled before FireShots, so the shots,
+    # AimOffsetsAtTarget and the ShotDelay shots (Process reads +0x1f8) get no bloon
+    prow = tctx.hit_row
+    if prow is None and tctx.target_bloon is not None:
+        from bloonsim.engine.targeting import row_of
+
+        prow = row_of(tctx.side, tctx.target_bloon)
+    if prow is not None and bool(tctx.side.bloons.popped[prow]):
+        tctx = dataclasses.replace(tctx, target_bloon=None, hit_row=None)
     # [verify1] the game's float32 angle chain (FireShots @0x100417dc4): deg = RadToDeg(atan2 of the passed direction,
     # wrapped to [0, 2pi)) + InitialOffset when AimAtTarget, else InitialOffset; every child gets
     # GetVector2FromAngle(deg, 1) @0x1008d715a = (cosf, sinf)(f32(deg / 180) * pi) and then deg += AngleIncrement.
