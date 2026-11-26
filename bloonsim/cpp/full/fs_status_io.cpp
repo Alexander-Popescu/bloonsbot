@@ -98,6 +98,7 @@ static void params_cache(PyObject* src, StatusParams* p) {
         p->has_rft = true;
         if (!py_to_double(v, &p->rft)) p->ok = false;
     }
+    p->use_trm = py_truthy(dget_py(src, "UseTowerRangeModifier"));
     if ((v = dget_py(src, "Amount")) && !py_to_int(v, &p->amount)) p->ok = false;
     p->ignore_immunity = py_truthy(dget_py(src, "IgnoreImmunity"));
     p->allow_override = py_truthy(dget_py(src, "AllowTimeRemainingOverride"));

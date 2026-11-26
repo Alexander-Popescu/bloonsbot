@@ -46,6 +46,7 @@ struct StatusParams {
     Dict d;
     bool has_rft = false;  // RangeFromTower
     double rft = 0;
+    bool use_trm = false;  // UseTowerRangeModifier
     i64 amount = 1;  // int(params.get("Amount", 1))
     bool ignore_immunity = false, allow_override = false, remove_on_pop = true, flag74 = false, stop_path = false;
     bool is_foam = false;  // params.get("Status") == "Foam"

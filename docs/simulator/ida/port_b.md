@@ -164,3 +164,128 @@ HandleEvent, CalculateWeaponSlotEnabled; CTowerStatModifier ctor, operator=, Set
 CalculateSubtaskEnabled, CalculateWeaponSlotEnabled, the remaining small Calculate* and Has*; CGame ResetGame,
 Load*, HandleEvent(CTowerSpawnedEvent / CPowerPlayedEvent / ...), the sparkle/weather functions; CGameProfile
 inventory, limited towers, hand cards, power trackers, RecordGameStartTime, BloonRoundReducer.
+
+## Port P2: bloon statuses, paths, rounds (2026-11-26)
+
+Decompiles from `tools/ida_run.py --db portP2b decomp` (files in `game_data/ida/out_portP2b/`). One line per function:
+address, name, what the game does, the sim's counterpart, result.
+
+### Status effects
+
+- 0x1001f3268 CStatusEffect ctor (225): bloon 0, +0x10 (stop path) 0, duration = remaining = 2.0, the filter's
+  include / exclude terms copied, expired +0x58 0, user tower 0, layers +0x68 = layers left +0x6c = the argument,
+  +0x70 = 0. equal (`StatusInstance` defaults; the 2.0 default is `_STATUS_DEFAULT_DURATION`).
+- 0x100090214 CStatusEffect::CalculateBloonSpeed (6): returns the speed unchanged. equal (a status without
+  `speed_scale` contributes nothing). 0x1001f3412 IncreasePopCount (28): the user tower's pop counter (vtable +408).
+  not-gameplay (statistics).
+- 0x1001e1bea CModifySpeedStatusEffect ctor (102): CStatusEffect(layers, filter); type +0x78, speed scale +0x80,
+  keep flag +0x84, duration = remaining. 0x1001e1c76 Apply / 0x1001e1d7e Remove: empty. 0x1001848e8 GetType: +0x78.
+  equal.
+- 0x1001d8a14 CGlueStatusEffect ctor (188): CModifySpeedStatusEffect(type, speed, duration, layers, the task's
+  filter, keep false); rate +0x1cc, timer +0x1d0 (the task's InitialTimer), speed +0x1d4. equal (`apply_status`:
+  `damage_rate`, `dot_timer = InitialTimer`). 0x1001d8302 Apply (136): a graphic flag from the bloon's +0x2ac bit 2,
+  the MOAB sprite, ApplyGraphic. 0x1001d8728 Remove (61): deletes the sprite. both not-gameplay (drawing).
+  Process @0x1001d8766 re-read: remaining -= dt (expired at <= 0), then `rate >= 0`: timer += dt, `timer >= rate`
+  -> timer -= rate, ApplyDamage(1.0, 0, false). The sim tests `rate > 0`; no 6.24 glue has rate 0 (GlueGunner -1,
+  2.1, 1.9465, 0.5, 0.1; StrongTop / StrongBottom -1; TrackPower_MonkeyGlue 2.29): not reachable.
+- 0x100397074 CIceStatusEffect ctor (228): CStatusEffect(layers, empty filter), duration = remaining.
+  0x1001dafee GetType: 1. 0x1001db28a Process (473): only while not expired: remaining -= dt; <= 0 ->
+  RemoveIceShards and expired; the rest switches the ice sprite. 0x1001db4a4 RemoveIceShards (91): an IceShards
+  (0x200) effect on the bloon is marked expired. 0x1001db20a Remove (128): the bloon's +0x2a0 bit 1 (Piercing
+  immunity) cleared unless +0x1b9 (the bloon had it before Apply), and a ViralFrost (0x100) effect marked expired.
+  0x1001db57a GetCopy (88): new Ice(duration, layers), layers / layers left, remaining and +0x1b9 copied (a child
+  keeps the parent's remaining). all equal (`_process_one`, `tick_statuses`, `_run_remove`, `extra_immunity` from
+  the type immunity and the Ice bit, `_copy_for_child`; C++ `process_generic`, `run_remove`). No 6.24 Ice task has a
+  TargetingFilter (`IceTower.weapon`), so the empty filter of the game's Ice and the task filter the sim keeps on
+  the copy agree.
+- 0x1001f4402 CStunStatusEffect ctor (122): CModifySpeedStatusEffect(0x40, speed 0.0, duration, layers, the task's
+  filter). 0x1001f4532 Apply (416) / 0x1001f47fa Remove (19): the "confused" sprite. not-gameplay (drawing).
+  0x1001f478e Process (57): remaining -= dt, expired at <= 0. 0x1001f4728 GetCopy (82): new Stun(duration, layers,
+  filter), layers left copied (CopyTo @0x100124a20), remaining copied. equal (Stun is not in
+  `_MODIFY_SPEED_COPY_RESET`; the stop is `stun_seen` in `tick_statuses`).
+- 0x1001e9bae CNapalmStatusEffect ctor (250): CStatusEffect(layers -1, empty filter), duration = remaining, rate
+  +0x228, timer +0x22c = 0, +0x70 = 1. Built by CApplyStatusEffectTask::Apply @0x100396382 with (Duration through
+  the modifier stack, DamageRate); NumPersists and InitialTimer are not passed. The 6.24 task (MortarTower Burny
+  Stuff: DamageRate 2, Duration 6) has neither, so the sim's `layers_left = -1`, `dot_timer = 0` agree.
+  0x1001ea002 GetType: 8. 0x1001e9d80 Apply (257) / 0x1001ea0c4 Remove (16): sprite. not-gameplay.
+  Process @0x1001ea00e re-read: remaining -= dt, **expired at remaining < 0.0** (strict), then the DoT with
+  threshold `rate - 0.0001`. The sim expired Napalm at `<= 0`. changed: `status._process_one` and
+  `fs_status.cpp process_generic` expire Napalm at `remaining < 0.0`.
+- 0x10008ff5c CDamageOverTimeStatusEffect ctor (210): CStatusEffect(layers, empty filter); rate +0x74, timer +0x78
+  = 0, range +0x7c (RangeFromTower, read scaled by 0.625), +0x80 UseTowerRangeModifier (ReadTask @0x1000b3125 /
+  next key). Duration is not passed: remaining stays 2.0 and Process never decrements it. 0x10009004c Apply,
+  0x1000901e8 Remove: empty. 0x1000900ca GetType: 0x10000000.
+  Process @0x1000900d6 re-read: when the user tower is set and range >= 0: r = range, or the tower's
+  `CModifierStack` TargetRange of it when +0x80 is set; `d² > r²` (tower position minus bloon position, float32)
+  marks the effect expired and **the damage step below still runs this tick**; then rate >= 0: timer += dt,
+  `timer >= rate` -> timer -= rate, ApplyDamage(1.0). 6.24 data: `MonkeySubRadioactive.weapon` (DamageRate 0.5,
+  NumPersists -1, RangeFromTower 125, UseTowerRangeModifier true, no Duration). The sim returned "expired" before
+  the damage step and ignored UseTowerRangeModifier. changed: `status._process_one` (marks expired, damage still
+  runs; `modifiers.effective_value(tower, "TargetRange", r)` when UseTowerRangeModifier) and `fs_status.cpp
+  process_generic` (`mod_value(src->mods, KM::TargetRange, r)`, `StatusParams.use_trm` read in
+  `fs_status_io.cpp params_cache`).
+- 0x1001248b0 CHoldBloonStatusEffect ctor (183): CStatusEffect(layers, empty filter), type +0x78, duration +0x14
+  (remaining stays 2.0). 0x100124a3a Process: empty (never expires by time). 0x1001249d0 GetCopy (61): new
+  Hold(type, duration, layers), layers / layers left copied. 0x100124a54 GetType: +0x78. 0x100124a20 CopyTo (26):
+  layers and layers left copied to the other effect. equal (`apply_status`: Hold permanent; `_copy_for_child`).
+- 0x100187dfc CBloonChipperSuckStatusEffect ctor (152): CStatusEffect(layers, empty filter). 0x100187f08 Apply,
+  0x100187f0e Remove, 0x100187f14 Process: empty. 0x100187eb2 GetCopy (55): new effect with layers = the parent's
+  layers left, user tower copied. 0x100187efc GetType: 0x8000000. equal (the sim keeps `layers_left` only).
+- 0x1001c5780 CVacStatusEffect::GetCopy (80): new Vac(duration, layers), layers / layers left, remaining and the
+  user tower copied; the rest fresh. equal (`_vac_copy`). 0x1001c57e4 GetType: 0x4000000. 0x1001c59e6
+  HandleEvent(CBloonPoppedEvent) (45): the popped bloon is this effect's bloon -> ReleaseBloon((1, 1)); ReleaseBloon
+  @0x1001c56dc clears the bloon pointer +0x8, so a released Vac never releases twice. equal (`on_pop`: not
+  released -> `_vac_release`). 0x1001c5a46 HandleEvent(CTowerRemovedEvent) (56): the removed tower is the user tower
+  -> expired; still attached -> ReleaseBloon((1, 1)). equal (`on_tower_removed`). Open: ReleaseBloon writes bloon
+  +0x2a8 back from +0xa4 (saved by Apply, which sets +0x2a8 = 4); the readers of bloon +0x2a8 are not traced and the
+  sim has no such field.
+- 0x10012a9aa CTempestTornadoStatusEffect ctor (31): the MoveToPath ctor with the Tornado vtable. 0x10012a9fa
+  GetType: 0x20. 0x10012aa06 GetCopy (138): the same fields as CMoveToPathStatusEffect::GetCopy @0x1001e285e
+  (+0x68, +0x74..+0x8c, +0x8c byte, +0x98, user tower). equal (`_mtp_copy` serves both).
+- 0x1001e28f2 CMoveToPathStatusEffect::GetType: 0x10. 0x1001be27e CShredBloon::GetType: 0x800000. 0x1001864f4
+  CMoveOnCurveStatusEffect::GetType: 0x1000000. equal (`STATUS_FLAGS`).
+- 0x1001eac94 CRegenStatusEffect::Remove (23): ChangeGraphicBase(bloon flags +0x2ac without bit 2) (the regrow
+  sprite). not-gameplay (drawing; the sim's `regrow` flag is cleared by the RemoveStatusEffect callers).
+
+### Paths
+
+- 0x100241a40 CPathManager ctor (144), 0x100241bce Clear (246): zeroed manager, spawn index +0x80 = -1; Clear
+  deletes the cached paths and the path modifiers. not-gameplay (construction / reset; the sim builds the routes per
+  game).
+- 0x100241f82 GeneratePath(int) (264): the cached path of spawn node `nodes[i]` (+0x68 list) or a new one from
+  `CDepthFirstPathFinder::FindPath(node, -1)`, cached. 0x1002420f6 GeneratePath(from, to, cache) (262): the same
+  with a target node; one caller, CMap::LoadMapFile @0x100228022 (BloonSendPath, cached). The sim follows the single
+  out link of each node (`maps.build_route`); no 6.24 node has two out links, so the depth-first path is that chain.
+  equal. Note: LoadMapFile stores a null send path when the map has no BloonSendPath key; the sim defaults it to
+  node 0 (not checked whether every map file has the key).
+- 0x100241f72 GeneratePath(void) (16), 0x10024262a NextSpawnNode (71), 0x1002420ae FindPathInCache (71): no code
+  reference (xrefs empty). not-gameplay (dead code).
+- 0x100242758 GetNaturalBloonSpawnNodes (356): the concatenated node lists of the path modifiers (vtable +32), or
+  {0} when empty. equal (`natural_spawn_nodes_for_round`: the pattern row, else spawn index 0).
+- 0x100241d4e AddPathModifier (318) / 0x100242672 RemovePathModifier (43): vector push without duplicates /
+  std::remove. equal (map modifiers are loaded once, `maps._pattern`).
+- 0x100242a7e GetPaths (356): (GeneratePath(i), node) for every spawn index; caller CCreateAtPathPointTask::FireAt.
+  equal (the per-side route table).
+- 0x1002428f2 GetPathLengths (364): the lengths of the cached paths; caller CGame::LoadMap @0x100215a92, which
+  builds per path a 64-entry table at CGame+0xe90 (weights `i²/100 + 44.8` for i = 63..0, cumulative, scaled to the
+  path length). Open: the readers of CGame+0xe90 are not traced; the sim has no such table.
+
+### Rounds and waves
+
+- 0x100155b50 CRoundManager ctor (89), 0x100155c20 Clear (293), 0x100155dca AddRoundHierarchy (295),
+  0x100155ef2 ClearRoundHierarchy (18), 0x10015702e StartGame (24): construction / reset / the round-file name list.
+  not-gameplay (setup; the sim loads the rounds from data).
+- 0x100155d50 GetRoundHint (87): the round's hint string. not-gameplay (UI).
+- 0x100155dc0 SetSpawnBloons (10): byte +0x41; one caller, CGame::ResetGame. equal (spawning always on).
+- 0x1001572ce EndRound (52): +0x40 = 0, current CRound deleted. 0x1001572a0 CalculateDuration (24), 0x1001572b8
+  CalculateRBE (22): getters of the current round. equal.
+- 0x100156038 RemoveBloonWave (255): erase the queued wave with the id, network event 19 when asked,
+  CBloonWaveQueueChanged; callers CGameScreen::HandleRemovedBloonWave (opponent message) and
+  CTutorialOverlayScreen. not-gameplay (network / tutorial; the sim's send queue comes from the record).
+- 0x100156ff6 RemoveModifier (55) -> 0x10034aeb6 CBloonWave::RemoveModifier (86): on every queued wave the first
+  modifier entry with the id is erased. Called by CBloonManager::Process for a spawn modifier that ends. equal
+  (`powers_bloon.upkeep`; one entry per modifier id per wave).
+- 0x100156138 SendBloonWave(id, SBattleCardInfo, ...) (1550): called by CBloonSpawningScreen::SendBloons only with
+  a battle card (`a6 != null`) and by CGameScreen::HandleSentCardBloonWave. not reachable in arena play (card
+  games only).
+- 0x10029bdc2 CRound::AddWave (248): push the wave, RBE += its RBE. equal (`rounds.base_rbe`).

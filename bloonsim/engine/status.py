@@ -222,13 +222,20 @@ def _process_one(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
     expired = False
     rft = st.params.get("RangeFromTower")
     if rft is not None and st.source_tower is not None:
+        # [portP2] CDamageOverTimeStatusEffect::Process @0x1000900d6: range >= 0 and a user tower: r = range, through
+        # the tower's Mod.TargetRange when UseTowerRangeModifier (+0x80); beyond it the effect is marked expired and
+        # the damage below still runs this tick
         src = side.towers.get(st.source_tower)
-        if src is not None:
+        r = f32(float(rft))
+        if src is not None and r >= 0.0:
+            if st.params.get("UseTowerRangeModifier"):
+                from bloonsim.engine.modifiers import effective_value
+
+                r = f32(effective_value(src, "TargetRange", r))
             dx = f32(float(side.bloons.x[row]) - src.x)
             dy = f32(float(side.bloons.y[row]) - src.y)
-            r = f32(float(rft))
             if f32(f32(dx * dx) + f32(dy * dy)) > f32(r * r):
-                return True
+                expired = True
     if st.damage_rate > 0:
         st.dot_timer = f32(st.dot_timer + dt)
         thr = f32(st.damage_rate - NAPALM_RATE_EPSILON) if st.bit == _NAPALM else st.damage_rate
@@ -244,8 +251,9 @@ def _process_one(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         return False
     if not st.permanent:
         st.remaining = f32(st.remaining - dt)
-        if st.bit == _SPEED_FX:
-            # [fix-sends] CParticleEffectStatusEffect::Process @0x1001fa93a: expired only when 0 > remaining (0x1001fab45)
+        if st.bit == _SPEED_FX or st.bit == _NAPALM:
+            # [fix-sends] CParticleEffectStatusEffect::Process @0x1001fa93a: expired only when 0 > remaining (0x1001fab45);
+            # [portP2] CNapalmStatusEffect::Process @0x1001ea00e likewise (`remaining < 0.0`)
             expired = st.remaining < 0.0
         elif st.remaining <= 0.0:
             expired = True

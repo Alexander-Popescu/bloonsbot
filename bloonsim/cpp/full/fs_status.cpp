@@ -873,12 +873,15 @@ static bool process_generic(Ctx& c, Side& side, i64 row, u64 bit) {
     Bloons& b = side.bloons;
     StatusInst* st = st_find(b, row, bit);
     const StatusParams& P = params_of(*st);
+    bool out_of_range = false;  // CDamageOverTimeStatusEffect::Process @0x1000900d6: marked expired, damage still runs
     if (P.has_rft && st->has_src_tower) {
-        if (Tower* src = side.tower(st->source_tower)) {
+        Tower* src = side.tower(st->source_tower);
+        double r = f32(P.rft);
+        if (src && r >= 0.0) {
+            if (P.use_trm) r = f32(mod_value(src->mods, KM::TargetRange, r));  // UseTowerRangeModifier
             double dx = f32((double)b.x[row] - src->x);
             double dy = f32((double)b.y[row] - src->y);
-            double r = f32(P.rft);
-            if (f32(f32(dx * dx) + f32(dy * dy)) > f32(r * r)) return true;
+            if (f32(f32(dx * dx) + f32(dy * dy)) > f32(r * r)) out_of_range = true;
         }
     }
     if (st->damage_rate > 0) {
@@ -892,12 +895,13 @@ static bool process_generic(Ctx& c, Side& side, i64 row, u64 bit) {
             st = st_find(b, row, bit);
         }
     }
-    bool expired = false;
+    bool expired = out_of_range;
     // [boost-stale] status._process_one: a BloonSpeedBoost made with remaining <= 0 is never stepped nor expired
     if (bit == ST_BLOON_SPEED_BOOST && !st->permanent && !(st->remaining > 0.0)) return false;
     if (!st->permanent) {
         st->remaining = f32(st->remaining - DT);
-        if (bit == ST_SPEED_FX) expired = st->remaining < 0.0;  // CParticleEffectStatusEffect: 0 > remaining
+        // CParticleEffectStatusEffect and CNapalmStatusEffect (@0x1001ea00e): 0 > remaining
+        if (bit == ST_SPEED_FX || bit == ST_NAPALM) expired = st->remaining < 0.0;
         else if (st->remaining <= 0.0) expired = true;
     }
     return expired;
