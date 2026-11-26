@@ -33,7 +33,10 @@ diverges in bloons (column field layers) drags every tower's pops in that fork. 
 Cores: on main after bc4667c9, `--core py` and `--core cpp` give identical survey rows on
 `btdb_20261106_220220_game_Arena_m1` (213 rows) and `btdb_20261124_163103_park_Arena_m1` (119 rows), and identical
 single-fork output (every fire tick and projectile) on the park trace s1 t9865. The earlier difference (Sentry [1, 2]
-11 sim shots on the Python core, 139 on the C++ core) was on the code before that merge.
+11 sim shots, then 139) was not the core: at be8b6a31, game s0 t15273 gives the same output on `py` and `cpp`
+(sentries 10656 / 10659 / 10663 no sim shots) while `bloonsim._cfull` is not built, and 6 / 6 / 0 sim shots once it
+is built; `Importer._drop_unforkable` removes a sub-tower from the fork when `fast.bridge._tower_reason` gives a
+reason, which it does when `_cfull` is missing.
 
 ## (2) The bot's towers
 
