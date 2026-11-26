@@ -1567,14 +1567,18 @@ class Importer:
           task's CollisionType and its step |pos - previous pos| equals ``Mod.ProjectileSpeed(Speed) * DT`` (the
           owner's current modifiers) within 1e-3 relative;
         - the task's movement is Forward, or Target without ActivateCutOffFromSpotter;
-        - :attr:`proj_track` has it from its spawn frame (its distance travelled and elapsed time are known).
+        - :attr:`proj_track` has it from its spawn frame (its distance travelled and elapsed time are known);
+        - a Once projectile (one that keeps a hit memory) has hit nothing yet: its pierce left equals the pierce
+          ``spawn_projectile`` gives the task for that owner now (NumPersists, PoppingPower modifiers, ForcePersists),
+          so its empty hit memory is exact. Unlimited pierce (-1) and CollisionType None keep no such condition.
 
         It is made by ``engine.projectiles.spawn_projectile`` from that task (the owner's RNG is restored after it),
         then set to the record: position and previous position, direction = the step's unit vector, pierce left,
         travelled = the tracked distance (the cut-off), elapsed = (frames seen - 1) x DT (the lifetime), a Target
-        movement's target = the record's target when that bloon is on the field. The hit memory is empty: the trace
-        holds no bloon's hit ring (the bloon record's ``immunity`` is not one), so a bloon the projectile hit before
-        the fork can be hit again. Not imported: a MarkIDForProjectiles burst's shared hit id, a projectile's MOAB
+        movement's target = the record's target when that bloon is on the field. The hit memory is empty (the trace
+        holds no bloon's hit ring; the bloon record's ``immunity`` is not one): exact for a Once projectile by the
+        pierce condition above; an unlimited-pierce Once projectile can hit a bloon it hit before the fork again.
+        Not imported: a MarkIDForProjectiles burst's shared hit id, a projectile's MOAB
         hit list, the movements other than Forward / Target (the Bloonchipper grab: :meth:`_put_grabs`)."""
         from bloonsim.constants import COLLISION_TYPES
         from bloonsim.engine.projectiles import homing_set, spawn_projectile
@@ -1641,6 +1645,10 @@ class Importer:
                                    ref=weapon_ref(tower, j), heading=hd, can_hit_camo=weapon_camo(self.gd, tower, w))
                 p = spawn_projectile(side, self.gd, ctx, task, tctx=tctx, heading=hd)
                 tower.rng_state = rng  # spread / random orientation draws are the launch's, not this import's
+                if p.private["collision"] == COLLISION_TYPES["Once"] and int(t["pierce"]) != p.pierce_left:
+                    del side.tasks[p.id]  # it has hit bloons: its hit memory (not recorded) is not empty
+                    drop("Once with pierce used")
+                    continue
                 p.x, p.y, p.prev_x, p.prev_y, p.heading = x, y, px, py, hd
                 p.pierce_left = int(t["pierce"])
                 p.travelled = f32(trk[0])
