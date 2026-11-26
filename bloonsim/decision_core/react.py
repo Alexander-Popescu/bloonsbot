@@ -38,7 +38,6 @@ def delay(a: Any) -> int:
     return PANEL_DELAY_TICKS if type(a).__name__ in PANEL_KINDS else DELAY_TICKS
 #: lives added to the receiver of our stream, so the damage past his death is counted
 _EXTRA_LIVES = 1_000_000
-BLOON_BOOST = "BloonPower_Boost"
 #: the forks run in this process (the players report their share)
 FORKS = [0]
 #: the forks run on each thread (:func:`forks_here`: a live kill job's count is its own)
@@ -797,6 +796,14 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
 
 
 # ---- sends ----
+def bloon_boost(ms: Any, gd: Any, side: int) -> str | None:
+    """The Bloon Boost power player ``side`` holds (the bot: the Bloon one of ``league.game.BOT_POWERS``): his
+    power of the game's Bloon category that speeds sent bloons up (its data file's weapon: the engine's multiplier
+    and duration); None: he holds none."""
+    held = [str(p.power) for p in ms.players[int(side)].powers]
+    return next((p for p in held if p in gd.powers and gd.powers[p].category == "Bloon" and p.endswith("Boost")), None)
+
+
 def rushes(ms: Any, sender: int, gd: Any, budget: float, pr: Params = DEFAULT) -> list[tuple[str, int, float, list]]:
     """(words, total RBE, cost, the stream) of the sends ``budget`` pays for ``sender``, the one candidate list of
     the test rush, the anticipated rush and our kill: as many of one unlocked bloon set as it buys and as the queue
@@ -812,7 +819,8 @@ def rushes(ms: Any, sender: int, gd: Any, budget: float, pr: Params = DEFAULT) -
     from bloonsim.match.sends import is_moab_class, quote
 
     sets = []
-    boost = [ActivatePower(BLOON_BOOST)] if power_refused_now(ms, gd, int(sender), BLOON_BOOST) is None else []
+    b = bloon_boost(ms, gd, sender)
+    boost = [ActivatePower(b)] if b is not None and power_refused_now(ms, gd, int(sender), b) is None else []
     for s in gd.sends:
         rows = []
         for camo, regrow in ((False, False), (True, False), (False, True), (True, True)):
