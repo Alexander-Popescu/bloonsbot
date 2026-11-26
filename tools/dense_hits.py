@@ -558,6 +558,7 @@ def main():
     ap.add_argument("--placements", action="store_true", help="per placement / upgrade: the delay to the first shot")
     ap.add_argument("--exits", action="store_true", help="the track distance of bloons in their last frame")
     ap.add_argument("--paths", action="store_true", help="the path index of the bloons entering, against the sim rule")
+    ap.add_argument("--weapon", type=int, help="a real tower id: its weapons' state / timer per tick near each fire")
     ap.add_argument("--towers", action="store_true", help="the tower types per slot and the tick each first appears")
     ap.add_argument("--map", action="store_true", help="TRACE is a map name: its spawn pattern and the sim's routes")
     a = ap.parse_args()
@@ -698,6 +699,13 @@ def main():
             sair[a.at + 1 + k] = {inv.get(t.id, -t.id): (float(t.x), float(t.y)) for t in side.towers.values()
                                   if t.kind == "aircraft"}
     rf, sf = _fires(rws), _fires(sws)
+    if a.weapon is not None:  # per tick near each fire of that tower: real (state, timer) | sim (phase, timer)
+        near = {x + d for k, v in (*rf.items(), *sf.items()) if k[0] == a.weapon for x in v for d in range(-14, 2)}
+        sw = dict(sws)
+        for t_, ws in rws:
+            if t_ in near:
+                print(f"  weapon {a.weapon} t{t_}:", {k[1]: (v[0], round(v[1], 4), sw.get(t_, {}).get(k))
+                                                     for k, v in ws.items() if k[0] == a.weapon})
     for t_ in sorted(set(rair) | set(sair)):
         print(f"aircraft at +{t_ - a.at} (id: real x y | sim x y):",
               {i: (tuple(round(v, 1) for v in rair.get(t_, {}).get(i, ())),
