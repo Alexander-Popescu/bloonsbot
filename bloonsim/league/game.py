@@ -59,8 +59,9 @@ from bloonsim.league.row import DEFAULT_OPP_KIND as _ROW_DEFAULT_OPP_KIND
 #: the bot's loadout on every map; no tower aimed or positioned by hand. The one
 #: constant: the league, the ladder's ``own`` loadout and the live default (``live.run.default_live_loadout``) read it
 BOT_TOWERS = ("BananaFarm", "Bloonchipper", "MonkeyApprentice")
-#: the bot's powers: the three the account's arena lobby gives (it has no power picker)
-BOT_POWERS = ("TrackPower_MonkeyGlue", "EconomyPower_EcoBoost", "BloonPower_ImprovedBoost")
+#: the bot's powers: the three equipped on the account's profile (``tools/live_run.py powers --equip`` sets them;
+#: the arena lobby has no power picker)
+BOT_POWERS = ("TowerPower_Boost", "BloonPower_Boost", "TrackPower_RedHotSpikes")
 #: the bot's slot is delayed: each action lands :func:`land_at` (``react.delay``: a send 9 ticks, a panel action 50)
 from bloonsim.decision_core.react import DELAY_TICKS as REACTION_DELAY_TICKS  # noqa: E402
 

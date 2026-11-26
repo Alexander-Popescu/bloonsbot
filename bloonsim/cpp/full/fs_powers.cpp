@@ -11,9 +11,10 @@
 //    test engine.placement.overlap_check), a transient power
 //    tower (kind "power", MINSTD seed, not in side.towers; side.stats["power_towers"]), then
 //    powers_track.power_context (task reference ("weapon", folder, file), launch position, the First / Last / Close
-//    / Strong weapon target with camo and underground eligible, camo from the weapon / tower) except for the legacy
-//    Red Hot Spikes context (no reference, path (), no camo, origin = the drop point, the TaskSpec embedded in
-//    private["task"]); root projectiles get no bloon (powers_track.root_task_context). [B-147] PlacementMode
+//    / Strong weapon target with camo and underground eligible, camo from the weapon / tower; Red Hot Spikes too)
+//    except for a power in powers_track.LEGACY_CONTEXT_POWERS (empty: no reference, path (), no camo, origin = the
+//    drop point, the TaskSpec embedded in private["task"]); root projectiles get no bloon
+//    (powers_track.root_task_context). [B-147] PlacementMode
 //    InstantUse: the power tower at powers_track.instant_use_position; the track task types FireOverTime /
 //    ScreenWipe / CreateAtPathPoint (section at the end of the file). [B-144] Bloon Snipe: strongest_bloon.
 // Unity build: fs_actions.cpp (mask_allows, near_route, overlap_block) and fs_match.cpp (make_result) are included

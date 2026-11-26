@@ -88,7 +88,7 @@
     "TowerPower_PopBoost"
    ],
    "won": true,
-   "held_out": true,
+   "held_out": false,
    "dropped": true,
    "why": "gate: recorded dead 0 round 20, sim death dead 1 round 16"
   },
@@ -180,7 +180,7 @@
     "TowerPower_DamageBoost"
    ],
    "won": false,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 1 round 61, sim death dead 0 round 46"
   },
@@ -317,7 +317,7 @@
     "EconomyPower_DualEcoBoost"
    ],
    "won": true,
-   "held_out": true,
+   "held_out": false,
    "dropped": false
   },
   {
@@ -516,7 +516,7 @@
     "TowerPower_DamageBoost"
    ],
    "won": false,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 0 round 36, sim death dead 1 round 16"
   },
@@ -539,7 +539,7 @@
     "SabotagePower_EcoChoke"
    ],
    "won": true,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 0 round 36, sim death dead 1 round 16"
   },
@@ -629,7 +629,7 @@
     "TrackPower_LightningBolts"
    ],
    "won": true,
-   "held_out": true,
+   "held_out": false,
    "dropped": true,
    "why": "gate: recorded dead 0 round 50, sim death dead 1 round 25"
   },
@@ -652,7 +652,7 @@
     "EconomyPower_DualEcoBoost"
    ],
    "won": true,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 1 round 23, sim death dead 1 round 12"
   },
@@ -675,7 +675,7 @@
     "TowerPower_DamageBoost"
    ],
    "won": false,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 1 round 23, sim death dead 1 round 12"
   },
@@ -743,7 +743,7 @@
     "EconomyPower_CopyEco"
    ],
    "won": false,
-   "held_out": true,
+   "held_out": false,
    "dropped": false
   },
   {
@@ -809,7 +809,7 @@
     "SabotagePower_KnockOut"
    ],
    "won": true,
-   "held_out": true,
+   "held_out": false,
    "dropped": false
   },
   {
@@ -853,7 +853,7 @@
     "EconomyPower_SuperEcoBoost"
    ],
    "won": false,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 0 round 25, sim death dead 0 round 10"
   },
@@ -944,7 +944,7 @@
     "EconomyPower_DualEcoBoost"
    ],
    "won": false,
-   "held_out": true,
+   "held_out": false,
    "dropped": true,
    "why": "gate: recorded dead 0 round 29, sim death dead 0 round 11"
   },
@@ -1012,7 +1012,7 @@
     "EconomyPower_CopyEco"
    ],
    "won": true,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 1 round 17, sim cap dead None round 20"
   },
@@ -1058,7 +1058,7 @@
     "SabotagePower_EcoChoke"
    ],
    "won": false,
-   "held_out": true,
+   "held_out": false,
    "dropped": false
   },
   {
@@ -1146,7 +1146,7 @@
     "TrackPower_LightningBolts"
    ],
    "won": true,
-   "held_out": true,
+   "held_out": false,
    "dropped": true,
    "why": "gate: recorded dead 1 round 22, sim death dead 0 round 11"
   },
@@ -1347,7 +1347,7 @@
     "TowerPower_Empowered"
    ],
    "won": true,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 1 round 23, sim death dead 0 round 21"
   },
@@ -1437,7 +1437,7 @@
     "EconomyPower_SuperEcoBoost"
    ],
    "won": false,
-   "held_out": true,
+   "held_out": false,
    "dropped": false
   },
   {
@@ -1481,7 +1481,7 @@
     "TowerPower_DamageBoost"
    ],
    "won": false,
-   "held_out": true,
+   "held_out": false,
    "dropped": true,
    "why": "gate: recorded dead 1 round 17, sim death dead 0 round 14"
   },
@@ -1504,7 +1504,7 @@
     "EconomyPower_SuperEcoBoost"
    ],
    "won": false,
-   "held_out": true,
+   "held_out": false,
    "dropped": true,
    "why": "gate: recorded dead 0 round 29, sim death dead 1 round 23"
   },
@@ -1550,7 +1550,7 @@
     "SabotagePower_Cripple"
    ],
    "won": false,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 0 round 33, sim death dead 1 round 13"
   },
@@ -1573,7 +1573,7 @@
     "SabotagePower_EcoChoke"
    ],
    "won": true,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 0 round 33, sim death dead 1 round 13"
   },
@@ -1729,7 +1729,7 @@
     "EconomyPower_DualEcoBoost"
    ],
    "won": true,
-   "held_out": true,
+   "held_out": false,
    "dropped": true,
    "why": "gate: recorded dead 0 round 11, sim cap dead None round 14"
   },
@@ -1752,7 +1752,7 @@
     "EconomyPower_DualEcoBoost"
    ],
    "won": true,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 0 round 19, sim death dead 1 round 12"
   },
@@ -1864,7 +1864,7 @@
     "EconomyPower_SuperEcoBoost"
    ],
    "won": false,
-   "held_out": true,
+   "held_out": false,
    "dropped": false
   },
   {
@@ -1886,7 +1886,7 @@
     "EconomyPower_SuperEcoBoost"
    ],
    "won": true,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 0 round 23, sim death dead 1 round 18"
   },
@@ -1977,7 +1977,7 @@
     "EconomyPower_SaltedWounds"
    ],
    "won": false,
-   "held_out": true,
+   "held_out": false,
    "dropped": true,
    "why": "gate: recorded dead 0 round 15, sim death dead 1 round 13"
   },
@@ -2000,7 +2000,7 @@
     "BloonPower_SuperBoost"
    ],
    "won": true,
-   "held_out": true,
+   "held_out": false,
    "dropped": true,
    "why": "gate: recorded dead 0 round 15, sim death dead 1 round 13"
   },
@@ -2023,7 +2023,7 @@
     "SabotagePower_TeamTowerStun"
    ],
    "won": true,
-   "held_out": false,
+   "held_out": true,
    "dropped": true,
    "why": "gate: recorded dead 1 round 15, sim death dead 0 round 13"
   },
@@ -2180,7 +2180,7 @@
     "EconomyPower_DualEcoBoost"
    ],
    "won": false,
-   "held_out": true,
+   "held_out": false,
    "dropped": true,
    "why": "gate: recorded dead 0 round 19, sim cap dead None round 22"
   },
@@ -2226,7 +2226,7 @@
     "EconomyPower_BudgetBloons"
    ],
    "won": false,
-   "held_out": true,
+   "held_out": false,
    "dropped": true,
    "why": "gate: recorded dead 1 round 20, sim death dead 0 round 21"
   },
@@ -2249,7 +2249,7 @@
     "EconomyPower_BudgetBloons"
    ],
    "won": false,
-   "held_out": true,
+   "held_out": false,
    "dropped": false
   },
   {
@@ -2384,7 +2384,7 @@
    "last_round": 22,
    "won": false,
    "session_result": "win",
-   "held_out": false,
+   "held_out": true,
    "dropped": false
   },
   {
@@ -2574,6 +2574,114 @@
    "won": false,
    "session_result": "win",
    "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261126c",
+   "trace": "game_data/live_sessions/arena_20261126c/traces/validation/btdb_20261126_014836_in_ruins_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261126c.json",
+   "slot": 1,
+   "map": "in_ruins",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "MonkeyApprentice",
+    "SpikeFactory",
+    "SuperMonkey",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "TrackPower_RedHotSpikes",
+    "BloonPower_Boost"
+   ],
+   "last_round": 38,
+   "won": false,
+   "session_result": "win",
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261126d",
+   "trace": "game_data/live_sessions/arena_20261126d/traces/validation/btdb_20261126_031458_swan_lake_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261126d.json",
+   "slot": 0,
+   "map": "swan_lake",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "MonkeySub",
+    "MonkeyApprentice",
+    "BananaFarm",
+    "DartMonkey"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "TrackPower_RedHotSpikes",
+    "BloonPower_Boost"
+   ],
+   "last_round": 35,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261126e",
+   "trace": "game_data/live_sessions/arena_20261126e/traces/validation/btdb_20261126_035532_mine_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261126e.json",
+   "slot": 1,
+   "map": "mine",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "MonkeyApprentice",
+    "SuperMonkey",
+    "MonkeyVillage",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_ImprovedBoost",
+    "TrackPower_BetterBundles",
+    "BloonPower_ImprovedBoost"
+   ],
+   "last_round": 26,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261126f",
+   "trace": "game_data/live_sessions/arena_20261126f/traces/validation/btdb_20261126_042118_sprinkler_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261126f.json",
+   "slot": 1,
+   "map": "sprinkler",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "MonkeyApprentice",
+    "NinjaMonkey",
+    "BananaFarm",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "TrackPower_RedHotSpikes",
+    "BloonPower_Boost"
+   ],
+   "last_round": 21,
+   "won": false,
+   "session_result": "win",
+   "held_out": true,
    "dropped": false
   },
   {
@@ -2789,7 +2897,7 @@
    "last_round": 20,
    "won": null,
    "session_result": "unknown",
-   "held_out": false,
+   "held_out": true,
    "dropped": false
   },
   {
@@ -2816,7 +2924,7 @@
    "last_round": 21,
    "won": false,
    "session_result": "win",
-   "held_out": true,
+   "held_out": false,
    "dropped": false
   },
   {
@@ -2843,7 +2951,7 @@
    "last_round": 16,
    "won": false,
    "session_result": "win",
-   "held_out": true,
+   "held_out": false,
    "dropped": false
   },
   {
@@ -3058,7 +3166,7 @@
    "last_round": 19,
    "won": false,
    "session_result": "win",
-   "held_out": false,
+   "held_out": true,
    "dropped": false
   },
   {

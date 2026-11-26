@@ -11,11 +11,12 @@ the first call the cash covers it (an item refused is issued again; one with no 
 of a tower not standing, is skipped and counted in ``stats()["skipped"]``):
 
 * ``{"round": R, "place": T}``: tower T at its first free book spot, else its best free coverage spot within its
-  range on our side (``maps_ai.placement.placement_candidates``), else the legal spot nearest its best measured spot
-  (``measured_spots``), else nearest the field's centre; an eco tower (a farm) at the legal spot nearest the map
+  range on our side (``maps_ai.placement.placement_candidates``; one under the HUD, ``placement.under_hud``, is moved
+  to the nearest legal spot outside it, ``nearest_legal``), else the legal spot outside the HUD nearest its best
+  measured spot (``measured_spots``), else nearest the field's centre; an eco tower (a farm) at the legal spot nearest the map
   plan's n-th spot of its type (``plan.load``; n: the towers of the type standing, the last spot once they are used;
   no such spot: nearest the field's centre); with ``"spot": [x, y]`` at the legal spot nearest it
-  (``nearest_legal``); every spot goes through ``nearest_legal`` (outside the HUD rectangles). T may be a list: its
+  (``nearest_legal``). T may be a list: its
   first tower of the loadout with a legal spot; ``"lottery"``: the spec's ``lottery_tower`` (the fourth tower
   ``league_lib.arena`` draws from the spec's ``"lottery": [towers]``);
 * ``{"round": R, "upgrade": i, "path": p}``: one tier on path p (0 or 1) of the i-th tower this script placed (0:
@@ -185,7 +186,7 @@ def place_action(st: Any, gd: Any, me: int, t: str, spot: Any = None) -> Any:
     from bloonsim import constants as C
     from bloonsim.decision_core import plan as P
     from bloonsim.economy.sells import ECO_TOWERS
-    from bloonsim.maps_ai.placement import measured_spots, nearest_legal, placement_candidates
+    from bloonsim.maps_ai.placement import measured_spots, nearest_legal, placement_candidates, under_hud
     from bloonsim.match.actions import PlaceTower
 
     sd = st.sides[me]
@@ -195,12 +196,17 @@ def place_action(st: Any, gd: Any, me: int, t: str, spot: Any = None) -> Any:
         spot = spots[min(n, len(spots) - 1)] if spots else None
     if spot is None:
         pc = placement_candidates(st, gd, me, (t,))
-        if pc:  # through nearest_legal: a book / coverage spot under the HUD moves off it
+        if pc and not under_hud(sd.map_side, float(pc[0][1].x), float(pc[0][1].y)):  # legal and free already
+            return pc[0][1]
+        if pc:
             spot = (pc[0][1].x, pc[0][1].y)
         else:  # no book / coverage spot: the type's best measured spot, else the field's centre
-            ms = measured_spots(gd, str(sd.map_name), str(sd.map_side), t)
+            try:
+                ms = measured_spots(gd, str(sd.map_name), str(sd.map_side), t)
+            except ValueError:  # a map side with no measured spots
+                ms = []
             spot = ms[0] if ms else (C.SIDE_WIDTH / 2.0, C.SIDE_HEIGHT / 2.0)
-    q = nearest_legal(sd, gd, t, float(spot[0]), float(spot[1]))
+    q = nearest_legal(sd, gd, t, float(spot[0]), float(spot[1]))  # every spot: legal and not under the HUD
     return None if q is None else PlaceTower(t, *q)
 
 
