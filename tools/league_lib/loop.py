@@ -119,18 +119,29 @@ def code_files(root: Path) -> list:
     return sorted(set(V.league_code_files(root)) | {str(p.relative_to(root)) for g in CODE_GLOBS for p in root.glob(g)})
 
 
-def code_hash(root: Path, stamp: dict, data: Path | None = None) -> str:
+def code_hash(root: Path, stamp: dict, data: Path | None = None, files: list | None = None) -> str:
     """sha256 of ``version.league_code_hash(root)``, the :data:`CODE_GLOBS` files (path and contents), the engine
     build stamp ``stamp`` and every file under ``data`` (the game data the engine loads, ``game_data/Assets/JSON``:
-    contents, read once per command): a commit that changes none of them (docs, plans) keeps the hash."""
-    h = hashlib.sha256(V.league_code_hash(root).encode())
-    for rel in sorted({str(p.relative_to(root)) for g in CODE_GLOBS for p in root.glob(g) if p.is_file()}):
+    contents, read once per command): a commit that changes none of them (docs, plans) keeps the hash. ``files``
+    (relative paths): these files in place of the league code and :data:`CODE_GLOBS` (``net_lib.freeze``)."""
+    h = hashlib.sha256(b"" if files is not None else V.league_code_hash(root).encode())
+    for rel in sorted(files if files is not None else
+                      {str(p.relative_to(root)) for g in CODE_GLOBS for p in root.glob(g) if p.is_file()}):
         h.update(rel.encode() + b"\0" + (root / rel).read_bytes() + b"\0")
     for p in sorted(data.rglob("*")) if data is not None else ():
         if p.is_file():
             h.update(str(p.relative_to(data)).encode() + b"\0" + p.read_bytes() + b"\0")
     h.update(json.dumps(stamp, sort_keys=True).encode())
     return h.hexdigest()
+
+
+def dirty(root: Path, files: list) -> list:
+    """The ``git status`` lines of ``root``'s uncommitted changes to ``files`` (relative paths); git failing exits."""
+    changes = V.git_changes(root)
+    if changes is None:
+        raise SystemExit(f"git status failed in {root}, not started")
+    fs = set(files)
+    return [ln for ln in changes if ln[3:].split(" -> ")[-1] in fs]
 
 
 def plan_hashes(root: Path, maps: list) -> dict:
@@ -1142,12 +1153,8 @@ def main(argv: list | None = None) -> int:
             cells_ = " ".join(f"{y.w}/{y.n}" for y in (x.get(mp_, S.WDL()) for mp_ in maps))
             print(f"{o:>14} {m['kind']:>8}  {t.w}-{t.d}-{t.l}/{t.n}  {cells_}")
         return 0
-    changes = V.git_changes(ROOT)
-    if changes is None:
-        raise SystemExit(f"git status failed in {ROOT}, not started")
-    dirty = [ln for ln in changes if ln[3:].split(" -> ")[-1] in code_files(ROOT)]
-    if dirty:
-        raise SystemExit(f"uncommitted changes in the hashed code, not started: {dirty}")
+    if d := dirty(ROOT, code_files(ROOT)):
+        raise SystemExit(f"uncommitted changes in the hashed code, not started: {d}")
     from bloonsim.fast import build_info
     stamp = build_info()
     if not stamp:
