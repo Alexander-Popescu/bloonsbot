@@ -5,7 +5,8 @@
 Subcommands: run, submit, status, report, reference, pool, game, throughput, takeover (``archive/docs/DESIGN.md``
 §1); losses and scorecard (M1, design §7 and §9); ledger (M1, the live ledger docs/RESULTS.md); repin, crown, validity-stub, rows, verdict (maintenance and checks). A subcommand whose module is not built yet
 prints "not built yet" and exits 3. ``game --a A --b B ...`` (no ``--fid``) is the arena's
-(``tools/league_lib/arena.py``: two player specs in one game). Where two subcommands share
+(``tools/league_lib/arena.py``: two player specs in one game); ``loop <cmd>`` is the league loop
+(``tools/league_lib/loop.py``). Where two subcommands share
 one function (``run``, ``throughput``), that function gets the subcommand's name as its first argument.
 """
 
@@ -35,7 +36,7 @@ NAMED = tuple(sorted(c for c, t in SUBCOMMANDS.items() if list(SUBCOMMANDS.value
 
 
 def usage() -> str:
-    return "usage: tools/league.py {" + ",".join(SUBCOMMANDS) + "} [args...]"
+    return "usage: tools/league.py {" + ",".join(list(SUBCOMMANDS) + ["loop"]) + "} [args...]"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -50,6 +51,12 @@ def main(argv: list[str] | None = None) -> int:
         from league_lib.arena import main as arena_main
 
         return int(arena_main([cmd] + rest) or 0)
+    if cmd == "loop":  # the league loop (tools/league_lib/loop.py): loop init | step | table | plan | --fake
+        if str(ROOT / "tools") not in sys.path:
+            sys.path.append(str(ROOT / "tools"))
+        from league_lib.loop import main as loop_main
+
+        return int(loop_main(rest) or 0)
     target = SUBCOMMANDS.get(cmd)
     if target is None:
         print(f"unknown subcommand {cmd!r}\n{usage()}", file=sys.stderr)
