@@ -520,7 +520,7 @@ class SimFeed:
         return StampedObservation(self.seq, est, t_src, t_q, t_q, t_b, float(obs.time), t_q)
 
 
-def play(fid: str, sc: str, shape: bool = False) -> dict[str, Any]:
+def play(fid: str, sc: str, shape: bool = False, net: str | None = None) -> dict[str, Any]:
     from bloonsim.decision_core import react as R
     from bloonsim.league import game as G
     from bloonsim.league.bots import close_bot
@@ -565,7 +565,7 @@ def play(fid: str, sc: str, shape: bool = False) -> dict[str, Any]:
     act = build_actuator(feed, planner, game, dry_run=False, guard=guard, log_path=None, stop_file=None,
                          clock=time.monotonic, verify=True)
     enactor = MemoryEnactor(act)
-    lp = make_search_player(gd, b, match_info(imp.ms, gd, b), echo=None, log_sink=_Answers())
+    lp = make_search_player(gd, b, match_info(imp.ms, gd, b), echo=None, log_sink=_Answers(), net=net)
     pl, act0, hush_log = lp.player, lp.player.act, []
 
     def act_w(obs: Any, urgent: bool = False) -> Any:  # the tick and round of each change of the player's sale round
@@ -707,6 +707,15 @@ def show(res: dict[str, Any]) -> None:
     for r in ours:
         if type(r.action).__name__ in ("SellTower", "ActivatePower"):
             print(f"     {type(r.action).__name__} t{r.ticket.tick} {r.action!r}: {r.status} effect t{tk(r.t_effect)}")
+    nr = lp.player.report().get("net")
+    if nr:  # --net: the network's moves, the picks dropped, every order by kind and result (a power: its drop point)
+        kinds = collections.Counter(
+            f"{type(r.action).__name__}{'(x,y)' if getattr(r.action, 'x', None) is not None and type(r.action).__name__ == 'ActivatePower' else ''}"
+            f"{' camo' * bool(getattr(r.action, 'camo', False))}{' regrow' * bool(getattr(r.action, 'regrow', False))}"
+            f" {r.status}" for r in ours)
+        print(f"   net: decisions {nr['decisions']} picks {nr['picks']} fallback {nr['fallback']!r} forward "
+              f"{nr['forward_s']} s think max {nr['think_s_max']} s | chosen {nr['chosen']} | dropped {nr['vetoed']}")
+        print(f"   net orders by kind and result: {dict(sorted(kinds.items()))}")
     print(f"   hush (the round of the last sale seen landed): {getattr(lp.player, 'hush', None)} | changes: "
           f"{res.get('hush_log')}")
     for k, rec in enumerate(lp.player.log_sink.recs):
@@ -729,7 +738,7 @@ def show(res: dict[str, Any]) -> None:
         print(f"   EXCEPTION: {e}")
 
 
-def traces(paths: list[str], budget_ms: float) -> None:
+def traces(paths: list[str], budget_ms: float, net: str | None = None) -> None:
     """``--traces``: each recorded live trace through the live loop's replay mode (``loop.run_trace``, the trace's
     tick clock, lockstep, dry-run actuator; what ``tools/smoke.py`` starts) to its end: map, side, the plan file,
     ticks, thinks, forks, think s p95 / max, the longest decision gap, errors, the overlay's plan queue and weighing
@@ -745,7 +754,13 @@ def traces(paths: list[str], budget_ms: float) -> None:
 
     # the replay runs on the trace's tick clock (the loop's think_ms is 0 there): each think's wall time, here
     walls: list[tuple[int, float, list]] = []
-    think = PlanPlayer._think
+    if net is None:
+        cls, meth = PlanPlayer, "_think"
+    else:  # --net: each decision of the network's player (its checks and picks)
+        from bloonsim.decision_core.net_player import NetLivePlayer as cls
+
+        meth = "_decide"
+    think = getattr(cls, meth)
 
     def timed(self: Any, *a: Any, **k: Any) -> Any:
         t0 = time.perf_counter()
@@ -754,7 +769,7 @@ def traces(paths: list[str], budget_ms: float) -> None:
         finally:
             walls.append((int(self._last_think), time.perf_counter() - t0, list(self.weighing)))
 
-    PlanPlayer._think = timed
+    setattr(cls, meth, timed)
     for p in paths:
         d = main_checkout() / "game_data" / "league" / "live_sim" / Path(p).stem
         d.mkdir(parents=True, exist_ok=True)
@@ -766,7 +781,7 @@ def traces(paths: list[str], budget_ms: float) -> None:
         w0 = time.monotonic()
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                out = run_trace(p, workers=0, fast=True, decision_log=str(dec), log_path=str(lat))
+                out = run_trace(p, workers=0, fast=True, decision_log=str(dec), log_path=str(lat), net=net)
         except Exception as e:  # noqa: BLE001
             print(f"== {Path(p).name}: CRASH {type(e).__name__}: {e}\n{traceback.format_exc()[-1500:]}", flush=True)
             continue
@@ -788,16 +803,78 @@ def traces(paths: list[str], budget_ms: float) -> None:
                 print(f"   overlay {name} t{r['tick']}: plan {r.get('queue', [])[:3]} | weighing "
                       f"{[w[:90] for w in r.get('weighing', [])[:4]]}")
         over = [(t, w, rs) for t, w, rs in walls if w * 1000 > budget_ms]
-        print(f"   thinks {len(walls)}, over {budget_ms:.0f} ms: {len(over)}")
+        print(f"   thinks {len(walls)}, over {budget_ms:.0f} ms: {len(over)} ({100 * len(over) / max(1, len(walls)):.1f}%)"
+              f"; think s total {sum(th):.2f}")
+        if rep.get("net"):
+            n = rep["net"]
+            print(f"   net: decisions {n['decisions']} picks {n['picks']} fallback {n['fallback']!r} forward "
+                  f"{n['forward_s']} s ({100 * n['forward_s'] / max(1e-9, sum(th)):.2f}% of the think time) | chosen "
+                  f"{n['chosen']} | dropped {n['vetoed']}")
         for t, w, rs in over:
             print(f"   over: t{t} think {w * 1000:.0f} ms | forks {len(rs)}: "
                   f"{[str(x.get('what'))[:40] + ' ' + str(x.get('state'))[:14] for x in rs][:8]}")
         sys.stdout.flush()
 
 
+def agree(weights: str, map_name: str, seed: int, rounds: int) -> None:
+    """``--agree``: one arena game (``net_lib.play``) of two ``NetPlayer`` s on ``weights``; at each of their
+    decisions a ``NetLivePlayer`` with both checks off picks on the same state with the same memory (his cash seen,
+    the actions on their way, the all-in under way): the share of decisions whose moves and actions are the same."""
+    import copy
+
+    from bloonsim.decision_core import plan as PL
+    from bloonsim.decision_core.net_player import NetLivePlayer
+    from net_lib.env import NetPlayer
+    from net_lib.play import play as net_play
+
+    orig, shadow, n, same, diffs = NetPlayer.decide, {}, [0], [0], []
+
+    def decide(self: Any, st: Any, tick: int) -> Any:
+        nl = shadow.get(id(self))
+        if nl is None:
+            nl = shadow[id(self)] = NetLivePlayer(self.gd, weights=weights, checks=False, echo=None)
+            nl.index = self.index
+            sd = st.sides[self.index]
+            nl.steps = PL.load(str(sd.map_name), str(sd.map_side))
+        e = self.env
+        nl.env.hist, nl.env.flight, nl.env.rush = list(e.hist), list(e.flight), copy.deepcopy(e.rush)
+        mine = nl._picks(st, self.index, tick, kill=False)
+        k = len(self.log)
+        out = orig(self, st, tick)
+        theirs = [m for _t, _r, m, _c in self.log[k:]]
+        acts = [repr(a) for _l, a in out if type(a).__name__ != "CollectAt"]
+        ours = ([m for m, _a in mine], [repr(a) for _m, x in mine for a in x])
+        n[0] += 1
+        if ours == (theirs, acts):
+            same[0] += 1
+        elif len(diffs) < 10:
+            diffs.append(f"t{tick} slot {self.index}: NetPlayer {theirs} {acts} | NetLivePlayer {ours[0]} {ours[1]}")
+        return out
+
+    NetPlayer.decide = decide
+    try:
+        spec = {"kind": "net", "name": "w", "weights": weights}
+        res = net_play(spec, spec, map_name, seed, rounds)
+    finally:
+        NetPlayer.decide = orig
+    picks = {k: v for p in shadow.values() for k, v in p.chosen.items()}
+    print(f"agree: {map_name} seed {seed} to round {rounds}: winner {res['winner']} round {res['round']} | "
+          f"{same[0]} of {n[0]} decisions with the same moves and actions ({100 * same[0] / max(1, n[0]):.1f}%); "
+          f"NetLivePlayer's picks {sum(p.picks for p in shadow.values())}: {picks}")
+    for d in diffs:
+        print(f"   differs: {d}")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap =argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("scenarios", nargs="+", choices=list(SCENARIOS))
+    ap.add_argument("scenarios", nargs="*", choices=list(SCENARIOS))
+    ap.add_argument("--net", default=None, metavar="WEIGHTS",
+                    help="the network's live player (decision_core.net_player) on this weights file ('random': random "
+                         "moves) instead of the plan bot, in the scenarios and --traces")
+    ap.add_argument("--agree", default=None, metavar="MAP", help="with --net WEIGHTS: the arena check (:func:`agree`) "
+                                                                  "on this map; scenarios ignored")
+    ap.add_argument("--seed", type=int, default=0, help="--agree: the game's seed")
+    ap.add_argument("--rounds", type=int, default=20, help="--agree: the game ends at this round's end")
     ap.add_argument("--fid", default=None)
     ap.add_argument("--maps", nargs="*", default=None,
                     help="the first survival seat of each map, its plan plan_vs_pros.py's shape S1 ('all': every map "
@@ -820,9 +897,12 @@ def main(argv: list[str] | None = None) -> int:
 def _main(a: Any) -> int:
     from ladder_lib.game import plans_id, plans_words, survival_fids
 
-    print(f"live_sim: {plans_words(plans_id())}", flush=True)
+    print(f"live_sim: {plans_words(plans_id())}" + (f"; net {a.net}" if a.net else ""), flush=True)
+    if a.agree:
+        agree(a.net, a.agree, a.seed, a.rounds)
+        return 0
     if a.traces is not None:
-        traces(a.traces, a.budget_ms)
+        traces(a.traces, a.budget_ms, a.net)
         return 0
     runs = [(a.fid or survival_fids(["snowy_castle"])[0], False)]
     if a.maps is not None:
@@ -842,7 +922,7 @@ def _main(a: Any) -> int:
         print(f"seat {fid}", flush=True)
         for sc in a.scenarios:
             try:
-                show(play(fid, sc, shape))
+                show(play(fid, sc, shape, a.net))
             except Exception as e:  # noqa: BLE001
                 print(f"== {sc}: CRASH {type(e).__name__}: {e}\n{traceback.format_exc()[-2000:]}")
             sys.stdout.flush()

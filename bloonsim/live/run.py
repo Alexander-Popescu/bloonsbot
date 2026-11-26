@@ -23,7 +23,8 @@ reaches the game.
 map and our map side (a practice match's map is the lobby's choice).
 
 The player (``live`` / ``practice`` / ``arena`` / ``replay``) is the plan bot,
-``decision_core.player.PlanPlayer`` (``--workers`` is kept and ignored: it forks in the decider's thread).
+``decision_core.player.PlanPlayer`` (``--workers`` is kept and ignored: it forks in the decider's thread); with
+``--net WEIGHTS`` the network's player ``decision_core.net_player.NetLivePlayer`` (the summary's ``net`` block).
 
 * ``live``: :func:`feed.open_live` (ring or file) -> the importer -> ``loop.make_search_player`` (deferred thinks)
   -> ``LiveLoop(feed, player, enact.MemoryEnactor(ScreenActuator(...)))`` (the loop sees only the ``Enactor``
@@ -1267,7 +1268,7 @@ def _play(a: Any, reader: Any, imp: Any, slot: int, feed: Any, act: Any, enactor
         lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset,
                                 workers="all", clock=feed.clock, overrides=ov, log_sink=sink,
                                 match_id=Path(str(getattr(reader, "path", "live"))).name, think_mode=a.think_mode,
-                                spot_margin=SPOT_MARGIN_PX)
+                                spot_margin=SPOT_MARGIN_PX, net=getattr(a, "net", None))
     until = (lambda: lp.finished and act.idle()) if probe else None
     rfeed = RunFeed(feed, stop_file=stop_file, idle_s=a.idle_s, actuator=act, until=until)
     loop = LiveLoop(rfeed, lp, enactor, feed.clock, realtime=True, log_path=a.latency_log, warm_up=not probe,
@@ -1307,6 +1308,8 @@ def _play(a: Any, reader: Any, imp: Any, slot: int, feed: Any, act: Any, enactor
                 final=final_state(feed))
     if probe:
         summ["probe"] = {"issued": [(t, k, repr(x)) for t, k, x in lp.issued], "waits": lp.waits}
+    elif getattr(a, "net", None):
+        summ["net"] = lp.player.report().get("net")
     out(f"ended: {summ['ended']}; actions {act.summary()['rows']} (ok {act.summary()['ok']}), "
         f"disarmed: {act.disarmed}")
     return EXIT_OK, summ
@@ -1848,7 +1851,7 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
     ov = {"react_stamp_ticks": int(feed.decision_kwargs()["react_stamp_ticks"])}
     lp = make_search_player(gd, slot, match_info(imp.ms, gd, slot), preset_name=a.preset, workers=a.workers,
                             clock=clock, overrides=ov, log_sink=sink, match_id=Path(a.trace).name,
-                            think_mode=a.think_mode, spot_margin=SPOT_MARGIN_PX)
+                            think_mode=a.think_mode, spot_margin=SPOT_MARGIN_PX, net=a.net)
     # the fork bases are plain matches (spectator / sandbox / local_slot cleared: state.fork_base). The replay keeps
     # the live enactor (MemoryEnactor over the dry-run ScreenActuator): its purpose is to plan every click of the
     # decided actions on the layout (plan errors = exit 4), which a FakeEnactor would not do
@@ -1875,7 +1878,7 @@ def cmd_replay(a: Any, *, out: Callable[[str], None] = print) -> int:
            - sum(asum["pending"].values()), "pending": asum["pending"],
            "plan_errors": asum["plan_errors"], "plan_error_total": asum["plan_error_total"],
            "plan_error_reasons": asum["plan_error_reasons"], "by_kind": asum["by_kind"], "refused": asum["refused"],
-           "rejected": asum["rejected"], "actuator": asum, "loop": summary}
+           "rejected": asum["rejected"], "actuator": asum, "loop": summary, "net": lp.player.report().get("net")}
     _write_json(a.summary, rep)
     out(json.dumps({k: rep[k] for k in ("trace", "actions", "planned", "plan_errors", "plan_error_reasons",
                                         "by_kind", "refused", "rejected")}, indent=1, default=str))
@@ -1940,6 +1943,9 @@ def _session_args(p: Any, *, probe: bool) -> None:
         p.add_argument("--preset", default="default")
         p.add_argument("--think-mode", choices=("deferred", "inline"), default="deferred")
         p.add_argument("--decision-log", default=None, help="the player's decision / fork log (.jsonl[.gz])")
+        p.add_argument("--net", default=None, metavar="WEIGHTS",
+                       help="the network plays (decision_core.net_player.NetLivePlayer, the stage 5 checks on) from "
+                            "this weights file ('random': random moves); default: the plan bot")
         p.add_argument("--allow-private", action="store_true",
                        help="E5 option b only: also accept a live online private match (asks for a typed line)")
         p.add_argument("--online", action="store_true",
@@ -2052,6 +2058,7 @@ def main(argv: list[str] | None = None, *, opener: Callable[..., Any] | None = N
     r.add_argument("--preset", default="default")
     r.add_argument("--think-mode", choices=("deferred", "inline"), default="deferred")
     r.add_argument("--decision-log", default=None)
+    r.add_argument("--net", default=None, metavar="WEIGHTS", help="as live's --net")
     r.add_argument("--summary", default=None)
     r.add_argument("--max-ticks", type=int, default=None)
     r.add_argument("--skip-ticks", type=int, default=0)
