@@ -761,6 +761,61 @@ def rush(mid, slot, t0, t1, towers=False):
                           f"{dist_at.get((bid, t))}")
 
 
+def window(mid, slot, t0, t1):
+    """Defender ``slot`` of ``mid``'s base game, ticks t0..t1, in a few lines: lives lost (record, sim), the ticks
+    its towers are not functionally enabled, pops per tower (type, tier) and per power tower, the chains and
+    FireOverTime tasks started on its field."""
+    from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
+    rec = P.load_records(str(paths.records_dataset(mid)))[mid]
+    off = int(rec.get("tick_offset") or 0)
+    game = V.RecordGame(rec, "base")
+    r = game.r
+    while r.tick < t0 and game.advance(min(60, t0 - r.tick)):
+        pass
+    sd = r.state.sides[slot]
+    l0, p0 = int(r.state.players[slot].lives), dict((sd.stats or {}).get("pops_by_tower", {}))
+    off_t, kinds, seen, lit, first_hit = [], Counter(), set(), {}, {}
+    names, slv = {}, []
+    while r.tick <= t1 and game.advance(1):
+        sd = r.state.sides[slot]
+        if not slv or slv[-1][1] != int(r.state.players[slot].lives):
+            slv.append((int(r.tick), int(r.state.players[slot].lives)))
+        for tw in sd.towers.values():
+            names[tw.id] = f"{tw.type_name} {tw.p1}/{tw.p2}"
+            if tw.kind == "tower" and not functionally_enabled(tw) and (not off_t or off_t[-1] != r.tick):
+                off_t.append(int(r.tick))
+        for tk in list(sd.tasks.values()):
+            k = getattr(tk, "kind", None)
+            if k in ("chain", "fireovertime") and tk.id not in seen:
+                seen.add(tk.id)
+                kinds[k] += 1
+            if k == "chain":  # bloons struck per chain (its largest lit list), owner tower
+                lit[tk.id] = (int(tk.owner_tower), max(len(tk.lit), lit.get(tk.id, (0, 0))[1]))
+                if tk.id not in first_hit and tk.lit:  # the first bloon's distance; the field's leading distance
+                    bb = sd.bloons
+                    jr = bb.row_of(int(tk.lit[0]))
+                    lead = max((float(bb.distance[j]) for j in range(bb.n) if bb.alive[j]), default=0.0)
+                    first_hit[tk.id] = (int(r.tick), round(float(bb.distance[jr]), 1) if jr is not None and jr >= 0
+                                        else None, round(lead, 1), round(tk.origin[0], 1), round(tk.origin[1], 1))
+    sd = r.state.sides[slot]
+    pops = (sd.stats or {}).get("pops_by_tower", {})
+    pw = set((sd.stats or {}).get("power_towers", []))
+    d = {f"{names.get(k, 'power' if k in pw else '?')} #{k}": v - p0.get(k, 0) for k, v in pops.items()
+         if v - p0.get(k, 0)}
+    rtl = [(int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(slot)) or () if n is not None]
+    print(f"{mid}/{slot} t{t0}..t{t1}: lives lost record {(_step(rtl, t0) or 0) - (_step(rtl, t1) or 0)} sim "
+          f"{l0 - int(r.state.players[slot].lives)}; towers off ticks "
+          f"{(off_t[0], off_t[-1], len(off_t)) if off_t else None}; chains / fireovertime {dict(kinds)}")
+    print("   pops by tower:", d)
+    print("   chains (owner tower, bloons struck):", sorted(lit.values()))
+    print("   chains (tick, first bloon's distance, leading distance, origin):", sorted(first_hit.values()))
+    print("   record powers:", [(int(a["tick"]) - off, a.get("p"), a.get("power"), a.get("x"), a.get("y"),
+                                 a.get("tick_recv")) for a in rec.get("actions") or ()
+                                if a.get("type") == "ActivatePower" and t0 - 600 <= int(a["tick"]) - off <= t1])
+    print("   record lives steps:", [x for x in rtl if t0 <= x[0] <= t1])
+    print("   sim lives:", slv)
+
+
 def commands(mid, slot):
     """The record's TowerCommand / SetTargeting inputs of seat ``slot`` (engine tick, payload), and per kind the count."""
     rec = P.load_records(str(paths.records_dataset(mid)))[mid]
@@ -873,6 +928,7 @@ ap.add_argument("--tower", nargs=2, help="NAME P1/P2,P1/P2: the sim's resolved w
 ap.add_argument("--rush", nargs=4, help="MID SLOT T0 T1: the sent bloons on the defender's track against the record")
 ap.add_argument("--towers", action="store_true", help="with --rush: per sim-leaked bloon also the ticks each "
                 "weapon had it as its target")
+ap.add_argument("--window", nargs=4, help="MID SLOT T0 T1: lives lost, stun ticks, pops per tower, chains (short)")
 ap.add_argument("--commands", nargs=2, help="MID SLOT: the record's TowerCommand / SetTargeting / PlaceTower inputs")
 ap.add_argument("--top", help="--run files: the five seats with the largest round-end lives difference in rounds 1-10")
 ap.add_argument("--first", nargs=3, help="MID SLOT ROUND: the first tick the seat's sim lives leave the record's")
@@ -899,6 +955,8 @@ elif a.tower:
     tower(*a.tower)
 elif a.rush:
     rush(a.rush[0], int(a.rush[1]), int(a.rush[2]), int(a.rush[3]), towers=a.towers)
+elif a.window:
+    window(a.window[0], int(a.window[1]), int(a.window[2]), int(a.window[3]))
 elif a.commands:
     commands(a.commands[0], int(a.commands[1]))
 elif a.top:
