@@ -211,6 +211,28 @@ NinjaMonkey/ShadowDouble.weapon).
   `fs_aircraft.cpp`), so the sim's modifier list is always empty; the modifier path comes with the redeploy port
   (CAircraft / RedeployTower rows, not this quarter). ctor @0x10022a3b6: zeroed.
 
+## CBasePositionableObject
+
+- Fields: size +0x3c/+0x40, parent +0x20, child list +0x28, visible +0x18, draw matrix +0x54, dirty +0x94 / default
+  +0x95, alignment +0x98/+0x9c, position +0xb0 (x, y, z), angle +0xbc, scale +0xc0. ctor @0x10073e0e6 (forwarder
+  @0x10073e1c0): position 0, angle 0, scale (1, 1), visible 1, no parent.
+- Set/Get/Move of the position and SetAngle (@0x100079e9c, @0x1000f3388, @0x100079eb0, @0x1000f33a4, @0x100079ec4,
+  @0x1000f336c, @0x1000f3400, @0x100079ed8, @0x1000f341c, @0x1000f33e4, @0x1000f33b8, @0x100079f74, @0x1000f34d4,
+  @0x100079f84, @0x1000f34c4, @0x100079f5c, @0x100079f24): a field write or float32 add, then FlagDirty (the draw
+  matrix). Sim: tower / bloon / projectile x, y, angle kept as float32. Equal. Process @0x1002f8b5c, ForceUpdate
+  @0x100079fbc, _DeleteChildrenInternal @0x1000f34fc: empty. HitTest(CVec2, r) @0x100079e68: the base logs an error and
+  returns false.
+- Drawing (scene graph): the child list (AddChild / AddChildAfter / AddChildBefore / AddFirstChild / RemoveChild /
+  RemoveChildren / DeleteChildren / SetParent / SetParentFirstChild / _SetParent), the dirty flag (FlagDirty,
+  SetDefaultDirtyState, IsDirtyConcat), the draw matrix (UpdateLocalTransform, UpdateTransform, UpdateTransform_r,
+  GetTransform), GetVisibleConcat, the alignment setters, the GetAncestor/DescendantByType lookups of UI and pop-effect
+  types. GetAbsolutePosition @0x1000cfb00: callers CRoomSelectScreen::HandleButton only. TransformPoint @0x10073e3dc:
+  no caller.
+- Left modelled-unverified, callers not traced: the size and scale getters / setters (SetW/SetH/SetWH/GetW/GetH/GetWH,
+  SetScale x2, SetScaleX/Y), GetRotConcat, GetScaleConcat, GetPosConcat, GetRelativeXYZ x2, UntransformPoint,
+  GetAbsoluteXYZ, Process_r. GetXYConcat @0x1001d9990 (own position + every parent's): one caller is
+  CMoveOnCurveStatusEffect::Apply @0x10018610a; whether a bloon's scene parent has a non-zero position is not traced.
+
 ## Profile multipliers: RemoveFromVector (ported into both engines)
 
 - RemoveFromVector<CCryptVar<float>> @0x100247d19(vector, value, all): erases the entries equal to the value; with
