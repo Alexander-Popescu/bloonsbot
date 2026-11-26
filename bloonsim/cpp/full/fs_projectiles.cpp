@@ -350,7 +350,9 @@ static void priv_set_wpos(Projectile& p) {
 static void step_world(Side& side, Projectile& p, double sx, double sy) {
     float gox, goy;
     field_origin(side, &gox, &goy);
-    if (gox == 0.0f && goy == 0.0f) {
+    Tower* tw = p.owner_tower ? side.tower(p.owner_tower) : nullptr;
+    if ((gox == 0.0f && goy == 0.0f) || (tw && tw->kind == K2::k_aircraft)) {
+        // an aircraft's projectile steps on the field frame (engine.projectiles._step_world)
         p.x = f32(p.x + sx);
         p.y = f32(p.y + sy);
         return;
@@ -620,7 +622,10 @@ static void move_target(Ctx& c, Side& side, Projectile& p, Task& task) {
     double dx = m.tdx, dy = m.tdy;
     if (row >= 0) {
         double lim = f32(f32(f32(f32(ms.turn_speed) * DT) * PI_F) / 180.0);
-        double want = f32(std::atan2(f32((double)b.y[row] - p.y), f32((double)b.x[row] - p.x)));
+        // 0x100411a0e: atan2f(bloon GetXY - projectile GetXY), world positions, float32
+        double wx, wy, ox, oy;
+        get_wpos(side, p, &wx, &wy, &ox, &oy);
+        double want = f32(std::atan2(f32(f32((double)b.y[row] + oy) - wy), f32(f32((double)b.x[row] + ox) - wx)));
         double cur = w0f(f32(std::atan2(dy, dx)));
         double diff = wrap_ff(f32(want - cur));
         double nl = f32(-lim);
