@@ -860,7 +860,8 @@ def agree(weights: str, map_name: str, seed: int, rounds: int) -> None:
     picks = {k: v for p in shadow.values() for k, v in p.chosen.items()}
     print(f"agree: {map_name} seed {seed} to round {rounds}: winner {res['winner']} round {res['round']} | "
           f"{same[0]} of {n[0]} decisions with the same moves and actions ({100 * same[0] / max(1, n[0]):.1f}%); "
-          f"NetLivePlayer's picks {sum(p.picks for p in shadow.values())}: {picks}")
+          f"NetLivePlayer's picks {sum(p.picks for p in shadow.values())} (placements moved off an illegal Env.spot: "
+          f"{sum(p.moved for p in shadow.values())}): {picks}")
     for d in diffs:
         print(f"   differs: {d}")
 

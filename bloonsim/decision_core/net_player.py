@@ -18,8 +18,10 @@ urgent call) a decision:
    plan buy step dropped (refused :data:`~.player.PLACE_TRIES` times) or with no legal spot clear of its refused spots,
    or an action refused twice in a row less than ``RETRY_TICKS`` ago (``PlanPlayer._wait``).
 
-A placement goes to ``Env.spot`` (the plan's next spot of the type, ``maps_ai.placement.nearest_legal``: legal and
-outside the HUD rectangles); when that spot is an open plan buy step's, the placement is that step's (its refusals,
+A placement goes to ``Env.spot`` (the plan's next spot of the type; past the plan's spots of a tower type,
+``league.script.place_action``'s book / coverage spot), moved to ``maps_ai.placement.nearest_legal`` when
+``maps_ai.placement.legal`` refuses it (the HUD rectangles included); when that spot is an open plan buy step's, the
+placement is that step's (its refusals,
 retries at the legal spot nearest clear of the refused spots and the drop after :data:`~.player.PLACE_TRIES` are the
 plan player's, ``enact_results``). A match whose loadout lacks one of ``league.game.BOT_TOWERS`` is played by the
 plan bot (:meth:`PlanPlayer._act`), noted once.
@@ -77,7 +79,7 @@ class NetLivePlayer(PlanPlayer):
         self.rng = random.Random(self.seed)
         self.fallback: str | None = None  # why the plan bot plays this match ("" : the network does)
         self._next = 0
-        self.decisions = self.picks = 0
+        self.decisions = self.picks = self.moved = 0  # moved: placements off Env.spot's illegal spot
         self.t_forward = 0.0
         self.think_s: list[float] = []
         self.chosen: dict[str, int] = {}
@@ -199,6 +201,9 @@ class NetLivePlayer(PlanPlayer):
 
     def _placement(self, st: Any, me: int, tick: int, t: str) -> Any:
         """The ``PlaceTower`` of the network's "place ``t``" (module docstring), None: dropped."""
+        from bloonsim.maps_ai.placement import legal, nearest_legal
+        from bloonsim.match.actions import PlaceTower
+
         a = self.env.spot(st, me, t)
         if a is None:
             return None
@@ -214,6 +219,13 @@ class NetLivePlayer(PlanPlayer):
             a = self._place(st, me, i)
             if a is None:
                 return None
+        sd = st.sides[me]
+        if not legal(sd, self.gd, t, float(a.x), float(a.y)):  # Env.spot's spot past the plan's: under the HUD
+            q = nearest_legal(sd, self.gd, t, float(a.x), float(a.y))
+            if q is None:
+                return None
+            a = PlaceTower(t, *q)
+            self.moved += 1
         if any(type(x[0]).__name__ == "PlaceTower" and x[0].tower == t
                and math.dist((float(x[0].x), float(x[0].y)), (float(a.x), float(a.y))) <= P.SPOT_PX
                for x in self._pending):
@@ -227,7 +239,7 @@ class NetLivePlayer(PlanPlayer):
         th = sorted(self.think_s)
         return {**super().report(), "net": {
             "weights": self.weights, "checks": self.checks, "fallback": self.fallback, "decisions": self.decisions,
-            "picks": self.picks, "forward_s": round(self.t_forward, 4), "think_s_max": round(th[-1], 3) if th else None,
+            "picks": self.picks, "moved_spots": self.moved, "forward_s": round(self.t_forward, 4), "think_s_max": round(th[-1], 3) if th else None,
             "think_s_p95": round(th[int(0.95 * (len(th) - 1))], 3) if th else None,
             "chosen": dict(sorted(self.chosen.items(), key=lambda kv: -kv[1])), "vetoed": dict(self.vetoed)}}
 
