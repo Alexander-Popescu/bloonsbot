@@ -513,7 +513,9 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     bought from cash as soon as the cash covers it (``late``, no money step of the plan played before it), in
     the answers' order, until one holds: that one is the waiting fork (the purchase a think buys once the cash
     is there); when none holds, the one that loses fewest lives (its row's ``keep``: it loses fewer than the fork
-    with no answer). An answer that does not hold is bought only if its fork ends better than the waiting one.
+    with no answer). An answer that does not hold is bought only if its fork ends better than the waiting one;
+    when the waiting fork is the best line, one more fork: the answer the cash pays whose own fork loses fewest
+    bought now and the waited purchase when the cash covers it; that answer is bought now when this fork ends better.
     While a think finds the position not holding, no economy step is played (:func:`money_step`). A power (Red Hot
     Spikes, Tower Boost), then the answers paid by farm sales, are forked only when no answer the cash pays holds,
     the waiting fork does not hold and the best line without them (the fewest lives lost of the fork with no
@@ -583,6 +585,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         return None
     held: list[Answer] = []
     good: list[tuple[float, Answer]] = []  # (the economy at its fork's end, a power or sale ending at or above half)
+    paid: list[tuple[int, Answer]] = []  # (lives lost, a forked answer the cash pays)
+    wait: tuple[Any, Answer] | None = None  # (rank, purchase) of the waiting fork, when it is the best line
     # (rank, answer, lives lost) of the best line without a power, and of the best power that does not hold
     best: tuple[Any, Answer | None, int] = (base[1], None, base[2])
     bestp: tuple[Any, Answer | None, int] | None = None
@@ -606,6 +610,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             rows.append({"kind": "answer", "what": a.label, "state": "taken"})
             return a
         best, least = max(best, (f[1], a, f[2]), key=lambda x: x[0]), min(least, f[2])
+        paid.append((f[2], a))
     for a in [a for a in todo if a.group != 0 or a.sells or a.short]:
         power, beyond = a.group in (2, 3), bool(a.sells) or a.short  # beyond: the cash does not pay it
         if held and (power or beyond):
@@ -628,7 +633,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             if waits:
                 w = rank(lost, r, n)
                 if w > best[0]:  # waiting ends better than the answers the cash pays now
-                    best = (w, None, lost)
+                    best, wait = (w, None, lost), (w, b)
                 row("answer", "wait for the cash, then " + b.label, (after(lost), 0.0, lost),
                     "below half: powers and farm sales are tried" if deep else "nothing is sold", cost=b.cost,
                     keep=lost < base[2])
@@ -656,6 +661,19 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             bestp = max(bestp or (f[1], a, f[2]), (f[1], a, f[2]), key=lambda x: x[0])
         elif f[1] > best[0]:
             best = (f[1], a, f[2])
+        if not (power or a.sells):
+            paid.append((f[2], a))
+    if not (held or good) and wait is not None and best[1] is None and best[0] == wait[0] and paid:
+        # the wait is the best line: the affordable answer whose own fork loses fewest bought now, then the wait's
+        a = min(paid, key=lambda x: x[0])[1]
+        buy = new(x for x in wait[1].actions if type(x).__name__ != "SellTower")
+        lost, _his, n, r, _at = run(state, me, gd, ours=new(a.actions), late=buy, steps=own((*a.actions, *buy)),
+                                    sold=sold, issued=pending, money=False, sent=True)
+        w = rank(lost, r, n)
+        row("answer", f"{a.label} now, then {wait[1].label} when the cash pays it", (after(lost), w, lost),
+            cost=a.cost)
+        if w > best[0]:
+            best = (w, a, lost)
     nx = None if held or good or P.clock(state)[0] == hush else P.next(steps, state, me, gd, set(sold))
     if nx is not None and nx[0] < len(steps.economy) and P.cost(nx[1], state, me, gd) <= free + 1e-6:
         a = Answer("economy step " + P.words(steps, nx[0]), tuple(nx[1]), P.cost(nx[1], state, me, gd), group=5)
