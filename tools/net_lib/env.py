@@ -22,8 +22,10 @@ budget pays no set); each ``BOT_POWERS`` power (a track power at ``opponent.inst
 would refuse now (cash, tier, cooldown, no spot, set not on sale, queue full, an all-in under way) is masked.
 
 **NetPlayer**: the ``Player`` protocol (``bind_match``, ``reset``, ``act``) for ``league.game.make_player``'s spec
-``{"kind": "net", "name", "weights": path | null}``: a decision every :data:`DECIDE_TICKS`, each decision's actions
-landing a lag drawn from :data:`LAG_TICKS` later (``random.Random(seed)``); bananas are clicked at every decision.
+``{"kind": "net", "name", "weights": path | null}``: a decision every :data:`DECIDE_TICKS` picks moves one after
+another, each counted as on its way (:meth:`Env.note`: cash, queue room, powers, spot) before the next pick, until
+it picks "wait" or :data:`MAX_PICKS` moves; each decision's actions land a lag drawn from :data:`LAG_TICKS` later
+(``random.Random(seed)``); bananas are clicked at every decision.
 ``weights`` null: a randomly initialised network is run and the move is drawn uniformly from the unmasked ones;
 else the network's most probable unmasked move is played.
 """
@@ -44,6 +46,8 @@ DECIDE_TICKS = 60
 LAG_TICKS = (30, 90)
 #: his cash is seen this many ticks late
 HIS_CASH_LAG = 120
+#: a decision picks moves until it picks "wait" or this many
+MAX_PICKS = 6
 STRETCHES = 8
 ALL_IN = ("plain", "camo", "regrow")
 
@@ -80,6 +84,7 @@ class Env:
             self.layout.append((k, k + n, name))
             k += n
         self.n_obs = k
+        self.i_room = next(a for a, _b, name in self.layout if name == "queue room")
         self._maps: dict[tuple, tuple] = {}  # (map, side) -> (track length, sample points, route lengths)
         self._cov: dict[tuple, float] = {}
         self.reset()
@@ -88,6 +93,9 @@ class Env:
         self.hist: list[tuple[int, float]] = []  # (tick, his cash) at each obs
         self.rush: dict[str, Any] | None = None
         self.flight: list[tuple[int, float, Any]] = []  # (landing tick, cost, action) of :meth:`note`
+        self._base: tuple | None = None  # ((id(state), tick), the state's part of :meth:`obs`)
+        self._mbase: tuple | None = None  # ((id(state), tick), the state's part of :meth:`mask`)
+        self._prices: dict[tuple, float | None] = {}  # :meth:`_price`
         self._spot: dict[tuple, Any] = {}  # (type, our board) -> PlaceTower | None
         self._q: dict[tuple, dict] = {}  # (our round) -> {(set, camo, regrow): cost | None}
         self.t = {"obs": 0.0, "mask": 0.0, "act": 0.0}
@@ -152,11 +160,44 @@ class Env:
 
     # ---- the observation ----
     def obs(self, st: Any, me: int) -> np.ndarray:
+        """The observation of ``st`` with our actions on their way (:meth:`note`) counted as done: their cost off
+        the cash, their towers and tiers in our tower numbers, their sends off the queue room, their powers not
+        ready. The state's part is computed once per tick."""
+        from bloonsim.constants import SEND_QUEUE_SIZE
+
+        t0 = time.perf_counter()
+        if self._base is None or self._base[0] != (id(st), int(st.tick)):
+            self._base = ((id(st), int(st.tick)), self._obs(st, me))
+        x = self._base[1].copy()
+        if self.flight:
+            free, room, used = self._free(st, me)
+            x[2] = _lg(free)
+            x[self.i_room] = room / float(SEND_QUEUE_SIZE)
+            for i, p in enumerate(BOT_POWERS):
+                if p in used:
+                    x[self.i_room + 1 + i] = 0.0
+            tw = st.sides[me].towers
+            for _t, c, a in self.flight:
+                k = type(a).__name__
+                t = a.tower if k == "PlaceTower" else getattr(tw.get(int(getattr(a, "tower_id", -1))), "type_name", None)
+                j = self.tidx.get(t)
+                if j is None or k not in ("PlaceTower", "UpgradeTower"):
+                    continue
+                b = 8 + 4 * j
+                if k == "PlaceTower":
+                    x[b] += 0.1
+                else:
+                    x[b + 1 + int(a.path)] += 0.05
+                cost = math.expm1(float(x[b + 3]) * 12.0) + c
+                x[b + 3] = math.log1p(max(0.0, cost)) / 12.0
+        self.t["obs"] += time.perf_counter() - t0
+        return x
+
+    def _obs(self, st: Any, me: int) -> np.ndarray:
         from bloonsim.decision_core import plan as P
         from bloonsim.constants import SEND_QUEUE_SIZE
         from bloonsim.lab.answers import power_refused_now
 
-        t0 = time.perf_counter()
         x = np.zeros(self.n_obs, dtype=np.float32)
         tick, he = int(st.tick), 1 - int(me)
         rnd, dt = P.clock(st)
@@ -203,7 +244,6 @@ class Env:
         for t in BOT_TOWERS:
             x[k] = self.coverage(st, me, self.spot(st, me, t))
             k += 1
-        self.t["obs"] += time.perf_counter() - t0
         return x
 
     # ---- the mask ----
@@ -232,42 +272,70 @@ class Env:
         """Per move: True when the engine would take it now (module docstring), with the cash, queue room and powers
         our actions on their way leave."""
         from bloonsim.decision_core import react as R
-        from bloonsim.lab.answers import power_refused_now, price_actions
+        from bloonsim.lab.answers import power_refused_now
         from bloonsim.match.actions import UpgradeTower
 
         t0 = time.perf_counter()
-        m = np.zeros(len(self.moves), dtype=bool)
+        if self._mbase is None or self._mbase[0] != (id(st), int(st.tick)):
+            # per move, what the state alone says: its price (None: impossible) and the action it would issue
+            q, base = self._quotes(st, me), []
+            farms = R._farm_sales(st, me, self.gd)
+            for mv in self.moves:
+                k, c, a = mv[0], 0.0, None
+                if k == "place":
+                    a = self.spot(st, me, mv[1])
+                    c = None if a is None else self._price(st, me, (a.tower, a.x, a.y), a)
+                elif k == "up":
+                    tid = self._tower(st, me, mv[1], mv[2])
+                    tw = st.sides[me].towers.get(tid)
+                    c = None if tid is None else self._price(st, me, (tid, tuple(tw.upgrade_seq), mv[3]),
+                                                             UpgradeTower(tid, mv[3]))
+                elif k == "sell_farm":
+                    c, a = (0.0, tuple(f[0] for f in farms)) if farms else (None, None)
+                elif k == "send":
+                    c = q[(mv[1], False, False)]
+                elif k == "all_in":
+                    f = (mv[1] == "camo", mv[1] == "regrow")
+                    c = min((v for (s, *g), v in q.items() if tuple(g) == f and v is not None), default=None)
+                elif k == "power":
+                    ok = power_refused_now(st, self.gd, me, mv[1]) is None and self._power(st, me, mv[1]) is not None
+                    c = 0.0 if ok else None
+                base.append((c, a))
+            self._mbase = ((id(st), int(st.tick)), base)
         cash, room, used = self._free(st, me)
-        q = self._quotes(st, me)
-        farms = None
-        for i, mv in enumerate(self.moves):
+        fl = [a for _t, _c, a in self.flight]
+        m = np.zeros(len(self.moves), dtype=bool)
+        for i, (mv, (c, a)) in enumerate(zip(self.moves, self._mbase[1])):
             k = mv[0]
             if k == "wait":
-                ok = True
-            elif k == "place":
-                a = self.spot(st, me, mv[1])
-                c = None if a is None else price_actions(st, me, self.gd, (a,))
-                ok = c is not None and c <= cash
-            elif k == "up":
-                tid = self._tower(st, me, mv[1], mv[2])
-                c = None if tid is None else price_actions(st, me, self.gd, (UpgradeTower(tid, mv[3]),))
-                ok = c is not None and c <= cash
-            elif k == "sell_farm":
-                farms = R._farm_sales(st, me, self.gd) if farms is None else farms
-                ok = bool(farms)
-            elif k == "send":
-                c = q[(mv[1], False, False)]
-                ok = room > 0 and c is not None and c <= cash
-            elif k == "all_in":
-                f = (mv[1] == "camo", mv[1] == "regrow")
-                ok = self.rush is None and room > 0 and any(c is not None and c <= cash for (s, *g), c in q.items()
-                                                            if tuple(g) == f)
-            else:
-                ok = mv[1] not in used and power_refused_now(st, self.gd, me, mv[1]) is None and \
-                    self._power(st, me, mv[1]) is not None
+                m[i] = True
+                continue
+            ok = c is not None and c <= cash
+            if k == "place":  # not where a placement of ours is on its way
+                ok = ok and not any(type(b).__name__ == "PlaceTower" and b == a for b in fl)
+            elif k == "sell_farm":  # a farm not already being sold
+                ok = ok and self._farm(a) is not None
+            elif k in ("send", "all_in"):
+                ok = ok and room > 0 and (k == "send" or self.rush is None)
+            elif k == "power":
+                ok = ok and mv[1] not in used
             m[i] = ok
         self.t["mask"] += time.perf_counter() - t0
         return m
+
+    def _price(self, st: Any, me: int, key: tuple, a: Any) -> float | None:
+        """``lab.answers.price_actions`` of ``a``, kept per game by ``key`` (a placement's type and spot; a tower's
+        id, its tiers and the path)."""
+        from bloonsim.lab.answers import price_actions
+
+        if key not in self._prices:
+            self._prices[key] = price_actions(st, me, self.gd, (a,))
+        return self._prices[key]
+
+    def _farm(self, ids: Any) -> int | None:
+        """The first of the farm ids ``ids`` (cheapest first) no sale of ours on its way is for."""
+        sold = {int(a.tower_id) for _t, _c, a in self.flight if type(a).__name__ == "SellTower"}
+        return next((i for i in ids or () if i not in sold), None)
 
     def _free(self, st: Any, me: int) -> tuple[float, int, set]:
         """(the cash, the queue room, the powers) our actions still on their way (:meth:`note`) leave."""
@@ -282,9 +350,13 @@ class Env:
         """Our actions ``acts`` land at tick ``land``: until then their cost, queue room and power count as used."""
         from bloonsim.decision_core import plan as P
 
+        from bloonsim.decision_core import react as R
+
         for a in acts:
             k = type(a).__name__
             c = P.cost([a], st, me, self.gd) if k in ("PlaceTower", "UpgradeTower", "SendBloons") else 0.0
+            if k == "SellTower":  # a farm's sale pays: its value counts as cash already
+                c = -next((v for i, v, _w in R._farm_sales(st, me, self.gd) if i == int(a.tower_id)), 0.0)
             self.flight.append((int(land), c if c < math.inf else 0.0, a))
 
     def _power(self, st: Any, me: int, name: str) -> Any:
@@ -320,9 +392,9 @@ class Env:
             mv = ("up", t, w, int(a.path)) if w else None
             k += " of a tower neither strongest nor weakest of its type" if tw is not None else " of no standing tower"
         elif k == "SellTower":
-            farms = R._farm_sales(st, me, self.gd)
-            mv = ("sell_farm",) if farms and farms[0][0] == int(a.tower_id) else None
-            k += " (not the cheapest farm)"
+            i = self._farm([f[0] for f in R._farm_sales(st, me, self.gd)])
+            mv = ("sell_farm",) if i == int(a.tower_id) else None
+            k += " (not the cheapest farm not being sold)"
         elif k == "SendBloons":
             mv = ("all_in", "camo") if a.camo else ("all_in", "regrow") if a.regrow else ("send", a.bloonset)
         elif k == "ActivatePower":
@@ -355,8 +427,8 @@ class Env:
             tid = self._tower(st, me, mv[1], mv[2])
             out = [] if tid is None else [UpgradeTower(tid, mv[3])]
         elif k == "sell_farm":
-            farms = R._farm_sales(st, me, self.gd)
-            out = [SellTower(farms[0][0])] if farms else []
+            i = self._farm([f[0] for f in R._farm_sales(st, me, self.gd)])
+            out = [] if i is None else [SellTower(i)]
         elif k == "send":
             out = [SendBloons(mv[1])]
         elif k == "all_in":
@@ -423,28 +495,32 @@ class NetPlayer:
         delay ``react.delay``; the move's: one lag of :data:`LAG_TICKS`)."""
         from bloonsim.decision_core.react import delay
 
-        me, env = self.index, self.env
-        x = env.obs(st, me)
-        m = env.mask(st, me)
-        t0 = time.perf_counter()
-        p, _v = self.net.forward(x, m)
-        if self.uniform:
-            ok = np.flatnonzero(m)
-            j = int(ok[self.rng.randrange(len(ok))])
-        else:
-            j = int(p.argmax())
-        self.t_forward += time.perf_counter() - t0
-        self.decisions += 1
-        mv = env.name(j)
-        self.chosen[mv] = self.chosen.get(mv, 0) + 1
-        if j:
-            from bloonsim.decision_core.plan import clock
+        from bloonsim.decision_core.plan import clock
 
-            self.log.append((int(tick), clock(st)[0], mv, round(float(st.players[me].cash))))
+        me, env = self.index, self.env
+        self.decisions += 1
         lag = self.rng.randint(*LAG_TICKS)
-        acts = env.act(st, me, j)
-        env.note(st, me, int(tick) + lag, acts)
-        return [(delay(a), a) for a in bananas(st, me)] + [(lag, a) for a in acts]
+        out = [(delay(a), a) for a in bananas(st, me)]
+        for _ in range(MAX_PICKS):  # picks on the numbers the earlier picks leave, until "wait"
+            x = env.obs(st, me)
+            m = env.mask(st, me)
+            t0 = time.perf_counter()
+            p, _v = self.net.forward(x, m)
+            if self.uniform:
+                ok = np.flatnonzero(m)
+                j = int(ok[self.rng.randrange(len(ok))])
+            else:
+                j = int(p.argmax())
+            self.t_forward += time.perf_counter() - t0
+            mv = env.name(j)
+            self.chosen[mv] = self.chosen.get(mv, 0) + 1
+            if not j:
+                break
+            self.log.append((int(tick), clock(st)[0], mv, round(float(st.players[me].cash))))
+            acts = env.act(st, me, j)
+            env.note(st, me, int(tick) + lag, acts)
+            out += [(lag, a) for a in acts]
+        return out
 
     def act(self, obs: Any) -> list[Any]:
         """The arena's call (every few ticks): a decision every :data:`DECIDE_TICKS`; each action is issued so that
