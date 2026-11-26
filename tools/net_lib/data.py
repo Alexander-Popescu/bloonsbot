@@ -35,9 +35,10 @@ COPY = ROOT / "game_data" / "net" / "copy"
 
 
 def scripts(file: str = "seed_league.json") -> list[dict]:
-    """The script players of ``league_lib/<file>`` (``real_league.json``: the real-loadout league)."""
+    """The script players of ``league_lib/<file>`` (``real_league.json``: the real-loadout league), those whose
+    ``status`` starts with ``dropped`` left out."""
     d = json.loads((ROOT / "tools" / "league_lib" / file).read_text(encoding="utf-8"))
-    return [p for p in d["players"] if p.get("kind") == "script"]
+    return [p for p in d["players"] if p.get("kind") == "script" and not str(p.get("status", "")).startswith("dropped")]
 
 
 def plan_maps(gd: Any) -> list[str]:
