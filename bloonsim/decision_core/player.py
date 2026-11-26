@@ -293,6 +293,7 @@ class PlanPlayer:
         self._think_at = self._last_think = 0
         self._kept: tuple | None = None  # :meth:`_key` after the last think
         self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
+        self._defend_memo: dict = {}  # where ``react.defend``'s fork cap last cut each stage
         self._kill_at: int | None = None  # the tick of the start a kill waits for
         self.kill_checks = self.kill_forks = 0
         self.kill_triggers: dict[str, int] = {}  # the kill candidates forked, by the change that asked for it
@@ -657,7 +658,8 @@ class PlanPlayer:
             spare = clone_state(st)
             spare.players[me].cash = max(0.0, float(st.players[me].cash) + owed - (c if c < float("inf") else 0.0))
         self.thinks_pending += bool(self._pending)
-        ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows, pending=pend, hush=self.hush)
+        ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows, pending=pend, hush=self.hush,
+                       memo=self._defend_memo)
         if why:
             self._stream, self._sales, self._off_round = [], [], P.clock(st)[0]  # no new kill this round
             off = [{"kind": "answer", "what": f"the kill is called off: {why}", "state": "taken"}]
