@@ -91,3 +91,30 @@ produces the same game state for every value the 6.24 data holds.
   / `on_cash_bonus_given`, `fs_powers.cpp` TT_PW_IOT: equal. Not reachable: Terminate has no alive test, so a Process
   meeting both the time and the round end divides the multiplier twice (the sim's `_end_income_over_time` returns
   on a dead task); no 6.24 IncomeOverTime sets DurationTime or DurationRound.
+
+## Sends: SBloonSetInfo and CBloonSetFactory
+
+- CBloonSetFactory ctor @0x1000c1d46 (folder `Assets/JSON/BloonSetDefinitions/`; flag category 0 = `<UnknownBloonSet>`
+  then the 25 sets RedGroup1 .. ZOMGGroup1 in the order of `CacheList.json`), forwarder @0x1000c2284, CBaseFactory
+  ctor @0x1000c212e (reader, JSON wrapper, shared factory data), GetBloonSetInfo @0x10058aa86 (`FlagToString(type) +
+  ".bloonset"`, then the factory's GetInfo), Instantiate @0x1000c26c2 (returns 0). SBloonSetInfo ctor @0x1000c2bde
+  (seven crypt fields, all 0). Create @0x1000c228e reads exactly: Type (flag), BloonType (bloon flag), Quantity (u32),
+  Interval, Cost, IncomeChange (float32), UnlockRound (u32), all required. A set has no cooldown field: the only
+  limits on a send are the unlock round, the camo / regrow rounds, the queue size and the cash (`rounds.md` 2).
+- Sim `data/sends.py load_sends` reads the same seven keys from the same files in the CacheList order; the float
+  keys are rounded to float32 where they are used (`match/sends.py quote`: `f32(d.cost)`, `f32(d.income_change)`;
+  `engine/spawning.py` / `fs_round.cpp sent_wave_runtime`: `f32(sd.interval)`; `fs_match.cpp do_send` the same as
+  `quote`). Equal; the price, eco and unlock formulas were confirmed earlier (`match/sends.py` module doc,
+  `rounds.md` 2).
+
+## CRandomNumberGenerator
+
+- ctor @0x10073f828 (boost `mt11213b`: Mersenne twister 32 / 351 / 175 / 19, a = 0xccab8ee7, tempering 11 / 7
+  0x31b6ab00 / 15 0xffe50000 / 17, init 1812433253; state from the seed, index 351, call counter +0xb24),
+  forwarder @0x10073f8c4, GetRandomUint @0x10073f8de (counter + 1, twist at index 351, tempered word),
+  GetRandomFloat @0x10073f946 (`(float)(int)word * 2^-32`). Callers (`xrefs`): only `CShake` (screen shake, created by
+  `CTournamentScreen_LiveArea::Init`) and `CPerlin` (its noise, used by CShake); GetRandomFloat has no caller. Not
+  gameplay: no game-state draw uses it.
+- The gameplay draws read in this pass are the inline MINSTD step `x = 48271 x mod (2^31 - 1)` on the user tower's
+  state (+0x330; CIncomeChangeTask::FireAt 0x10062e376, CMoneyChangeTask::FireAt), `u = (float)(int)x *
+  4.6566129e-10`: `rng.minstd_next` and `collectables.draw_unit`. Equal.
