@@ -157,6 +157,92 @@ def _ranks(ticks, P, tw_pos):
     return out
 
 
+def placements(tr, slot, wait=600):
+    """Per tower placement / upgrade of ``slot`` (the first frame the tower / tier appears): its weapons' (slot,
+    state, timer, cooldown) in that frame (an upgrade: also in the frame before), the first tick its ``shots`` counter
+    rises, the first tick a bloon is within the largest weapon range and whether one stays in range from then to the
+    shot; per type and kind the delays appear -> shot and in range -> shot (min, median, max)."""
+    seen, prevw, open_, rows, every = {}, {}, {}, [], set()
+    for fr in tr.frames(slot):
+        every.add(fr.frame.get("recorded_every"))
+        bl = [(b["x"], b["y"]) for b in fr.bloons if not b["removed"] and not b["flags"][4]]
+        cur = {}
+        for t in fr.towers:
+            if t["removed"]:
+                continue
+            i, tiers = t["id"], (t["ul0"], t["ul1"])
+            ws = [(w["slot"], int(w["state"]), round(float(w["timer"]), 3), round(float(w["cooldown"]), 3))
+                  for w in t["weapons"]]
+            cur[i] = ws
+            if seen.get(i) != tiers:
+                kind = "place" if i not in seen else "upgrade"
+                open_[i] = {"id": i, "type": tr.tower_name(t["type"]), "kind": kind, "tiers": tiers, "t0": fr.tick,
+                            "w0": ws, "wprev": prevw.get(i) if kind == "upgrade" else None, "shots0": t["shots"],
+                            "inr": None, "cont": True, "shot": None, "trail": []}
+                seen[i] = tiers
+            e = open_.get(i)
+            if e is None:
+                continue
+            rng = max((float(w["range"]) for w in t["weapons"]), default=0.0)
+            inr = any(math.hypot(x - t["x"], y - t["y"]) <= rng for x, y in bl)
+            if inr and e["inr"] is None:
+                e["inr"] = fr.tick
+            elif not inr and e["inr"] is not None:
+                e["cont"] = False
+            if len(e["trail"]) < 8:
+                e["trail"].append((fr.tick, ws[:2]))
+            if t["shots"] > e["shots0"]:
+                e["shot"] = fr.tick
+            if e["shot"] is not None or fr.tick - e["t0"] > wait:
+                rows.append(open_.pop(i))
+        prevw = cur
+    rows += open_.values()
+    print("recorded_every", every)
+    agg = defaultdict(lambda: ([], []))
+    for e in rows:
+        d1 = None if e["shot"] is None else e["shot"] - e["t0"]
+        d2 = None if e["shot"] is None or e["inr"] is None or not e["cont"] else e["shot"] - max(e["t0"], e["inr"])
+        print(f"{e['kind']} t{e['t0']} id {e['id']} {e['type']} {e['tiers']} weapons (slot state timer cooldown) "
+              f"{e['w0']}" + (f" before {e['wprev']}" if e["wprev"] is not None else "") + f" | in range from "
+              f"{e['inr']} (stays {e['cont']}) | first shot {e['shot']} | appear->shot {d1} in-range->shot {d2}"
+              f" | trail {e['trail'][:4]}")
+        if d1 is not None:
+            agg[(e["type"], e["kind"])][0].append(d1)
+        if d2 is not None:
+            agg[(e["type"], e["kind"])][1].append(d2)
+    for k, (a1, a2) in sorted(agg.items()):
+        f = (lambda v: f"{min(v)} / {S.median(v)} / {max(v)} (n {len(v)})" if v else "-")
+        print(f"  {k}: appear->shot {f(a1)} | in range (stays) ->shot {f(a2)}")
+
+
+def exits(tr, slot):
+    """Bloons of ``slot`` that leave the field: per bloon its last frame (tick, distance, path_index) and whether the
+    lives dropped in the next frame; per path the largest last distance (the exit), and the gap exit - last distance
+    of the bloons that left on a lives drop (leaks) and of those that left within 20 px of the exit with no drop."""
+    last, lives_prev, out = {}, None, []
+    prev_ids = set()
+    for fr in tr.frames(slot):
+        lv = int(fr.player["lives"]) if fr.player else None
+        ids = {}
+        for b in fr.bloons:
+            if not b["removed"] and not b["flags"][4]:
+                ids[b["id"]] = (fr.tick, float(b["distance"]), int(b["path_index"]), _BNAME.get(b["type"], b["type"]))
+        drop = lives_prev is not None and lv is not None and lv < lives_prev
+        for i in prev_ids - set(ids) if lv else ():  # lives 0: no drop can show any more
+            out.append((*last[i], drop, fr.tick))
+        last.update(ids)
+        prev_ids, lives_prev = set(ids), lv
+    end = defaultdict(float)
+    for t, d, p, typ, drop, gone in out:
+        end[p] = max(end[p], d)
+    print("path exits (largest last distance):", {p: round(v, 2) for p, v in end.items()})
+    lk = [round(end[p] - d, 2) for t, d, p, typ, drop, gone in out if drop and end[p] - d < 30]
+    pn = [(t, typ, round(end[p] - d, 2)) for t, d, p, typ, drop, gone in out if not drop and end[p] - d < 20]
+    print(f"leaks (left on a lives drop within 30 px of the exit): n {len(lk)}; exit - last distance: "
+          f"{sorted(Counter(lk).items())[:30]}")
+    print(f"left within 20 px of the exit with no lives drop (popped near the exit): n {len(pn)}:", pn[:30])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("trace")
@@ -167,7 +253,14 @@ def main():
     ap.add_argument("--detail", type=int, help="a real tower id: its projectiles one by one")
     ap.add_argument("--power", nargs=2, help="NAME TICK: the sim activates this power so that it acts in trace tick "
                                              "TICK (a real cast inside the window)")
+    ap.add_argument("--placements", action="store_true", help="per placement / upgrade: the delay to the first shot")
+    ap.add_argument("--exits", action="store_true", help="the track distance of bloons in their last frame")
     a = ap.parse_args()
+    if a.placements or a.exits:
+        from bloonsim.trace.reader import Trace
+        tr = Trace.open(a.trace)
+        (placements if a.placements else exits)(tr, a.slot)
+        return
     from bloonsim.engine.targeting import bloon_static
     from bloonsim.live.importer import Importer, LiveContext, snapshots_of
     from bloonsim.trace import dataset as DS

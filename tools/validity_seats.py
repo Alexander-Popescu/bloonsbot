@@ -450,7 +450,7 @@ def rush(mid, slot, t0, t1):
     while r.tick < t0 - 400 and game.advance(min(60, t0 - 400 - r.tick)):
         pass
     seen, gone, leak, i = {}, {}, {}, len(r.state.events.events)
-    every, slives = {}, []
+    every, slives, wtrail = {}, [], defaultdict(list)
     sends = []
     order = game.gd.bloon_order
     from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
@@ -459,6 +459,10 @@ def rush(mid, slot, t0, t1):
         sd = r.state.sides[slot]
         if any(tw.kind == "tower" and not functionally_enabled(tw) for tw in sd.towers.values()):
             off_ticks.append(int(r.tick))
+        for tw in sd.towers.values():  # a tower's weapons (slot, phase, timer) its first 30 ticks
+            if tw.kind == "tower" and 0 <= r.tick - tw.placed_tick <= 30:
+                wtrail[(tw.id, tw.type_name, tw.placed_tick)].append(
+                    (int(r.tick), [(w.slot, int(w.phase), round(float(w.timer), 3)) for w in tw.weapons if w][:2]))
         b = sd.bloons
         alive = set()
         for j in range(b.n):
@@ -518,6 +522,9 @@ def rush(mid, slot, t0, t1):
     rs = [(t, n) for t, n in rtl if t0 - 400 <= t <= t1]
     print("record lives steps:", rs, "lost", (rs[0][1] - rs[-1][1]) if rs else 0)
     print("sim lives changes (tick, amount, data):", slives)
+    for k, v in wtrail.items():
+        print(f"sim tower {k} (id, type, placed tick) weapons (slot, phase 0 windup / 1 cooldown / 2 idle, timer):",
+              [x for j, x in enumerate(v) if j == 0 or x[1] != v[j - 1][1] or j < 3])
     print("every bloon entering the defender's track (distance < 5 when first seen): tick type origin -> leaked "
           "(tick, rbe) / gone tick:")
     for bid, (t, typ, d, o) in sorted(every.items(), key=lambda kv: kv[1][0]):
