@@ -1476,7 +1476,13 @@ class Importer:
                     inst = _new_curve(0.0, tower.id, s)
                     inst.remaining = rem
                     inst.params["elapsed"] = f32(_CURVE_DURATION - rem)
-                    inst.params["curve"] = self._curve_points(s, b, rem, prev_curve.get(bid))
+                    cp = self._curve_points(s, b, rem, prev_curve.get(bid))
+                    if cp is not None:  # the status keeps its curve in world coordinates (engine.status._curve_apply)
+                        from bloonsim.engine.targeting import field_origin
+
+                        ox, oy = field_origin(side)
+                        cp = tuple((f32(x + ox), f32(y + oy)) for x, y in cp)
+                    inst.params["curve"] = cp
                     tb.statuses.setdefault(bid, {})[_CURVE] = inst
                     set_bloon_flags(side, bid, on=BF_NOMOVE)
                     continue

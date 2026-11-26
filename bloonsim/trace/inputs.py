@@ -284,18 +284,27 @@ class HeldFrames:
     def __init__(self, ref_slot: int | None) -> None:
         self.ref = int(ref_slot) if ref_slot in (0, 1) else 0
         self.clock: float | None = None
-        self.lag = 0
+        self.ticks: list[int] = []  # the held frame ticks, ascending
+
+    @property
+    def lag(self) -> int:
+        return len(self.ticks)
 
     def feed(self, fr: Frame) -> int:
-        if fr.slot != self.ref:
-            return self.lag
-        c = fr.frame.get("clock")
-        started = fr.round is not None and int(fr.round.get("round") or 0) >= 1
-        if started and c is not None and self.clock == c:
-            self.lag += 1
-        if c is not None:
-            self.clock = c
+        if fr.slot == self.ref:
+            c = fr.frame.get("clock")
+            started = fr.round is not None and int(fr.round.get("round") or 0) >= 1
+            if started and c is not None and self.clock == c:
+                self.ticks.append(int(fr.tick))
+            if c is not None:
+                self.clock = c
         return self.lag
+
+    def lag_at(self, tick: int) -> int:
+        """The held frames at or before trace tick ``tick`` (an input derived after the frame pass keeps its tick's)."""
+        import bisect
+
+        return bisect.bisect_right(self.ticks, int(tick))
 
 
 def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | None" = None, *,
@@ -448,12 +457,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     every = 1
 
     held = HeldFrames(local_slot if client else None)  # the run_diff reference: MatchConfig.local_slot
-    held_lag = 0  # [held] the held frames up to the current one
 
     def add(tick: int, player: int, action: A.Action, late: bool = False, tracker_only: bool = False,
             rng_after: bool = False) -> None:
         nonlocal seq
-        st = tick - tick_offset - held_lag
+        st = tick - tick_offset - held.lag_at(tick)
         out.append((st, player, seq, TimedAction(st, player, action, late, tracker_only, rng_after)))
         seq += 1
 
@@ -517,7 +525,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
         s = fr.slot
         if s not in (0, 1):
             continue
-        held_lag = held.feed(fr)
+        held.feed(fr)
         if msg_scan is not None:
             msg_scan.feed(fr)
         if host_client and s == local_slot:
@@ -722,7 +730,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             cur_pos: dict[int, tuple[float, float]] = {}
             ended = 0
             cursor_pull = False
-            sampled: list[tuple[float, float]] = []  # this frame's cursor samples (HoverCollect points)
+            last: tuple[float, float] | None = None  # the frame's latest cursor sample (HoverCollect point)
             for k in fr.tasks:
                 cname = classes.get(k["vtable"], "")
                 if cname.endswith("CCollectCollectableTask"):
@@ -730,9 +738,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     cursor_pull = cursor_pull or (not k.get("owner_tower_id"))
                     # (a pull that reaches its cursor in its first tick is first seen dead: trace 030424 t21163)
                     if k["ptr"] not in hover_seen[s]:
-                        hx, hy = _xy(xform, s, k)
-                        add(t, s, A.HoverCollect(hx, hy))
-                        sampled.append((hx, hy))
+                        last = _xy(xform, s, k)
+                        add(t, s, A.HoverCollect(*last))
                     if k["dead"] and not hover_seen[s].get(k["ptr"], False):
                         ended += 1
                 elif cname.endswith("CCollectableTask"):
@@ -754,24 +761,28 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     ln = math.hypot(dx, dy)
                     if ln <= 0.0 or abs(ln - full) > 0.05:
                         continue
-                    add(t, s, A.HoverCollect(px0 + dx * 2.0, py0 + dy * 2.0))
+                    last = (px0 + dx * 2.0, py0 + dy * 2.0)
+                    add(t, s, A.HoverCollect(*last))
             # A pull that ended this tick left its pickup at the cursor of that moment (MoveTarget 0x1003b7cda): one
             # more cursor sample there, so the running pull aims where the game's cursor was (it moves between the
             # HUD sample that made the task and the task's Process; trace 030424 t21163: 12.4 from the first sample,
-            # 11.5 from the second -> collected in the same tick). A spot equal to the sample that made a new task this
-            # frame is that same cursor sample (the HUD reads one cursor per tick, one claim per sample): a second
-            # HoverCollect there would claim a second pickup in the same tick (bottomless_pit trace 014307 t10200: two
-            # bananas within 20 of the cursor, the game collects one at 10200 and the next at 10201)
+            # 11.5 from the second -> collected in the same tick). A spot equal to the frame's latest sample adds no
+            # cursor move, only a second claim (the HUD reads one cursor per tick, one claim per sample): it is not
+            # repeated (bottomless_pit trace 014307 t10200: two bananas within 20 of the cursor, the game collects one at
+            # 10200 and the next at 10201); after a ray sample it is (sprinkler trace 042118 t7598: the pull made and
+            # ended at its sample collects in that tick)
             if ended:
                 spots = []
                 for k in fr.tasks:
                     if (k["dead"] and classes.get(k["vtable"], "").endswith("CCollectableTask")
                             and pick_seen[s].get(k["ptr"]) is False):
                         xy = _xy(xform, s, k)
-                        if xy not in spots and xy not in sampled:
+                        if xy not in spots:
                             spots.append(xy)
-                for hx, hy in spots[:ended]:
-                    add(t, s, A.HoverCollect(hx, hy))
+                for xy in spots[:ended]:
+                    if xy != last:
+                        last = xy
+                        add(t, s, A.HoverCollect(*xy))
             hover_seen[s] = cur_hover
             pick_seen[s] = cur_pick
             pick_pos[s] = cur_pos

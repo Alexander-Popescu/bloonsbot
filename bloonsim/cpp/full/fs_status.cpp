@@ -153,9 +153,14 @@ static double tower_u(UserTower& ut) {  // status._tower_u: one MINSTD step, u =
     ut.rng() = minstd_next(ut.rng());
     return f32(f32((double)ut.rng()) * U_SCALE);
 }
+// status._game_rotation: the game's +0xbc (flags["rot_game"]; an aircraft keeps it in rotation_deg)
+static double game_rotation(const Tower& t) {
+    const Val* rg = t.kind != K2::k_aircraft ? dget(t.flags, K2::rot_game) : nullptr;
+    return f32(val_num(rg ? rg : dget(t.flags, K2::rotation_deg), 0.0));
+}
 static double tower_rotation_deg(UserTower& ut) {  // status._tower_rotation_deg ("face_target")
     if (ut.g) return f32(ut.g->rotation_deg);
-    return f32(val_num(dget(ut.t->flags, K2::rotation_deg), 0.0));
+    return game_rotation(*ut.t);
 }
 
 bool status_filter_ok(const StatusFilter& f, int type_name, u64 bits) {
@@ -438,24 +443,28 @@ static void curve_apply(Ctx& c, Side& side, i64 row) {
         double u2 = f32(f32((double)ut.rng()) * TWO_M31);
         double a = f32(-40.0 + f32(80.0 * u2));
         double rot = tower_rotation_deg(ut);
-        double ang1 = f32(f32(f32(rot + 180.0) - 90.0) + a) * DEG_TO_RAD;
-        double ang2 = f32(f32(180.0 + rot) - 90.0) * DEG_TO_RAD;
+        // [exact] MATHS::DegToRad (f32(f32(d * pi) / 180)), cosf / sinf, (cos, sin) * r + the tower's world position;
+        // the curve is in world coordinates, the bloon's local position is world - origin (status._curve_apply)
+        double ang1 = f32(f32(f32(f32(f32(rot + 180.0) - 90.0) + a) * PI_F) / 180.0);
+        double ang2 = f32(f32(f32(f32(rot + 180.0) - 90.0) * PI_F) / 180.0);
         double rad1 = f32(std::sqrt(f32(f32(r1 * r1) + 25.0)));
-        double tx = f32(ut.x()), ty = f32(ut.y());
+        float fox, foy;
+        field_origin(side, &fox, &foy);
+        double tx = f32(f32(ut.x()) + (double)fox), ty = f32(f32(ut.y()) + (double)foy);
         if (st) {
-            st->curve[0] = f32(tx + f32(30.0 * f32(std::cos(ang2))));
-            st->curve[1] = f32(ty + f32(30.0 * f32(std::sin(ang2))));
-            st->curve[2] = f32(tx + f32(rad1 * f32(std::cos(ang1))));
-            st->curve[3] = f32(ty + f32(rad1 * f32(std::sin(ang1))));
-            st->curve[4] = f32((double)ex);
-            st->curve[5] = f32((double)ey);
+            st->curve[0] = f32(f32(f32(std::cos(ang2)) * 30.0) + tx);
+            st->curve[1] = f32(f32(f32(std::sin(ang2)) * 30.0) + ty);
+            st->curve[2] = f32(f32(f32(std::cos(ang1)) * rad1) + tx);
+            st->curve[3] = f32(f32(f32(std::sin(ang1)) * rad1) + ty);
+            st->curve[4] = f32((double)ex + (double)fox);
+            st->curve[5] = f32((double)ey + (double)foy);
             st->curve[6] = st->curve[4];
             st->curve[7] = st->curve[5];
             st->has_curve = true;
             double x, y;
             curve_point(st->curve, f32(st->elapsed / CURVE_DURATION), &x, &y);
-            b.x[row] = F(x);
-            b.y[row] = F(y);
+            b.x[row] = F(f32(x - (double)fox));
+            b.y[row] = F(f32(y - (double)foy));
             grid_mark_moved(side.grid, row);  // [C4a] the grid's cell windows no longer bound this row
         }
     }
@@ -469,9 +478,11 @@ static bool curve_process(Side& side, i64 row) {
     if (st->remaining < 0.0) st->expired = true;
     if (st->has_curve) {
         double x, y;
+        float fox, foy;
+        field_origin(side, &fox, &foy);
         curve_point(st->curve, f32(st->elapsed / CURVE_DURATION), &x, &y);
-        b.x[row] = F(x);
-        b.y[row] = F(y);
+        b.x[row] = F(f32(x - (double)fox));  // world curve -> side-local (exact)
+        b.y[row] = F(f32(y - (double)foy));
         grid_mark_moved(side.grid, row);  // [C4a]
     }
     return st->expired;
@@ -1210,7 +1221,7 @@ int status_make_gone_tower(Side& side, const Tower& t, double placement_radius) 
     g.x = f32(t.x);
     g.y = f32(t.y);
     g.rng_state = t.rng_state;
-    g.rotation_deg = val_num(dget(t.flags, K2::rotation_deg), 0.0);
+    g.rotation_deg = game_rotation(t);
     g.placement_radius = placement_radius;
     g.last_weapon_timer = 0.0;
     for (auto& ws : t.weapons)

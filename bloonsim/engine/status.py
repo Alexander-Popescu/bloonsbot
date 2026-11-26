@@ -1340,7 +1340,7 @@ def _gone_tower(gd: "GameData | None", tower: Any) -> GoneTower:
             pr = 0.0
     ws = [w for w in getattr(tower, "weapons", ()) if w is not None]
     return GoneTower(id=tower.id, x=f32(tower.x), y=f32(tower.y), rng_state=int(tower.rng_state),
-                     rotation_deg=float(tower.flags.get("rotation_deg", 0.0)), placement_radius=pr,
+                     rotation_deg=_game_rotation(tower), placement_radius=pr,
                      last_weapon_timer=float(ws[-1].timer) if ws else 0.0)
 
 
@@ -1645,8 +1645,18 @@ def _curve_copy(st: StatusInstance) -> StatusInstance:
     return new
 
 
+def _game_rotation(tower: Any) -> float:
+    """The game's CBaseTower rotation (+0xbc): ``flags["rot_game"]`` (RadToDeg(atan2 wrapped to [0, 2pi)) + 90, so
+    in [90, 450), as ``CWeapon::RotateToFaceTarget`` @0x10036cee6 and SetManualTargetPosition write it); an aircraft
+    keeps the game value in ``rotation_deg`` (``aircraft.set_rotation``)."""
+    fl = tower.flags
+    if getattr(tower, "kind", "tower") != "aircraft" and "rot_game" in fl:
+        return f32(float(fl["rot_game"]))
+    return f32(float(fl.get("rotation_deg", 0.0)))
+
+
 def _tower_rotation_deg(ctx: "StepContext", tower: Any) -> float:
-    """CBaseTower rotation (+0xbc, degrees, 0 = up, clockwise) as set by ``CWeapon::RotateToFaceTarget``
+    """CBaseTower rotation (+0xbc, degrees) as set by ``CWeapon::RotateToFaceTarget``
     (``UnknownsConfig.move_on_curve_tower_rotation``)."""
     import math
 
@@ -1654,7 +1664,8 @@ def _tower_rotation_deg(ctx: "StepContext", tower: Any) -> float:
         return f32(tower.rotation_deg)
     mode = ctx.unknowns.move_on_curve_tower_rotation
     if mode == "face_target":  # [WS9] CONFIRMED: CBaseTower+0xbc as written by CWeapon::RotateToFaceTarget
-        return f32(float(tower.flags.get("rotation_deg", 0.0)))
+        # the game's value (mine trace 035532 t12798: Bloonchipper +0xbc read by the release curve)
+        return _game_rotation(tower)
     if mode != "weapon_aim":
         ctx.report_unknown("move_on_curve_tower_rotation", mode)
     ws = next((w for w in tower.weapons if w is not None), None)
@@ -1692,15 +1703,22 @@ def _curve_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         u2 = f32(f32(float(tower.rng_state)) * _TWO_M31)
         a = f32(f32(-40.0) + f32(f32(80.0) * u2))
         rot = _tower_rotation_deg(ctx, tower)
-        ang1 = math.radians(f32(f32(f32(rot + 180.0) - 90.0) + a))
-        ang2 = math.radians(f32(f32(180.0 + rot) - 90.0))
+        # [exact] 0x100186293-0x1001863a0: MATHS::DegToRad (f32(f32(d * pi) / 180)) of the float32 angles, MATHS::cosf
+        # / sinf, (cos, sin) * r + the tower's world position (GetXYConcat) in float32; the curve lives in world
+        # coordinates (the end point is CPath::Move's world position) and the bloon's local position is world - origin
+        from bloonsim.engine.aircraft import _deg_to_rad
+        from bloonsim.engine.targeting import field_origin
+
+        ox, oy = field_origin(side)
+        ang1 = _deg_to_rad(f32(f32(f32(rot + 180.0) - 90.0) + a))
+        ang2 = _deg_to_rad(f32(f32(rot + 180.0) - 90.0))
         rad1 = f32(math.sqrt(f32(f32(r1 * r1) + 25.0)))
-        tx, ty = f32(tower.x), f32(tower.y)
-        p0 = (f32(tx + f32(30.0 * f32(math.cos(ang2)))), f32(ty + f32(30.0 * f32(math.sin(ang2)))))
-        p1 = (f32(tx + f32(rad1 * f32(math.cos(ang1)))), f32(ty + f32(rad1 * f32(math.sin(ang1)))))
-        end = (f32(ex), f32(ey))
+        tx, ty = f32(f32(tower.x) + ox), f32(f32(tower.y) + oy)
+        p0 = (f32(f32(f32(math.cos(ang2)) * 30.0) + tx), f32(f32(f32(math.sin(ang2)) * 30.0) + ty))
+        p1 = (f32(f32(f32(math.cos(ang1)) * rad1) + tx), f32(f32(f32(math.sin(ang1)) * rad1) + ty))
+        end = (f32(f32(ex) + ox), f32(f32(ey) + oy))
         p["curve"] = (p0, p1, end, end)
-        b.x[row], b.y[row] = curve_point(p["curve"], f32(p["elapsed"] / _CURVE_DURATION))
+        b.x[row], b.y[row] = _curve_local(side, p, f32(p["elapsed"] / _CURVE_DURATION))
     set_bloon_flags(side, bid, on=BF_NOMOVE)
 
 
@@ -1714,8 +1732,18 @@ def _curve_process(side: "SideState", gd: "GameData", ctx: "StepContext", row: i
         p["expired"] = True
     if p["curve"] is not None:
         b = side.bloons
-        b.x[row], b.y[row] = curve_point(p["curve"], f32(p["elapsed"] / _CURVE_DURATION))
+        b.x[row], b.y[row] = _curve_local(side, p, f32(p["elapsed"] / _CURVE_DURATION))
     return bool(p["expired"])
+
+
+def _curve_local(side: "SideState", p: dict[str, Any], t: float) -> tuple[float, float]:
+    """The curve point at ``t`` (the curve is in world coordinates) as the bloon's side-local position
+    (world - field origin, exact)."""
+    from bloonsim.engine.targeting import field_origin
+
+    x, y = curve_point(p["curve"], t)
+    ox, oy = field_origin(side)
+    return f32(x - ox), f32(y - oy)
 
 
 def _curve_remove(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:
