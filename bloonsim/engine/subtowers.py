@@ -237,6 +237,11 @@ def create_subtower(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None
     if parent is None or not p.get("TowerType"):
         tctx.ctx.report_unimplemented("CreateTower")
         return None
+    has_parent = bool(p.get("HasParentTower", False))
+    if has_parent and (parent.id not in tctx.side.towers or parent.flags.get("sold")):
+        # CCreateTowerTask::FireAt @0x1003b8980: HasParentTower (+0x200) and the user tower's remove flag +0x184 set
+        # (sold, also after its removal: the object lives on while referenced) -> Terminate, no tower, no sub-tasks
+        return None
     x, y = tctx.target_point if tctx.target_point is not None else tctx.origin
     d = tctx.extra.get("dir") if tctx.extra else None
     if d is not None:
@@ -244,6 +249,12 @@ def create_subtower(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None
         # direction (from a sentry's spawn Effect: (-4.4e-8, -1), engine.tasks.core.effect_with_tasks)
         x, y = f32(f32(x) + f32(d[0])), f32(f32(y) + f32(d[1]))
     t = _create(tctx, str(p["TowerType"]), f32(x), f32(y), "subtower")
+    if not has_parent:
+        # FireAt calls SetParentTower only with HasParentTower: without it (Shadow Double) +0x320 stays null and no
+        # CTowerRemovedEvent subscription ties the tower to its user tower (it outlives a sale of it)
+        if t.id in parent.children:
+            parent.children.remove(t.id)
+        t.parent_id = None
     # [tv2-engineer] CONFIRMED: the factory-built tower keeps the constructor RNG +0x330 = 1 (FireAt seeds nothing;
     # real trace: every sentry records rng 1); SetParentTower @0x1002b2070 only sets +0x320 and subscribes to
     # CTowerRemovedEvent, so the sentry is not in the parent's +0x128 list (no RNG copy, no reseed slot)

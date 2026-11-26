@@ -433,12 +433,13 @@ def set_flight_mode(a: "TowerState", st: AirState, mode: int, side: "SideState |
 def can_upgrade_flag(gd: "GameData", t: "TowerState") -> bool:
     """Tower +0x146 (tested by Can/UpgradeTowerFromTowerBoostActivation): ``flags["can_upgrade"]`` once a
     RedeployTower flight set it, else INFERRED true for a tower type with upgrade levels (RoadSpikes, farmers,
-    pineapples have none)."""
+    pineapples have none); CCreateTowerTask::FireAt @0x1003b8980 sets it to 0 on every tower it creates (sentries,
+    Shadow Double)."""
     v = t.flags.get("can_upgrade")
     if v is not None:
         return bool(v)
     tdef = gd.towers.get(t.type_name)
-    return bool(tdef is not None and getattr(tdef, "legal_combos", None))
+    return bool(t.kind != "subtower" and tdef is not None and getattr(tdef, "legal_combos", None))
 
 
 # ---- creation ----------------------------------------------------------------------------------------------------------

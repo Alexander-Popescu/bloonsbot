@@ -98,7 +98,7 @@ Heli 2 sold at +79 while carrying: Dart 2 set down at (104, 67). Dart 3 sold at 
   tower, u10 -> target_tower_id, u14 / u18 as f32 offsets from the pad) has not run on a recording.
 - The mapping moves the carried tower's stored position at the message, the game at the drop: a tower-relative event
   (aim point, movement target) of that tower between the two would be read against the new position.
-- The rect forms `CMapMask::HitTest` @0x10022a95e / `ContainTest` @0x10022a524 and their modifier loops @0x10022aab8 /
-  @0x10022a672 were not read; the sim gives them the circle forms' structure.
+- The rect forms' modifier loops `HitTestModifiers` @0x10022aab8 / `ContainTestModifiers` @0x10022a672 were not read
+  (the rect HitTest / ContainTest bodies: port_q2.md); the sim gives them the circle forms' structure.
 - Whether the upgrade screen reads +0x146 (a carried tower's upgrade button) was not read; the sim's UpgradeTower
   does not test it (Mega Boost does).

@@ -170,8 +170,8 @@ def sabotage_profile_task(task: "TaskSpec", tctx: TaskContext) -> SabotageProfil
         t.disable_selling = bool(p.get("DisableSellingTowers", False))
     else:
         t.multiplier = f32(float(p.get("Multiplier", 1.0)))
-        if task.type == "AddCashMult":
-            t.source_mask = _source_mask(p)
+        # AddCashMult: the source vectors holding its entry; UITowerCostMult: 1 = its entry is in profile+0x370
+        t.source_mask = _source_mask(p) if task.type == "AddCashMult" else 1
     add_live_task(side, ctx, t)
     return t
 
@@ -195,6 +195,13 @@ def _terminate(side: "SideState", ctx: "StepContext", task: SabotageProfileTask)
     if not task.alive:
         return
     task.alive = False
+    if task.task_type in ("AddCashMult", "UITowerCostMult"):
+        # RemoveMoneyMult @0x10024ec1c / HandleEvent(CRemoveUITowerMultEvent) @0x100247cd4 call
+        # RemoveFromVector(..., true) @0x100247d19: every entry equal to the multiplier leaves the vector, so another
+        # alive task with the same multiplier loses its entries in the vectors of this task's mask
+        for u in _profile_tasks(side, task.task_type):
+            if u.multiplier == task.multiplier:
+                u.source_mask &= ~task.source_mask
     ctx.emit(Event(kind=EventKind.POWER_EXPIRED, tick=ctx.tick, player=task.caster, side=side.index,
                    data={"power": task.power, "task": task.id, "task_type": task.task_type}))
 
@@ -238,7 +245,7 @@ def money_multiplier(ms: "MatchState", player: int, source: Any) -> float:
 
 def ui_tower_cost_mult(ms: "MatchState", player: int) -> float | None:
     """Product (float32, vector order) of profile+0x370 (alive UITowerCostMult tasks); None when there is none."""
-    tasks = _profile_tasks(ms.sides[player], "UITowerCostMult")
+    tasks = [t for t in _profile_tasks(ms.sides[player], "UITowerCostMult") if t.source_mask]
     if not tasks:
         return None
     mult = f32(1.0)

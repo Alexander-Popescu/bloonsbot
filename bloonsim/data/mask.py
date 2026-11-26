@@ -84,17 +84,20 @@ def _trunc(v: float) -> int:
 
 def _circle_region(m: Mask, cx: float, cy: float, r: float) -> np.ndarray | None:
     """Values of the pixels examined by CMapMask::{Hit,Contain}Test(CVec2, r), or None when the bounding box
-    leaves the mask (both tests then return False). Same arithmetic as decode_mask._circle_pixels."""
-    tx, ty = float(_trunc(cx)), float(_trunc(cy))
-    x0, y0 = _trunc(tx - r), _trunc(ty - r)
+    leaves the mask (both tests then return False). @0x10022ab68 / @0x10022a722, all float32: box from the truncated
+    centre, a pixel is in when f32(f32(dx^2) + f32(dy^2)) <= f32(r^2) with d from the untruncated centre."""
+    F = np.float32
+    fx, fy, fr = F(cx), F(cy), F(r)
+    tx, ty = F(_trunc(fx)), F(_trunc(fy))
+    x0, y0 = _trunc(F(tx - fr)), _trunc(F(ty - fr))
     if x0 < 0 or y0 < 0:
         return None
-    x1, y1 = _trunc(r + tx), _trunc(r + ty)
+    x1, y1 = _trunc(F(fr + tx)), _trunc(F(fr + ty))
     if x1 >= m.width or y1 >= m.height:
         return None
-    xs = np.arange(x0, x1 + 1, dtype=np.float64)
-    ys = np.arange(y0, y1 + 1, dtype=np.float64)
-    inside = ((xs - cx) ** 2)[None, :] + ((ys - cy) ** 2)[:, None] <= r * r
+    dx = np.arange(x0, x1 + 1, dtype=F) - fx
+    dy = np.arange(y0, y1 + 1, dtype=F) - fy
+    inside = (dx * dx)[None, :] + (dy * dy)[:, None] <= fr * fr
     return m.px[y0:y1 + 1, x0:x1 + 1][inside]
 
 

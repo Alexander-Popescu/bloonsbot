@@ -613,7 +613,7 @@ bool air_can_upgrade_flag(const Data& d, const Tower& t) {
     const Val* v = dget(t.flags, KAIR::can_upgrade);
     if (v) return v->truthy();
     const TowerDefA* td = d.act.tower(t.type_name);
-    return td && !td->combos.empty();
+    return t.kind != K2::k_subtower && td && !td->combos.empty();  // 0 on a CreateTower tower
 }
 
 // aircraft.tower_moved: CTowerMovedEvent (moved flag) -> modifiers.on_tower_moved, the tower's aircraft GeneratePath
