@@ -38,7 +38,6 @@ def delay(a: Any) -> int:
     return PANEL_DELAY_TICKS if type(a).__name__ in PANEL_KINDS else DELAY_TICKS
 #: lives added to the receiver of our stream, so the damage past his death is counted
 _EXTRA_LIVES = 1_000_000
-BLOON_BOOST = "BloonPower_Boost"
 #: the forks run in this process (the players report their share)
 FORKS = [0]
 #: the forks run on each thread (:func:`forks_here`: a live kill job's count is its own)
@@ -155,7 +154,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     rest were lost to the round's own bloons). With ``goal`` the fork ends once that is reached and ``least`` ticks have run.
     ``ours`` / ``his``: actions landing after the enact delay (ours ``start`` ticks later); ``late``: ours, issued at
     the first chunk our cash covers them; ``stream``: player ``by``'s sends and Bloon Boost, from ``start`` plus
-    ``lag`` ticks on, each send issued when the queue takes it; ``counter``: the other player's, from now; his sends (``by`` him or his ``counter``) each when his cash pays it too. ``foe``:
+    ``lag`` ticks on, each send issued when the queue takes it; ``counter``: the other player's, from now; every
+    send of either stream when its sender's cash pays it too. ``foe``:
     the stream's target uses every defensive power he holds (:func:`powers`; ours: the bot's) as soon as the engine
     takes it while sent bloons are on his track. With a stream the fork ends
     when the streams are out and their bloons gone (``whole``: not then; it runs its ``ticks``, the plan followed
@@ -295,9 +295,9 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         out = bool(flows) and not any(q for _s, q, _t in flows)  # the streams were out before this chunk
         for s, q, t in flows:
             room = SEND_QUEUE_SIZE - int(r.queued_against(s))
-            # his sends wait for his cash (his income as the fork pays it)
+            # each send waits for its sender's cash (income and sales as the fork pays them), as live (``_send``)
             while q and now >= t and (room > 0 or type(q[0]).__name__ != "SendBloons") and \
-                    (s == me or P.cost(q[:1], r.state, s, gd) <= float(r.state.players[s].cash) + 1e-6):
+                    P.cost(q[:1], r.state, s, gd) <= float(r.state.players[s].cash) + 1e-6:
                 room -= type(q[0]).__name__ == "SendBloons"
                 r.submit(s, q.pop(0))
         if out and not whole and all(_gone(r, s) for s, _q, _t in flows) or \
@@ -796,6 +796,14 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
 
 
 # ---- sends ----
+def bloon_boost(ms: Any, gd: Any, side: int) -> str | None:
+    """The Bloon Boost power player ``side`` holds (the bot: the Bloon one of ``league.game.BOT_POWERS``): his
+    power of the game's Bloon category that speeds sent bloons up (its data file's weapon: the engine's multiplier
+    and duration); None: he holds none."""
+    held = [str(p.power) for p in ms.players[int(side)].powers]
+    return next((p for p in held if p in gd.powers and gd.powers[p].category == "Bloon" and p.endswith("Boost")), None)
+
+
 def rushes(ms: Any, sender: int, gd: Any, budget: float, pr: Params = DEFAULT) -> list[tuple[str, int, float, list]]:
     """(words, total RBE, cost, the stream) of the sends ``budget`` pays for ``sender``, the one candidate list of
     the test rush, the anticipated rush and our kill: as many of one unlocked bloon set as it buys and as the queue
@@ -811,7 +819,8 @@ def rushes(ms: Any, sender: int, gd: Any, budget: float, pr: Params = DEFAULT) -
     from bloonsim.match.sends import is_moab_class, quote
 
     sets = []
-    boost = [ActivatePower(BLOON_BOOST)] if power_refused_now(ms, gd, int(sender), BLOON_BOOST) is None else []
+    b = bloon_boost(ms, gd, sender)
+    boost = [ActivatePower(b)] if b is not None and power_refused_now(ms, gd, int(sender), b) is None else []
     for s in gd.sends:
         rows = []
         for camo, regrow in ((False, False), (True, False), (False, True), (True, True)):
@@ -866,14 +875,15 @@ def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, his_t
     from now) forked on the real position by the two forks :func:`kill` started it on; ``his0``: his lives when it
     started. "his answer outgrew it": he spends all he has on defence from now (:func:`_answer`) and the damage done
     since (``his0`` less his lives now) plus the fork's falls short of ``his0`` times :data:`KILL_MARGIN`. "we would
-    be dead before he is": the race (:func:`_race`, ours ``pending`` on their way) without the start's margins: the
-    lives we lose there reach our lives, or he loses fewer than his lives now. ``sales``: the kill's sales not
-    issued yet, made now in both forks. ``log``: a line of what was computed is appended."""
+    be dead before he is": the race (:func:`_race`) without the start's margins: the lives we lose there reach our
+    lives, or he loses fewer than his lives now. Both forks have ours ``pending`` on their way (the kill's sends and
+    sales issued and not seen landed). ``sales``: the kill's sales not issued yet, made now in both forks. ``log``:
+    a line of what was computed is appended."""
     lives = _his(state, me, offset)
     done = his0 - lives
     need = his0 * pr.KILL_MARGIN - done
     f = run(state, me, gd, ours=sales, stream=stream, by=int(me), need=need, ticks=pr.RUSH_TICKS, foe=True,
-            answer=_answer(1 - int(me), gd, his_towers, 0, pr)[0], pr=pr)
+            issued=pending, answer=_answer(1 - int(me), gd, his_towers, 0, pr)[0], pr=pr)
     hurt = f[1]
     lost, hit, race = _race(state, me, gd, stream, lives, 0, pending, sales=sales,
                             until=_issued(f[3], me, int(state.tick)), pr=pr)
