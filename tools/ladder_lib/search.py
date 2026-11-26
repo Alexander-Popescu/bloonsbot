@@ -42,8 +42,8 @@ moved here (:func:`seeded`, after the fixed items: :func:`after_base`). The spot
 valued at each of its first ``N_SPOTS`` spots (:func:`spots`), the best kept; each winning spot is then its tower
 type's first spot (``Game.pref``), and the enumeration's best ``N_TOP`` are valued again with their towers there.
 (2) A best-first beam from the best ``WIDTH`` of all these and the best of each defence opening not among them;
-after that a layer keeps the best ``WIDTH`` and the best of each defence timing (the round of the first defence
-item with a round, or none) not among them. A node's children insert one item at any place after the fixed items
+after that a layer keeps the best ``WIDTH`` and the best of each defence timing (the round of the first free
+defence item with a round, or none) not among them. A node's children insert one item at any place after the fixed items
 of its list (a tier: after its tower's items) or remove one free item (an eco item, or a tower's last item): in
 ``economy`` the next farm at the first free farm spot, each open farm tier, eco to each of ``ECO_STEPS`` more income
 (merged into a free eco item it follows); in ``defence`` each tower type at its first free
@@ -699,7 +699,7 @@ def search(g: Game, pool: Any, save: Any, seed: Plan | None = None) -> tuple[Pla
     vals: dict[Plan, tuple] = {}
     t0 = time.perf_counter()
     nd = g.frozen[1]
-    opening = lambda p: tuple((s.tower, s.round) for s in p.defence[nd:])  # noqa: E731 - an enumerated plan's
+    opening = lambda p: tuple((s.tower, s.round) for s in p.defence[nd:])  # noqa: E731 - the free items' only
 
     def value(plans: list[Plan]) -> None:
         new = [p for p in dict.fromkeys(plans) if p not in vals]
@@ -754,8 +754,8 @@ def search(g: Game, pool: Any, save: Any, seed: Plan | None = None) -> tuple[Pla
         if best - top < MIN_GAIN:
             break
         ranked = sorted(kids, key=lambda c: -vals[c][0])
-        # besides the best WIDTH, the best of each defence timing (the round of the first defence item with one)
-        timing = lambda p: next((s.round for s in p.defence if s.round), None)  # noqa: E731
+        # besides the best WIDTH, the best of each defence timing (the round of the first free defence item with one)
+        timing = lambda p: next((s.round for s in p.defence[nd:] if s.round), None)  # noqa: E731
         beam = ranked[:WIDTH] + [c for c in {timing(c): c for c in reversed(ranked)}.values() if c not in ranked[:WIDTH]]
     n0 = len(vals)
     win = spot_pass(max(vals, key=lambda p: vals[p][0]))

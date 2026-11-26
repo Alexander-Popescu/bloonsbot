@@ -280,8 +280,8 @@ Every call (`act`, `player.py:275`), in order:
   5. A layer (`:745-759`): the children of the beam's plans with fewer than `MAX_ITEMS` items, not yet valued,
      valued by the pool; none: stop. Then the best of all valued saved, `done` false. Stop when the layer's best
      beats the best valued before the layer by less than `MIN_GAIN`. Else the next beam: the layer's best `WIDTH`
-     + the layer's best of each defence timing (the round of the first defence item with a round, fixed items
-     counted; none) not among them.
+     + the layer's best of each defence timing (the round of the first free defence item with a round; none) not
+     among them.
   6. The spot pass on the best of all valued (`:760-761`): its plan is the result, saved with `done` true by
      `search-one` (`:938-939`).
 - The result file (`save`, `:915-934`): `game_data/league/ladder/<version>/own/r<K>/search/<map>_<side>.json`:
