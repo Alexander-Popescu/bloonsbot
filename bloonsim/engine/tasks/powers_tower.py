@@ -495,9 +495,10 @@ def _is_temple_candidate(gd: "GameData", t: "TowerState") -> bool:
 
 def _can_upgrade_flag(gd: "GameData", t: "TowerState") -> bool:
     """Tower +0x146 (tested by Can/UpgradeTowerFromTowerBoostActivation). INFERRED: true for a tower type with
-    upgrade levels (RoadSpikes, farmers, pineapples have none)."""
+    upgrade levels (RoadSpikes, farmers, pineapples have none). CCreateTowerTask::FireAt @0x1003b8980 sets it to 0 on
+    every tower it creates (sentries, Shadow Double)."""
     tdef = gd.towers.get(t.type_name)
-    return bool(tdef is not None and getattr(tdef, "legal_combos", None))
+    return bool(t.kind != "subtower" and tdef is not None and getattr(tdef, "legal_combos", None))
 
 
 def _mega_seed(ms: "MatchState", ctx: "StepContext", player: int) -> int:

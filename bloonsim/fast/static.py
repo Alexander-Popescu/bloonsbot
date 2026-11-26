@@ -889,7 +889,7 @@ def _node_powers(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], 
                  disable_powers=dis and bool(p.get("DisablePowers", False)),
                  disable_selling=dis and bool(p.get("DisableSellingTowers", False)),
                  multiplier=1.0 if dis else f32(float(p.get("Multiplier", 1.0))),
-                 source_mask=_source_mask(p) if t == "AddCashMult" else 0)
+                 source_mask=_source_mask(p) if t == "AddCashMult" else (1 if t == "UITowerCostMult" else 0))
     elif code == TT_PW_MONEY:
         rng = p.get("MoneyRange", [0, 0])
         d.update(lo=float(rng[0]), hi=float(rng[1]), money_mul=f32(float(p.get("MoneyMultiplier", 1.0))),
@@ -1147,7 +1147,8 @@ def _node_pkg7(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d:
     dur = rt.tower_fields.get("Duration", gd.towers[typ].raw.get("Duration"))
     tl = p.get("TowerLifetime")
     d.update(code=TT_CREATE_TOWER, sub={
-        "tower_type": typ, "use_parent_level": upl, "round_life": None if tl is None else f32(float(tl)),
+        "tower_type": typ, "use_parent_level": upl, "has_parent": bool(p.get("HasParentTower", False)),
+        "round_life": None if tl is None else f32(float(tl)),
         "life": f32(float(dur)) if dur is not None and float(dur) > 0 else None})
     return d
 

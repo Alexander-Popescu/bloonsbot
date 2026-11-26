@@ -20,6 +20,7 @@ struct SubNode {
     // CreateTower (subtowers.create_subtower)
     int tower_type = -1;           // TowerType (interned); its specs are compiled by static.py (spec_for finds them)
     bool use_parent_level = false;  // UseParentTowerUpgradeLevel
+    bool has_parent = false;        // HasParentTower (CCreateTowerTask +0x200)
     bool has_round_life = false;    // TowerLifetime -> round_lifetime_left = f32(TowerLifetime)
     double round_life = 0.0;
     bool has_life = false;  // the base spec's Duration > 0 -> lifetime_left = f32(Duration) (towers.create_tower)
