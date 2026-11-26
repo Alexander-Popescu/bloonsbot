@@ -14,12 +14,16 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then
    * **an opening to kill** (on a think in which our side holds as it is; a candidate is forked only when what
      its last fork found can have changed, :meth:`PlanPlayer._kill`): a send our cash and our sales pay, forked
      on his side with the round's own bloons, against the board he has after spending all he has on defence and
-     against his own strongest rush at us, with a margin (:func:`~.react.kill`).
+     against his own strongest rush at us, with a margin (:func:`~.react.kill`). Live (:func:`make_plan_player`)
+     this search runs as a :class:`KillJob` beside the decider on a copy of the think's state, one at a time; the
+     think that finds it finished takes its kill only when ``react.kill_holds`` passes it on the state then (:meth:`PlanPlayer._kill_live`). Elsewhere it runs in the think;
    A trigger's reaction: the first of the plan's own defence steps that holds; else of the answers that hold,
    the one with fewest lives past ``plan.past``'s bar, then back on the plan soonest (:func:`~.react.defend`); or
    the kill's sales and sends;
 2. else, when nothing of ours is still on its way, the send stream of a kill under way (until it is out, no plan step is played, the defence spends only
-   the cash beyond the stream's, and the kill is called off when we would be dead before he is); else **the
+   the cash beyond the stream's, and the kill is called off when the damage done since it started plus the rest
+   of the stream's against his answer no longer reaches its need, or when the start's race without its margins
+   finds us dead before he is; no new kill in the round of a call-off); else **the
    plan**: what :func:`~.plan.next` plays now (a due defence step, read before the think and played instead of
    it; else the first open economy step). What is done is read from the board, so after a reaction the bot is
    back at the first open step of each list.
@@ -134,6 +138,50 @@ class _SinkLog:
             close()
 
 
+class KillJob:
+    """Live: one search for a new kill at a time (``PlanPlayer._kill`` on a copy of the think's state) on a thread
+    of its own, so the decider's thinks never wait for it. The engine runs one fork at a time across threads
+    (``cpp/full/fullsim.cpp`` ``g_engine_mx``, taken per chunk of at most 4096 ticks with the GIL released), so
+    the job starts a fork only while :attr:`free` is set (``PlanPlayer.act`` clears it while it runs:
+    ``react.run`` waits on it on the job's thread): a decision waits at most for the job's fork in flight. Counts:
+    jobs started, finished, kills re-checked and passed / failed, jobs failed."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self.free = threading.Event()
+        self.free.set()
+        self.thread: Any = None
+        self.out: tuple | None = None  # the finished job's (``_kill``'s result, its rows), taken once
+        self.started = self.finished = self.passed = self.failed = self.errors = 0
+
+    def busy(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
+    def take(self) -> tuple | None:
+        out, self.out = self.out, None
+        return out
+
+    def start(self, fn: Callable[[], tuple]) -> None:
+        import threading
+
+        def go() -> None:
+            R.gate(self.free)
+            try:
+                self.out = fn()
+            except Exception:  # noqa: BLE001 - a failed search is no kill; counted
+                self.errors += 1
+            self.finished += 1
+
+        self.started += 1
+        self.thread = threading.Thread(target=go, name="PlanPlayer-kill", daemon=True)
+        self.thread.start()
+
+    def report(self) -> dict[str, int]:
+        return {"started": self.started, "finished": self.finished, "passed": self.passed, "failed": self.failed,
+                "errors": self.errors}
+
+
 class PlanPlayer:
     """Module docstring; the ``Player`` protocol (``players/base.py``) plus the ``LivePlayer`` hooks
     (``bind_match``, ``warm_up``, ``act(obs, urgent=)``). ``towers``: our loadout; ``log_sink``: the decision log
@@ -160,6 +208,12 @@ class PlanPlayer:
         self.view: Any = None
         self.index: int | None = None
         self.info: Any = None
+        #: live (:func:`make_plan_player`): the search for a new kill runs as a :class:`KillJob` beside the decider;
+        #: None (every caller without the live loop): inline in the think
+        self.kill_job: KillJob | None = None
+        #: live: no defence fork is started this many wall seconds after a think began (``react.defend``'s
+        #: deadline); None: every fork runs
+        self.defend_s: float | None = None
         self._reset_match()
         self._new_match()
 
@@ -223,6 +277,8 @@ class PlanPlayer:
         # the buy steps refused once -> the refused spot: issued next at the legal spot nearest clear of it
         self._refused: dict[int, tuple[float, float]] = {}
         self._issued: dict[int, tuple[float, float]] = {}  # a buy step's issued spot until its tower is seen
+        self._failed: dict[int, tuple[float, float]] = {}  # a buy step -> the spot of its last failed verify
+        self._cleared: list[Any] = []  # the last actions a result matched (:meth:`enact_results`)
         self._refusals: dict[Any, tuple[int, int]] = {}  # plan step / action -> (refusals in a row, tick of the last)
         self._at = 0  # the tick of the last call
         self.queue: list[str] = []
@@ -234,9 +290,15 @@ class PlanPlayer:
         self._pending: list[tuple[Any, int, int | None, Any]] = []
         self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
         self._stream: list[Any] = []  # the sends of a kill under way
+        self._sales: list[Any] = []  # the sales of the kill under way not issued yet, the one with least in it first
+        self._kill_sent: set[int] = set()  # ids of the kill's sends and sales issued (an unsent one goes back)
+        self._his0 = 0  # his lives when the kill under way started
+        self.stands_log: list[str] = []  # what each check of the kill under way computed, the race too (``react.stands``)
+        self._off_round = -1  # the round a kill was called off in: no new kill in it
         self._think_at = self._last_think = 0
         self._kept: tuple | None = None  # :meth:`_key` after the last think
         self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
+        self._defend_memo: dict = {}  # live: where ``react.defend``'s deadline last cut each stage
         self._kill_at: int | None = None  # the tick of the start a kill waits for
         self.kill_checks = self.kill_forks = 0
         self.kill_triggers: dict[str, int] = {}  # the kill candidates forked, by the change that asked for it
@@ -273,6 +335,17 @@ class PlanPlayer:
 
     # ---- one call ----
     def act(self, obs: Any, urgent: bool = False) -> Sequence[Any]:
+        """:meth:`_act`; live, a kill job starts no fork while it runs (:class:`KillJob`)."""
+        j = self.kill_job
+        if j is None:
+            return self._act(obs, urgent)
+        j.free.clear()
+        try:
+            return self._act(obs, urgent)
+        finally:
+            j.free.set()
+
+    def _act(self, obs: Any, urgent: bool = False) -> Sequence[Any]:
         from bloonsim.decision_core.danger import in_danger, obs_deep_rbe
 
         self.transaction = self.tx_cancel = None
@@ -317,13 +390,23 @@ class PlanPlayer:
             token = f"plan@{tick}"
             clear_tokens(keep=token)
             stamp(acts, token)
-            self._pending += [(a, tick, self._of.get(id(a)), self._mark(st, me, a)) for a in acts]
+            for a in acts:  # an upgrade's mark counts the same upgrades on their way (two in one answer: 1, 2)
+                m = self._mark(st, me, a)
+                if m is not None and type(a).__name__ == "UpgradeTower":
+                    m += sum(1 for x in self._pending if type(x[0]).__name__ == "UpgradeTower" and x[0] == a)
+                self._pending.append((a, tick, self._of.get(id(a)), m))
             if any(a is b for a in acts for b in self._answer):  # live: it cancels a running plan transaction
                 self.tx_cancel = "reaction answer"
         if fresh:
             self._kept = self._key(st, me)
         self._show(st, me, tick, acts)
         return out + acts
+
+    def urgency_of(self, action: Any) -> dict[str, Any] | None:
+        """The live loop's urgency tag of an action of the last call (``live.loop.LivePlayer.urgency_of``): urgent
+        when it is the reaction's answer (:attr:`_answer`: a defence purchase, a power, a sale of ``react.defend``);
+        plan steps, economy sends and kill sends: None (untagged: routine)."""
+        return {"urgency": "urgent", "why": "react"} if any(action is a for a in self._answer) else None
 
     def _key(self, st: Any, me: int) -> tuple:
         """What a think depends on: our towers and their tiers; the sends in our queue, on their way and whether a
@@ -346,7 +429,8 @@ class PlanPlayer:
         """Results of our actions (the harness's observation, the live enactor): they are no longer on their way (an
         accepted / ok one of :data:`LANDED_KINDS` stays pending until the state seen shows its effect,
         :meth:`_landed`, or :data:`RETRY_TICKS` after this result; a ``failed`` one is decided again at the next
-        decision; an action with no result yet stays pending). A
+        decision, except a plan step's placement whose verify failed before at the same spot: a refusal of the spot,
+        below; an action with no result yet stays pending). A
         plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan. A placement is
         issued only where the legality check passes (:meth:`_place`), so its refusal is a fault of that check: one
         note with the spot and the reason, the step stays the plan's open step and is issued next at the legal spot
@@ -355,9 +439,14 @@ class PlanPlayer:
         first refusal, after a second and each later one at most once per :data:`RETRY_TICKS` (:meth:`_wait`)."""
         for r in results:
             a = getattr(r, "action", None)
-            j = next((i for i, x in enumerate(self._pending) if x[0] is a or x[0] == a), None)
+            # the action itself first; an equal one only for a result whose action is not one a result cleared
+            # already (live, the enactor's result and its Observation copy carry the same action: one send, not two)
+            j = next((i for i, x in enumerate(self._pending) if x[0] is a), None)
+            if j is None and not any(a is y for y in self._cleared):
+                j = next((i for i, x in enumerate(self._pending) if x[0] == a), None)
             if j is None:
                 continue
+            self._cleared = (self._cleared + [self._pending[j][0]])[-64:]
             i = self._pending[j][2]
             k = a if i is None else i
             if bool(getattr(r, "accepted", False)) or getattr(r, "status", "") == "ok":
@@ -372,10 +461,18 @@ class PlanPlayer:
                 continue
             self._pending.pop(j)
             if unverified or getattr(r, "status", "") == "failed":
-                continue  # live: its effect not seen in the verification bound: lost, decided again; not a refusal
-            # the engine's RejectReason; a live ``enact.ActionResult``: the enactor's game-rule check's, in its detail
-            why = str(getattr(getattr(r, "reason", None), "value", None) or (getattr(r, "detail", None) or {})
-                      .get("rejected") or "")
+                # live: its effect not seen in the verification bound: lost, decided again; not a refusal. A plan
+                # step's placement failed a second time at the same spot: the game refuses the spot
+                if i is None or type(a).__name__ != "PlaceTower" or self._failed.get(i) != (a.x, a.y):
+                    if i is not None and type(a).__name__ == "PlaceTower":
+                        self._failed[i] = (a.x, a.y)
+                    continue
+                why = "invalid_placement"
+            else:
+                # the engine's RejectReason; a live ``enact.ActionResult``: the enactor's game-rule check's, in its
+                # detail
+                why = str(getattr(getattr(r, "reason", None), "value", None) or (getattr(r, "detail", None) or {})
+                          .get("rejected") or "")
             if getattr(r, "accepted", None) is False or getattr(r, "status", "") == "refused":
                 self._refusals[k] = (self._refusals.get(k, (0, 0))[0] + 1, self._at)
             if i is not None and why == "invalid_placement":
@@ -400,7 +497,9 @@ class PlanPlayer:
         out = [x for x in self._pending if f"plan@{x[1]}" == token
                and (actions is None or any(x[0] is a for a in actions))]
         self._pending = [x for x in self._pending if not any(x is y for y in out)]
-        self._stream[:0] = [x[0] for x in out if type(x[0]).__name__ == "SendBloons"]
+        back = [x[0] for x in out if id(x[0]) in self._kill_sent]  # the kill's own sends and sales only
+        self._stream[:0] = [a for a in back if type(a).__name__ != "SellTower"]
+        self._sales[:0] = [a for a in back if type(a).__name__ == "SellTower"]
         if out:
             self._note(f"{len(out)} actions of {token} not sent by the loop: decided again")
         return [repr(x[0]) for x in out]
@@ -573,19 +672,26 @@ class PlanPlayer:
         self._last_think = tick
         spare = st
         off: list = []
-        if self._stream and not R.stands(st, me, gd, self._stream, self.his_extra_lives):
-            self._stream = []  # we would be dead before he is: the defence takes the kill's cash
-            off = [{"kind": "answer", "what": "the kill is called off: we would be dead before he is",
-                    "state": "taken"}]
-        if self._stream:  # the cash the kill's sends still take is not the defence's
+        pend = [(x[0], x[1] + R.delay(x[0])) for x in self._pending]
+        if self._stream and R._his(st, me, self.his_extra_lives) <= 0:
+            self._stream, self._sales = [], []  # he is dead: the kill has succeeded
+            off = [{"kind": "answer", "what": "the kill has succeeded: his lives are 0", "state": "taken"}]
+        why = self._stream and R.stands(st, me, gd, self._stream, self._his0, tuple(st.config.loadouts[1 - me].towers),
+                                        self.his_extra_lives, self.stands_log, pend, self._sales)
+        if self._stream and not why:  # the cash the kill's sends still take is not the defence's
             from bloonsim.match.snapshot import clone_state
 
             c = P.cost([a for a in self._stream if type(a).__name__ == "SendBloons"] or self._stream, st, me, gd)
+            tw = st.sides[me].towers  # the kill's sales not issued yet pay their share of it
+            owed = sum(R._sale(tw[int(a.tower_id)], st, me, gd) for a in self._sales if int(a.tower_id) in tw)
             spare = clone_state(st)
-            spare.players[me].cash = max(0.0, float(st.players[me].cash) - (c if c < float("inf") else 0.0))
+            spare.players[me].cash = max(0.0, float(st.players[me].cash) + owed - (c if c < float("inf") else 0.0))
         self.thinks_pending += bool(self._pending)
-        ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows,
-                       pending=[(x[0], x[1] + R.delay(x[0])) for x in self._pending], hush=self.hush)
+        ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows, pending=pend, hush=self.hush,
+                       memo=self._defend_memo, deadline=None if self.defend_s is None else t0 + self.defend_s)
+        if why:
+            self._stream, self._sales, self._off_round = [], [], P.clock(st)[0]  # no new kill this round
+            off = [{"kind": "answer", "what": f"the kill is called off: {why}", "state": "taken"}]
         rows += off
         self._short = not R.held(rows)  # no economy step until a think finds the position holding
         acts = [self._own(st, me, a) for a in ans.actions if all(a != x[0] for x in self._pending)] \
@@ -598,12 +704,14 @@ class PlanPlayer:
         self._answer = list(acts) if ans is not None and ans.group != 5 else []
         self._kill_rows = []
         f0 = self.kill_forks
-        if len(rows) == 1 and not self._stream and not self._pending:  # our side holds as it is
-            k = self._kill(st, me, tick)
+        # our side holds as it is, and no kill was called off this round
+        if len(rows) == 1 and not self._stream and not self._pending and P.clock(st)[0] != self._off_round:
+            k = self._kill(st, me, tick, self._kill_rows) if self.kill_job is None else self._kill_live(st, me, tick)
             if k is not None:
                 self.kills += 1
-                acts, self._stream = list(k[0]), list(k[1])
-                acts = acts or self._send(st, me)
+                self._sales, self._stream = list(k[0]), list(k[1])  # each sale only when a send needs it (_send)
+                self._his0 = R._his(st, me, self.his_extra_lives)
+                acts = self._send(st, me)
         self.reactions += bool(acts)
         self.weighing = rows + self._kill_rows
         self._think_at = tick + (max(map(R.delay, acts)) + 6 if acts else PERIOD_TICKS)  # the answer has landed
@@ -613,34 +721,70 @@ class PlanPlayer:
         self.kill_think_s[k] = max(self.kill_think_s[k], round(dt, 3))
         return acts
 
-    def _kill(self, st: Any, me: int, tick: int) -> tuple | None:
-        """The kill check of this think: (our sales, the stream) of a guaranteed kill (``react.kill``). A candidate
-        is forked only when what its last fork found (:attr:`_kill_seen`) can have changed (``react._open``), so
-        most thinks fork nothing. When the stream does the damage only started later (the check's wait), every
-        candidate is forked again at that tick."""
+    def _kill(self, st: Any, me: int, tick: int, rows: list) -> tuple | None:
+        """The kill check of this think: (our sales, the stream) of a guaranteed kill (``react.kill``; its rows in
+        ``rows``). A candidate is forked only when what its last fork found (:attr:`_kill_seen`) can have changed
+        (``react._open``), so most thinks fork nothing. When the stream does the damage only started later (the
+        check's wait), every candidate is forked again at that tick."""
         due = self._kill_at is not None and tick >= self._kill_at
         if due:
             self._kill_at = None
             self._kill_seen.clear()
-        f0 = R.FORKS[0]
-        k = R.kill(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, self._kill_seen,
+        f0 = R.forks_here()
+        k = R.kill(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), rows, self._kill_seen,
                    self.his_extra_lives, not due, self.kill_triggers)
-        self.kill_checks += R.FORKS[0] > f0
-        self.kill_forks += R.FORKS[0] - f0
+        self.kill_checks += R.forks_here() > f0
+        self.kill_forks += R.forks_here() - f0
         if k is not None and k[2]:
             self._kill_at = tick + k[2]
             return None
         return k
 
+    def _kill_live(self, st: Any, me: int, tick: int) -> tuple | None:
+        """Live, the kill check of this think without its search: the result of the finished :class:`KillJob`
+        (its rows shown) is taken; its kill is started only when ``react.kill_holds`` passes it on this state. Then,
+        with no job running and no kill taken, a job is started on a copy of this state (:meth:`_kill`, its own
+        rows)."""
+        from bloonsim.match.snapshot import clone_state
+
+        j, k = self.kill_job, None
+        out = None if j.busy() else j.take()
+        if out is not None:
+            r, self._kill_rows = out
+            if r is not None and R.kill_holds(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), r[0], r[1],
+                                              self.his_extra_lives):
+                j.passed += 1
+                k = r
+            elif r is not None:
+                j.failed += 1
+        if k is None and not j.busy():
+            snap, rows = clone_state(st), []
+            j.start(lambda: (self._kill(snap, me, tick, rows), rows))
+        return k
+
     def _send(self, st: Any, me: int) -> list[Any]:
-        """The next sends of the kill under way: as many as his queue takes."""
+        """The next sends of the kill under way: as many as his queue takes and, while sales of the kill are left,
+        our cash pays (Bloon Boost goes out with the first send the cash pays); then, when the cash left does not pay the stream's next send, the kill's next sale (the one
+        with least in it first), one a call: it lands while the sends issued now wait for his queue."""
         from bloonsim.constants import SEND_QUEUE_SIZE
 
         room = SEND_QUEUE_SIZE - len(st.sides[1 - me].spawner.send_queue)
+        cash = float(st.players[me].cash)
         out: list[Any] = []
         while self._stream and (room > 0 or type(self._stream[0]).__name__ != "SendBloons"):
-            room -= type(self._stream[0]).__name__ == "SendBloons"
+            send = type(self._stream[0]).__name__ == "SendBloons"
+            c = P.cost(self._stream[:1], st, me, self.gd) if send else 0.0
+            # Bloon Boost waits with the sends: it goes out only with a send the cash pays
+            first = next((a for a in self._stream if type(a).__name__ == "SendBloons"), None)
+            if self._sales and (c if send else P.cost([first], st, me, self.gd) if first else 0.0) > cash + 1e-6:
+                break
+            cash -= c
+            room -= send
             out.append(self._stream.pop(0))
+        nxt = next((a for a in self._stream if type(a).__name__ == "SendBloons"), None)
+        if self._sales and nxt is not None and P.cost([nxt], st, me, self.gd) > cash + 1e-6:
+            out.append(self._sales.pop(0))
+        self._kill_sent.update(map(id, out))
         return out
 
     # ---- what it shows ----
@@ -657,8 +801,9 @@ class PlanPlayer:
         self._shown = (list(self.queue), words)
         notes, self._fresh = self._fresh, []
         pl = st.players
+        # his lives without the lives a harness added (:attr:`his_extra_lives`): his real lives, below 0 once dead
         side = lambda p: {"cash": round(float(pl[p].cash), 1), "income": round(float(pl[p].income), 1),  # noqa: E731
-                          "lives": int(pl[p].lives)}
+                          "lives": int(pl[p].lives) - (self.his_extra_lives if p != me else 0)}
         # "think": the tick of the think whose rows these are (a record between thinks repeats them)
         self._write({"type": "plan", "schema": SCHEMA, "tick": tick, "round": rnd, "queue": list(self.queue),
                      "think": self._last_think, "weighing": words, "rows": self.weighing,
@@ -685,6 +830,7 @@ class PlanPlayer:
                 "steps_played": self.steps_played, "plan_steps": len(self.steps.all if self.steps else ()),
                 "kill_checks": self.kill_checks, "kill_forks": self.kill_forks, "kill_triggers": dict(self.kill_triggers),
                 "kill_think_s": {"without a kill fork": self.kill_think_s[0], "with": self.kill_think_s[1]},
+                "kill_jobs": None if self.kill_job is None else self.kill_job.report(),
                 "forks_run": R.FORKS[0] - self._forks0, "slowest_think_s": round(self.slowest_think_s, 3), "queue": list(self.queue),
                 "weighing": [R.row_words(r) for r in self.weighing], "notes": list(self.notes[-20:])}
 
@@ -698,6 +844,7 @@ def make_plan_player(gd: Any, index: int, info: Any, *, log_sink: Any = None, ma
     from bloonsim.live.loop import LivePlayer
 
     p = PlanPlayer(gd, log_sink=log_sink, seed=int(seed or 1), echo=echo, own_schedule=False)
+    p.kill_job, p.defend_s = KillJob(), 1.0
     p.log_match_id = match_id
     lp = LivePlayer(p, index)
     lp.echo = echo

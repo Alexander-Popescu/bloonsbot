@@ -315,6 +315,9 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main
                       # records decide / refresh walls in tables/1; the rows decided on are pure functions of the
                       # base state and jobs, the budget only bounds how many are current
                       "decision_core/runner.py", "decision_core/player.py",
+                      # react.defend's deadline (a time.perf_counter value) is given live only (PlanPlayer.defend_s);
+                      # offline it is None and no clock is read
+                      "decision_core/react.py",
                       # [T9] OffenceLab.refresh reports base / enumerate / submit timings in its return value
                       "lab/offence.py"}
 # the screen I/O layer (bloonsim/screen) is outside the simulation: it times captures and input on the wall clock

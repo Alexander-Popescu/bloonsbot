@@ -418,10 +418,10 @@ def tables(recs, missing):
         ("race: he has lost need before we have lost our lives / DEFEND_MARGIN, we buy nothing (react.py:707-715, "
          "220)", f"DEFEND_MARGIN {R.DEFEND_MARGIN}", len(race), "recorded: the winner's lives lost in W x 1.25 < his "
          f"lives at t1; the loser sent anything in W in {sum(k['ls'] > 0 for k in ks)} of {n}"),
-        ("a candidate is forked only when its inputs moved (_open), at most KILL_N a think (react.py:592-611, 662)",
-         f"KILL_N {R.KILL_N}, KILL_AHEAD {R.KILL_AHEAD}", "-", "not a property of the record"),
-        ("the kill goes on only while stands(): the rest of the stream, forked with nothing bought, still kills "
-         "(react.py:566-572, player.py:470)", f"KILL_MARGIN {R.KILL_MARGIN}", "-", "not a property of the record"),
+        ("a candidate is forked only when its inputs moved (_open), within KILL_FORKS forks a think (react.kill)",
+         f"KILL_FORKS {R.KILL_FORKS}, KILL_AHEAD {R.KILL_AHEAD}", "-", "not a property of the record"),
+        ("the kill goes on only while stands(): the damage done since it started plus the rest of the stream's, "
+         "forked with nothing bought, reaches the need before we are dead (react.stands)", f"KILL_MARGIN {R.KILL_MARGIN}", "-", "not a property of the record"),
     ]
     for a, b, c, d in rows:
         p(f"| {a} | {b} | {c} of {n} | {d} |" if c != "-" and not isinstance(c, str) else f"| {a} | {b} | {c} | {d} |")
