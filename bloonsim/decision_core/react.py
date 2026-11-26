@@ -155,7 +155,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     rest were lost to the round's own bloons). With ``goal`` the fork ends once that is reached and ``least`` ticks have run.
     ``ours`` / ``his``: actions landing after the enact delay (ours ``start`` ticks later); ``late``: ours, issued at
     the first chunk our cash covers them; ``stream``: player ``by``'s sends and Bloon Boost, from ``start`` plus
-    ``lag`` ticks on, each send issued when the queue takes it; ``counter``: the other player's, from now; his sends (``by`` him or his ``counter``) each when his cash pays it too. ``foe``:
+    ``lag`` ticks on, each send issued when the queue takes it; ``counter``: the other player's, from now; every
+    send of either stream when its sender's cash pays it too. ``foe``:
     the stream's target uses every defensive power he holds (:func:`powers`; ours: the bot's) as soon as the engine
     takes it while sent bloons are on his track. With a stream the fork ends
     when the streams are out and their bloons gone (``whole``: not then; it runs its ``ticks``, the plan followed
@@ -295,9 +296,9 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         out = bool(flows) and not any(q for _s, q, _t in flows)  # the streams were out before this chunk
         for s, q, t in flows:
             room = SEND_QUEUE_SIZE - int(r.queued_against(s))
-            # his sends wait for his cash (his income as the fork pays it)
+            # each send waits for its sender's cash (income and sales as the fork pays them), as live (``_send``)
             while q and now >= t and (room > 0 or type(q[0]).__name__ != "SendBloons") and \
-                    (s == me or P.cost(q[:1], r.state, s, gd) <= float(r.state.players[s].cash) + 1e-6):
+                    P.cost(q[:1], r.state, s, gd) <= float(r.state.players[s].cash) + 1e-6:
                 room -= type(q[0]).__name__ == "SendBloons"
                 r.submit(s, q.pop(0))
         if out and not whole and all(_gone(r, s) for s, _q, _t in flows) or \
@@ -866,14 +867,15 @@ def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, his_t
     from now) forked on the real position by the two forks :func:`kill` started it on; ``his0``: his lives when it
     started. "his answer outgrew it": he spends all he has on defence from now (:func:`_answer`) and the damage done
     since (``his0`` less his lives now) plus the fork's falls short of ``his0`` times :data:`KILL_MARGIN`. "we would
-    be dead before he is": the race (:func:`_race`, ours ``pending`` on their way) without the start's margins: the
-    lives we lose there reach our lives, or he loses fewer than his lives now. ``sales``: the kill's sales not
-    issued yet, made now in both forks. ``log``: a line of what was computed is appended."""
+    be dead before he is": the race (:func:`_race`) without the start's margins: the lives we lose there reach our
+    lives, or he loses fewer than his lives now. Both forks have ours ``pending`` on their way (the kill's sends and
+    sales issued and not seen landed). ``sales``: the kill's sales not issued yet, made now in both forks. ``log``:
+    a line of what was computed is appended."""
     lives = _his(state, me, offset)
     done = his0 - lives
     need = his0 * pr.KILL_MARGIN - done
     f = run(state, me, gd, ours=sales, stream=stream, by=int(me), need=need, ticks=pr.RUSH_TICKS, foe=True,
-            answer=_answer(1 - int(me), gd, his_towers, 0, pr)[0], pr=pr)
+            issued=pending, answer=_answer(1 - int(me), gd, his_towers, 0, pr)[0], pr=pr)
     hurt = f[1]
     lost, hit, race = _race(state, me, gd, stream, lives, 0, pending, sales=sales,
                             until=_issued(f[3], me, int(state.tick)), pr=pr)
