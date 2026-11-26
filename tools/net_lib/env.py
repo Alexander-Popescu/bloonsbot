@@ -29,7 +29,7 @@ it picks "wait" or :data:`MAX_PICKS` moves; its orders land one after another (:
 :data:`LAG_TICKS`, :data:`STEP_TICKS`; ``random.Random(seed)``); one banana click at most a decision, a fifth of them
 lost (:func:`banana`). Every placement is legal and outside the HUD (``league.script.place_action`` ends in
 ``placement.nearest_legal``; a track power's point under the HUD is masked). :attr:`Env.sig` is the signature
-weights, data, gate folders and self-play state carry.
+weights, data, gate folders and self-play state carry, the freeze's hash in it (``net_lib.freeze``).
 ``weights`` null: a randomly initialised network is run and the move is drawn uniformly from the unmasked ones;
 else the network's most probable unmasked move is played, or with ``"sample": true`` a move drawn from its
 probabilities, each pick kept as a step (``stats()["steps"]``: observation, mask, move, its log-probability, the
@@ -109,10 +109,13 @@ class Env:
             k += n
         self.n_obs = k
         self.i_room = next(a for a, _b, name in self.layout if name == "queue room")
-        #: what weights, data shards, gate folders and self-play state are made for (checked on every load)
+        #: what weights, data shards, gate folders and self-play state are made for (checked on every load); with
+        #: the freeze they were made under (``net_lib.freeze.tag``)
+        from net_lib.freeze import tag
+
         self.sig = json.dumps({"env": ENV_VERSION, "moves": [self.name(j) for j in range(len(self.moves))],
                                "layout": [name for _a, _b, name in self.layout], "towers": list(BOT_TOWERS),
-                               "powers": list(BOT_POWERS)}, sort_keys=True)
+                               "powers": list(BOT_POWERS), "freeze": tag()}, sort_keys=True)
         self._maps: dict[tuple, tuple] = {}  # (map, side) -> (track length, sample points, route lengths)
         self._cov: dict[tuple, float] = {}
         self.reset()
