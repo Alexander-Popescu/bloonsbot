@@ -151,3 +151,25 @@ Decompiles: `tools/ida_run.py --db portQ0 decomp <addr>` (`game_data/ida/out_por
 - CModifySpeedStatusEffect: ctor @0x1001e1bea (type +0x78, scale +0x80, keep flag +0x84, duration = remaining,
   layers, the task's filter), GetType @0x1001848e8, Apply @0x1001e1c76 / Remove @0x1001e1d7e (empty). equal
   (`status.scale_speed`, the GetCopy reset of `_copy_for_child`).
+
+### Small tasks
+
+- CEnableWeaponSlotTask ctor @0x1003c70da (Enable +0x1d8 = true, SlotIndex +0x1dc = 0), Clone @0x1003c7176 (copies
+  both): `special.enable_weapon_slot` defaults True / 0. equal.
+- COverclockTowerTask ctor @0x10038cab4 (+0x1d8 = 0, picked point +0x1dc = 0; no data keys), Clone @0x10038cdf2.
+  equal.
+- CTrapBloonTask ctor @0x10037e70e (RemovesBloon +0x1d8 = false), Clone @0x10037e7f8: `special.trap_bloon` default
+  False. equal.
+- CResetPopCountTask ctor @0x1004768e0, Clone @0x10047696c, FireAt @0x1004769c2 (user tower +0x140 = 0, Terminate):
+  `tools/data_keys.py . Type=ResetPopCount`: no file. not reachable.
+
+### Paths: CDepthFirstPathFinder, CPatternedPathModifier::GetIncludedNodes
+
+- FindPath @0x10024491c: start in range, end in [-1, nodes); DFS @0x100244b6e marks the node; reached the end -> true;
+  end -1: a node without links (or whose first link points to itself) -> true; else each link with flag bit 0 to an
+  unvisited node, recursively, recording the parent; the node chain from the start goes to CPath::Setup. ctor
+  @0x1002448f8 stores the graph. `maps.build_route` follows the first outgoing link until a node without one; 6.24
+  links have flags 1 or 3 (bit 0 set) and no node has two outgoing links (`maps.py`), so both build the same node
+  chain. equal for 6.24 data.
+- GetIncludedNodes @0x100244078: the pattern rows flattened into one list (`MapSideDef.spawn_pattern` holds the
+  rows). equal.
