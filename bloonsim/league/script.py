@@ -1,0 +1,138 @@
+"""A scripted arena opponent (``tools/league_lib/arena.py``): timed purchases and sends, executed blindly.
+
+The spec (plain JSON; names are the game data's: ``gd.towers``, ``gd.sends``, ``gd.powers``)::
+
+    {"kind": "script", "name": str, "loadout": [three tower names], "powers": [names] (default the bot's),
+     "build": [item, ...], "sends": [item, ...], "eco": {...} or null}
+
+``build``: played one item at a time in list order, each from the start of its ``round`` (default 0: at once) at
+the first call the cash covers it (an item refused is issued again; one with no spot is skipped):
+
+* ``{"round": R, "place": T}``: tower T at its first free book spot, else its best free coverage spot within its
+  range on our side (``maps_ai.placement.placement_candidates``); with ``"spot": [x, y]`` at the legal spot nearest
+  it (``nearest_legal``; the way to place a tower with no range, a farm);
+* ``{"round": R, "upgrade": i, "path": p}``: one tier on path p (0 or 1) of the i-th tower this script placed (0:
+  the first).
+
+``sends``: each item fired once, from the start of its round:
+
+* ``{"round": R, "send": S, "n": k, "camo": false, "regrow": false}``: k sends of set S;
+* ``{"round": R, "all_in": true}``: of the rows of ``react.rushes`` for the cash then (each one set, as many as the
+  cash buys and the queue lets out, its Bloon Boost last when that power is in the loadout and ready), the one with
+  most RBE (ties: the cheaper).
+
+``eco``: ``{"send": S or "auto", "above": X, "from": R0, "to": R1}``: in rounds R0 (default 1) to R1 (default
+99), while no ``sends`` item is waiting, one send of S (``auto``: ``plan.eco_set``) at every call the queue has room
+and the cash after it stays above X (default 0).
+
+Sends go out as the queue takes them (its room counted with our sends on their way) and while the cash, less the
+cost of our actions on their way, pays them; a refused send is not issued again.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+
+class ScriptPlayer:
+    """The ``Player`` protocol (``bind_match``, ``reset``, ``act``) for a script spec (module docstring)."""
+
+    name = "script"
+
+    def __init__(self, gd: Any, spec: Mapping[str, Any]) -> None:
+        self.gd, self.spec = gd, dict(spec)
+        self.view: Any = None
+        self.index = 0
+        self.reset(None)
+
+    def bind_match(self, view: Any, index: int) -> None:
+        self.view, self.index = view, int(index)
+
+    def reset(self, info: Any) -> None:
+        self.i = 0  # the next build item
+        self.wait: Any = None  # the build item's action on its way
+        self.fired: set[int] = set()  # the sends items done
+        self.stream: list[Any] = []  # sends (and a Bloon Boost) waiting for the queue
+        self.flight: list[Any] = []  # our actions with no result yet
+        self.placed: list[int] = []  # the ids of our placed towers, in build order
+        self.notes: list[str] = []
+
+    def stats(self) -> dict[str, Any]:
+        return {"build_done": self.i, "notes": self.notes[-20:]}
+
+    def _build(self, st: Any, me: int, it: Mapping[str, Any]) -> Any:
+        from bloonsim.maps_ai.placement import nearest_legal, placement_candidates
+        from bloonsim.match.actions import PlaceTower, UpgradeTower
+
+        if "place" in it:
+            t = str(it["place"])
+            if it.get("spot") is not None:
+                q = nearest_legal(st.sides[me], self.gd, t, float(it["spot"][0]), float(it["spot"][1]))
+                return None if q is None else PlaceTower(t, *q)
+            pc = placement_candidates(st, self.gd, me, (t,))
+            return pc[0][1] if pc else None
+        k = int(it["upgrade"])
+        if k >= len(self.placed) or self.placed[k] not in st.sides[me].towers:
+            return None
+        return UpgradeTower(self.placed[k], int(it.get("path", 0)))
+
+    def act(self, obs: Any) -> list[Any]:
+        from bloonsim.decision_core import plan as P
+        from bloonsim.decision_core import react as R
+        from bloonsim.match.actions import SendBloons
+
+        st, me, gd = self.view.state, self.index, self.gd
+        for r in getattr(obs, "action_results", None) or ():
+            j = next((k for k, a in enumerate(self.flight) if a == r.action), None)
+            if j is None:
+                continue
+            a = self.flight.pop(j)
+            if self.wait is not None and a == self.wait:
+                self.wait = None
+                if r.accepted:
+                    self.i += 1
+                    if type(a).__name__ == "PlaceTower":
+                        self.placed.append(int((r.info or {}).get("tower_id", -1)))
+        rnd, out = P.clock(st)[0], []
+        cost = lambda a: P.cost([a], st, me, gd)  # noqa: E731
+        cash = float(st.players[me].cash) - sum(cost(a) for a in self.flight if cost(a) < float("inf"))
+        room = P._room(st, me) - sum(type(a).__name__ == "SendBloons" for a in self.flight)
+        build = self.spec.get("build") or ()
+        while self.wait is None and self.i < len(build) and rnd >= int(build[self.i].get("round", 0)):
+            a = self._build(st, me, build[self.i])
+            if a is None:
+                self.notes.append(f"r{rnd} build item {self.i} {dict(build[self.i])}: no spot / tower; skipped")
+                self.i += 1
+                continue
+            if cost(a) <= cash:
+                out.append(a)
+                self.wait, cash = a, cash - cost(a)
+            break
+        for k, it in enumerate(self.spec.get("sends") or ()):
+            if k in self.fired or rnd < int(it.get("round", 0)):
+                continue
+            self.fired.add(k)
+            if it.get("all_in"):
+                rows = R.rushes(st, me, gd, max(0.0, cash))
+                if rows:
+                    self.stream += max(rows, key=lambda x: (x[1], -x[2]))[3]
+            else:
+                a = SendBloons(str(it["send"]), camo=bool(it.get("camo")), regrow=bool(it.get("regrow")))
+                self.stream += [a] * int(it.get("n", 1))
+        while self.stream and (room > 0 or type(self.stream[0]).__name__ != "SendBloons"):
+            c = cost(self.stream[0])
+            if c > cash:
+                break
+            a = self.stream.pop(0)
+            out.append(a)
+            cash, room = cash - c, room - (type(a).__name__ == "SendBloons")
+        eco = self.spec.get("eco")
+        if eco and not self.stream and room > 0 and int(eco.get("from", 1)) <= rnd <= int(eco.get("to", 99)):
+            name = P.eco_set(st, me, gd) if eco.get("send", "auto") == "auto" else str(eco["send"])
+            if name is not None and cash - cost(SendBloons(name)) > float(eco.get("above", 0)):
+                out.append(SendBloons(name))
+        self.flight += out
+        return out
+
+
+__all__ = ["ScriptPlayer"]

@@ -27,7 +27,8 @@ a defence reacting to his field), ``pro_strongest`` (the same at the recorded ex
 :data:`LIVES_OFFSET` after ``new_state`` so nothing we send ends the game; the row's lives, per-round ``o_lives`` and
 ``opp_dead_tick`` are his real lives, read from his ``LIVES_LOST`` / ``LIVES_GAINED`` events, without the offset). The
 reacting seat reads the live match through clones only (``bind_match``). ``row["score"]`` is the raw result score
-(``stats.bot_score`` on the real lives; ``raw_score`` the same); the final scores are ``scoring.py``'s.
+(``stats.bot_score`` on the real lives; ``raw_score`` the same); the final scores are ``scoring.py``'s. A fixture
+with a ``spec`` (the arena, ``tools/league_lib/arena.py``) gets :func:`make_player`'s player of it, no pro seat.
 
 **Never raises.** Any failure becomes a crash row (``result: "loss"``, ``crash``: type, message, the last 600
 characters of the traceback). The full decision log is kept under ``logs/`` for a loss or a crash, removed otherwise.
@@ -222,6 +223,8 @@ def make_opponent(fixture: Mapping[str, Any], gd: Any, slot: int) -> Any:
     from bloonsim.league.reacting import ReactingProPlayer
     from bloonsim.players.pro import ProReplayPlayer
 
+    if fixture.get("spec") is not None:  # the arena's seat (``tools/league_lib/arena.py``): a spec, no record
+        return make_player(fixture["spec"], gd, int(fixture.get("seed") or 0))
     seat = fixture["seat_row"]
     kind = opp_kind_of(fixture)
     dataset = paths.records_dataset(str(seat["match_id"]))
@@ -237,6 +240,21 @@ def make_opponent(fixture: Mapping[str, Any], gd: Any, slot: int) -> Any:
                              withhold=bool(fixture.get("withhold", False)), dry=fixture.get("react_dry") or None,
                              withdrawals=bool(paths.PRO_WITHDRAWALS), send_lag=int(paths.PRO_SEND_LAG_TICKS),
                              send_rtt=_rtt(paths), retime=retime)
+
+
+def make_player(spec: Mapping[str, Any], gd: Any, seed: int) -> Any:
+    """The player of an arena spec: ``{"kind": "bot", "params", "plan"}`` the league bot (``bots.make_bot``, its
+    params and plan passed through, no decision log); ``{"kind": "script", ...}`` ``league.script.ScriptPlayer``."""
+    kind = spec.get("kind")
+    if kind == "bot":
+        from bloonsim.league.bots import make_bot
+
+        return make_bot("tables", gd, BOT_TOWERS, "fast", seed, spec.get("params") or {}, None, spec.get("plan"))
+    if kind == "script":
+        from bloonsim.league.script import ScriptPlayer
+
+        return ScriptPlayer(gd, spec)
+    raise ValueError(f"player kind {kind!r} is not 'bot' or 'script'")
 
 
 def rc_transit() -> int:
@@ -561,4 +579,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 __all__ = ["BOT_PERIOD_TICKS", "BOT_POWERS", "CHUNK_TICKS", "BOT_TOWERS", "DEFAULT_OPP_KIND","END_PAD_TICKS",
            "LIVES_OFFSET", "REACTION_DELAY_TICKS", "action_row", "bot_powers_for", "bot_towers_for", "main",
-           "make_opponent", "match_config", "opp_kind_of", "resolve_version", "run_game", "worktree_version"]
+           "make_opponent", "make_player", "match_config", "opp_kind_of", "resolve_version", "run_game", "worktree_version"]
