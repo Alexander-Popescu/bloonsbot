@@ -136,8 +136,12 @@ produces the same game state for every value the 6.24 data holds.
 - OnRemove @0x10029e1ce: ClearAircraft, the user tower's RemoveAircraft; in mode 16 (RedeployTower) with a carried
   tower it drops the tower at +0x38c and removes the carry mask modifier. RedeployTower is not modelled (`aircraft.md`).
 - IncPopCount @0x10029ff6e (the aircraft's count and the user tower's, vtable +0x198) and GetPopCount @0x10029ff4c
-  (the user tower's): the sim keeps pops only as `side.stats["pops_by_tower"]`; whether any game-state code reads a
-  tower's pop count is not traced (left unverified).
+  (the user tower's): the sim keeps pops only as `side.stats["pops_by_tower"]`. CBaseTower::IncPopCount @0x1002b1bc8
+  (re-read): forwards to the tower at +0x320 (vtable +0x198), count +0x140 += n; once (+0x184 clear) and when the
+  threshold +0x188 > 0 and the count reaches it, every weapon slot listed at +0x2c0 gets weapon +0xc8 = 0 and Fire
+  (vtable +0x70), then +0x184 = 1. The sim has no pop-count-triggered weapon; which STowerInfo key fills +0x188 /
+  +0x2c0 and which 6.24 towers set it is not traced (the Engineer and Ace files have no "Pop" key): open, rows left
+  unverified.
 
 ## The open items of `port_p4.md`
 
