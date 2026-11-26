@@ -309,6 +309,7 @@ class Env:
             self._mbase = ((id(st), int(st.tick)), base)
         cash, room, used = self._free(st, me)
         fl = [a for _t, _c, a in self.flight]
+        sold = {int(a.tower_id) for a in fl if type(a).__name__ == "SellTower"}
         m = np.zeros(len(self.moves), dtype=bool)
         for i, (mv, (c, a)) in enumerate(zip(self.moves, self._mbase[1])):
             k = mv[0]
@@ -318,6 +319,8 @@ class Env:
             ok = c is not None and c <= cash
             if k == "place":  # not where a placement of ours is on its way
                 ok = ok and not any(type(b).__name__ == "PlaceTower" and b == a for b in fl)
+            elif k == "up":  # not a tower whose sale is on its way
+                ok = ok and self._tower(st, me, mv[1], mv[2]) not in sold
             elif k == "sell_farm":  # a farm not already being sold
                 ok = ok and self._farm(a) is not None
             elif k in ("send", "all_in"):
