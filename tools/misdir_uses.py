@@ -1,13 +1,27 @@
 """Cobra x/4 Misdirection uses in the pool records: match, player, tower, tick of every UseAbility on a CobraMonkey
-whose second path is at tier 4 at that tick (the ability is slot 7 of CobraMonkey x/4).
+(the ability is slot 7 of CobraMonkey x/4); with --lives, the lives lost per round (sim / record) of the rounds
+LO..HI of a validity_seats.py --run file.
 
     misdir_uses.py
+    misdir_uses.py --lives OUT.json[+OUT2.json ...] LO HI
 """
+import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+if len(sys.argv) > 1 and sys.argv[1] == "--lives":
+    lo, hi = int(sys.argv[3]), int(sys.argv[4])
+    for fn in sys.argv[2].split("+"):
+        for g in json.loads(Path(fn).read_text())["detail"]:
+            for s in (0, 1):
+                sim = {int(r[0]): (int(r[1]), int(r[2])) for r in g["rounds"][s]}
+                rec = {int(r["r"]): (int(r["lives_end"]), int(r["lost"])) for r in g["record"][str(s)]["rounds"]}
+                row = [f"r{k} {sim.get(k, ('-', '-'))[1]}/{rec.get(k, ('-', '-'))[1]}" for k in range(lo, hi + 1)]
+                print(Path(fn).name, g["match_id"], "seat", s, "lost sim/record:", " ".join(row), "| end", g["end"])
+    sys.exit(0)
 
 import kill_facts as KF  # noqa: E402
 
