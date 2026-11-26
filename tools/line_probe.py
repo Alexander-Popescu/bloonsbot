@@ -657,8 +657,8 @@ def task(job: tuple) -> dict:
         if jit:  # K = 1: the prefix (named win) and P2; K > 1: prefix+2; each with its variants
             plans = jitter(g, {"prefix+2": plans["prefix+2"]} if k > 1 else
                            {**({"win": pre} if pre is not None else {}), "P2": fixed(g)["P2"]})
-        if pt:  # P2e and each --plans plan, each with the search's last-stage variants (search.nudges)
-            base = {"P2e": fixed(g)["P2e"], **{n: p for n, p in plans.items() if n not in fixed(g)}}
+        if pt:  # P2e, P2, S1 (--shape) and each --plans plan, each with the search's last-stage variants (nudges)
+            base = {"P2e": fixed(g)["P2e"], "P2": fixed(g)["P2"], **{n: p for n, p in plans.items() if n not in fixed(g)}}
             plans = {f"{n}{w}": q for n, p in base.items()
                      for w, q in zip(("", "+2x", "-2x", "+2y", "-2y"), [p, *S.nudges(g, p)])}
         info: list = []
@@ -864,7 +864,7 @@ def main() -> int:
                     "by its ladder version (the path part after ladder/)")
     ap.add_argument("--flat", action="store_true", help="each game's end board stepped on 1,200 ticks with no action, "
                     "its economy every 60 ticks (traced())")
-    ap.add_argument("--parts", action="store_true", help="K = 1: P2e and each --plans plan with the search's 4 "
+    ap.add_argument("--parts", action="store_true", help="K = 1: P2e, P2, S1 (with --shape) and each --plans plan with the search's 4 "
                     "nudged variants; per game the economy reading in its terms, the credit, our purchases and "
                     "sends marked plan (P) or reaction (R), his sends (parted())")
     ap.add_argument("--out", default=None, help="also write everything printed (and errors) to this file")
