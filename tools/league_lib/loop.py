@@ -709,6 +709,7 @@ def main(argv: list | None = None) -> int:
     if G.hash_seed_problem() is not None:  # once, at start: this process and its pool's workers get fixed hashes
         return subprocess.run(V.game_cmd(ROOT, "tools/league_lib/loop.py", *argv), env=V.game_env(),
                               check=False).returncode
+    sys.stdout.reconfigure(line_buffering=True)  # a run stopped from outside keeps its printed lines
     if argv[:1] == ["--fake"]:
         return fake()
     ap = argparse.ArgumentParser(prog="loop")
