@@ -109,3 +109,37 @@ NinjaMonkey/ShadowDouble.weapon).
   while attached ReleaseBloon((1, 1)). Sim `status.on_pop` / `on_tower_removed` (both test "released"),
   `_vac_copy`. Equal.
 - CMoveToPathStatusEffect::GetType @0x1001e28f2 = 0x10, forwarder ctor @0x1001e26aa. Equal.
+
+## Weapon tasks
+
+- CFireOverTimeTask: ctor @0x1004a7ce8 (+0x1d8 .. +0x1ff = 0; Duration +0x1d8 / Tick +0x1dc from ReadTask), Clone
+  @0x1004a7f68 (copies +0x1d8 .. +0x1ff). FireAt @0x1004a7d32: bloon +0x1f0, position +0x1e8, range +0x1fc =
+  Mod.TargetRange(weapon +0x18c), mode +0x1f8 = weapon +0xf0, FireSubTasks, timer +0x1e0 = 0. FireSubTasks
+  @0x1004a7d9a: each sub-task constructed, added to the manager, FireAt(bloon, position, (0, 0)). Process
+  @0x1004a7e70: while timer >= Tick: mode not 64 / 128 -> bloon = GetClosestBloon(position, range); FireSubTasks;
+  timer -= Tick; then elapsed >= Duration -> Terminate; (timer, elapsed) += dt. Weapon +0xf0 is SelfTargetMode's
+  value, CWeapon::CWeapon @0x10036c562 sets it to 0; neither FireOverTime weapon (Power/ChainLightning2.weapon,
+  TrackPower_LightningBolts.weapon) has SelfTargetMode, so the game always retargets; the sim tests the power
+  tower's mode (`powers_track.fire_over_time`, `weapons.weapon_mode`), never manual for a power tower (only
+  MortarTower / DartlingGun .tower files are manual). Sim `powers_track.live_fire_over_time`, `fs_powers.cpp
+  live_fot`. Equal.
+- CChangeSubtaskEnabledTask: ctor @0x1003b13fa (ToEnable +0x1d8 / ToDisable +0x1f0 empty), Clone @0x1003b15b4 (both
+  vectors copied). Equal.
+- CSacrificeTask: ctor @0x100484348 (five counters +0x1e0 .. +0x1f0 = 0, sprite +0x1f8 null), Clone @0x10048443e
+  (counters copied, sprite rebuilt), DisableWeapons @0x100484890 (every slot's active byte +0x10 = 0 on the user
+  tower). Sim `special.sacrifice` (`ws.enabled = False` for every slot). Equal.
+- CApplyBloonAdjustmentTask: ctor @0x100145bd8, Clone @0x100145c1e (+0x1e0 copied), Process @0x100145d54 (empty),
+  HandleEvent(CTowerRemovedEvent) @0x100145e04 (its user tower +0xe8 -> Terminate). Sim: the count lives on the
+  tower (`flags["bloon_adjustment"]`) and goes with it. Equal.
+- CDamageSpreadTask: ctor @0x1006eb2d4 (+0x1d8 .. +0x1e7 = 0), Clone @0x1006eb30c (copied), Process @0x1006eb850
+  (empty: the whole work is in FireAt). Equal.
+- CRemoveStatusEffectTask: ctor @0x10044e422 (mask +0x1d8 = 0), Clone @0x10044e4b2 (copied), FireAt @0x10044e45a:
+  with a bloon `CBloon::RemoveStatusEffect(mask)` (u32), Terminate. ReadTask (@0x1000b0c72) reads Status as a status
+  flag. 6.24: Glue (GlueGunnerStrong / StrongTop / StrongBottom), Camo (IceTower, MonkeySubPulse), Regen
+  (MonkeySubPulse). Sim `tasks/core.remove_status_effect` -> `status.remove_status`, `fs_tasks.cpp
+  do_remove_status` (the sim also skips a popped bloon; Remove of these types changes nothing on it). Equal.
+- CIncomeTax ctor @0x10068a5c2 / forwarder @0x10068a666: Tax.power is a Card power (Battle Cards only), no arena
+  loadout holds it (port_p6.md): not reachable.
+- CompoundTask (Queue @0x100112476, Start @0x100112484, StartNextAvailableTask @0x1001124b4, Update @0x1001124e4): a
+  deque of TaskBase jobs; every Queue caller is a leaderboard / guild fetch or CMainMenuScreen::ChangeState:
+  network, not gameplay.
