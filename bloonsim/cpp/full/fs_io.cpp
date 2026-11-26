@@ -1606,8 +1606,17 @@ static PyObject* task_to(const Data& d, const Task& task, const Bloons& b, std::
 
 static bool side_from(const Data& d, PyObject* o, Side& sd) {
     Seq t(o);
-    if (!t.ok() || t.size() != 14) { PyErr_SetString(PyExc_ValueError, "side tuple"); return false; }
+    if (!t.ok() || t.size() != 15) { PyErr_SetString(PyExc_ValueError, "side tuple"); return false; }
     if (!homing_from_py(t[13], sd)) return false;  // [package 2] SideState.homing (fs_projectiles.cpp)
+    {
+        Seq mm(t[14]);  // [redeploy] SideState.mask_mods (fs_aircraft.cpp)
+        if (!mm.ok()) return false;
+        for (Py_ssize_t i = 0; i < mm.size(); i++) {
+            MaskMod m;
+            if (!mask_mod_from(mm[i], &m)) return false;
+            sd.mask_mods.push_back(m);
+        }
+    }
     if (!as_i64(t[0], &sd.index)) return false;
     sd.map_name = intern(t[1]);
     sd.map_side = intern(t[2]);
@@ -1749,9 +1758,11 @@ static PyObject* side_to(const Data& d, const Side& sd, bool light) {
     for (size_t i = 0; i < sd.pending_tasks.size(); i++)
         PyList_SET_ITEM(pt, i, task_to(d, sd.pending_tasks[i], sd.bloons, gone_cache));
     for (PyObject* o : gone_cache) Py_XDECREF(o);
-    return Py_BuildValue("(LOONNNNNOONNNN)", sd.index, pystr(sd.map_name), pystr(sd.map_side), bl, sp,
+    PyObject* mm = PyTuple_New((Py_ssize_t)sd.mask_mods.size());  // [redeploy]
+    for (size_t i = 0; i < sd.mask_mods.size(); i++) PyTuple_SET_ITEM(mm, i, mask_mod_to(sd.mask_mods[i]));
+    return Py_BuildValue("(LOONNNNNOONNNNN)", sd.index, pystr(sd.map_name), pystr(sd.map_side), bl, sp,
                          mods, rnd, stats_to(sd.stats), sd.target_exclude, sd.damage_exclude, tw, tk, pt,
-                         homing_to_py(sd));
+                         homing_to_py(sd), mm);
 }
 
 static bool player_from(const Data& d, PyObject* o, Player& p) {

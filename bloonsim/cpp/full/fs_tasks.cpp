@@ -623,13 +623,6 @@ static void live_chain(Ctx& c, Side& side, Task& task) {
 // MATHS::lerp @0x1007db145: a + (b - a) * t (float32)
 static inline float lerp_f(float a, float b, float t) { return F(F(F(b - a) * t) + a); }
 
-// numpy `np.float32 ** 2`: libm powf(x, 2.0f), which is NOT always the correctly rounded x * x (about 0.6% of
-// inputs differ by one ulp). The exponent is volatile so LLVM cannot rewrite powf(x, 2) into a multiply.
-static inline float np_square_pow(float x) {
-    volatile float two = 2.0f;
-    return powf(x, two);
-}
-
 // engine.tasks.core._find_nearest_path (CPathManager::FindNearestPath @0x100241e8c, tolerance 15, underground
 // segments skipped; routes in start-node order); false = none within the tolerance
 static bool find_nearest_path(const Side& side, float px, float py, double* hx, double* hy) {
@@ -661,17 +654,16 @@ static bool find_nearest_path(const Side& side, float px, float py, double* hx, 
             float ax = rt->lxs[i], ay = rt->lys[i], bx = rt->lxs[i + 1], by = rt->lys[i + 1];
             float dx = F(bx - ax), dy = F(by - ay);
             float ll = F(F(dx * dx) + F(dy * dy));
-            float tt = ll == 0.0f ? 0.0f : F(F(F(F(px - ax) * dx) + F(F(py - ay) * dy)) / ll);
-            tt = std::min(std::max(tt, 0.0f), 1.0f);  // Python min(max(t, 0), 1) (t finite here)
-            float cx = F(ax + F(dx * tt)), cy = F(ay + F(dy * tt));
+            float cx, cy;
+            closest_point_on_line(ax, ay, bx, by, px, py, &cx, &cy);
             float ex = F(cx - px), ey = F(cy - py);
             float d2 = F(F(ex * ex) + F(ey * ey));
             if (best_d2 >= d2) {
                 best_d2 = d2;
                 float seg = F((float)std::sqrt((double)ll));
                 float qx = F(cx - ax), qy = F(cy - ay);
-                // Python: F32(F32(cx - ax) ** 2) (np.float32 power, see np_square_pow), not qx * qx
-                float part = F((float)std::sqrt((double)F(np_square_pow(qx) + np_square_pow(qy))));
+                // GetNearestPointOnPath @0x10023fd7c: |c - a| from products (mulss), not powf
+                float part = F((float)std::sqrt((double)F(qx * qx + qy * qy)));
                 float frac = seg != 0.0f ? F(part / seg) : 0.0f;
                 along = lerp_f(c0, c1, frac);
                 has_along = true;

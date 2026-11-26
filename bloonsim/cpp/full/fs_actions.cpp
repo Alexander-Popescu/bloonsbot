@@ -424,12 +424,78 @@ static double tower_price(Ctx& c, int player, double base, const Tower* tower, d
 
 static const int MASK_BLOCK = 1, MASK_PATH = 2, MASK_WATER = 4;
 
-// data.mask.mask_allows (+ the region helpers _circle_region / _rect_region, _hit / _contain); bounds = the side rect
-static bool mask_allows(const MaskData& m, const TowerDefA& fp, double x, double y) {
+static bool segment_circle(double p0x, double p0y, double p1x, double p1y, double cx, double cy, double r);
+
+// [redeploy] data.mask modifier tests (shape: circle (x, y, r) or rect (x0, x1, y0, y1))
+struct MShape {
+    bool circle;
+    double x, y, r, x0, x1, y0, y1;
+};
+static inline bool in_rect(double px, double py, double x0, double x1, double y0, double y1) {  // data.mask._in_rect
+    return px > x0 && x1 > px && py > y0 && y1 > py;
+}
+static bool edges_cross(double x0, double x1, double y0, double y1, double cx, double cy, double r) {  // _edges_cross
+    return segment_circle(x0, y0, x1, y0, cx, cy, r) || segment_circle(x0, y0, x0, y1, cx, cy, r) ||
+           segment_circle(x1, y0, x1, y1, cx, cy, r) || segment_circle(x0, y1, x1, y1, cx, cy, r);
+}
+static inline double sqf(double v) { return f32(v * v); }
+static bool mod_hit(const MaskMod& m, const MShape& s) {  // data.mask.mod_hit
+    if (m.circle) {
+        if (s.circle) return sqf(f32(s.r + m.a)) >= f32(sqf(f32(s.x - m.cx)) + sqf(f32(s.y - m.cy)));
+        return in_rect(m.cx, m.cy, s.x0, s.x1, s.y0, s.y1) || edges_cross(s.x0, s.x1, s.y0, s.y1, m.cx, m.cy, m.a);
+    }
+    if (s.circle) {
+        double x0 = f32(m.cx - f32(m.a * 0.5)), y0 = f32(m.cy - f32(0.5 * m.b));
+        double x1 = f32(x0 + m.a), y1 = f32(y0 + m.b);
+        return in_rect(s.x, s.y, x0, x1, y0, y1) || edges_cross(x0, x1, y0, y1, s.x, s.y, s.r);
+    }
+    if (std::fabs(f32(f32(f32(s.x0 + s.x1) * 0.5) - m.cx)) > f32(f32(f32(s.x1 - s.x0) * 0.5) + f32(m.a * 0.5)))
+        return false;
+    return std::fabs(f32(f32(f32(s.y0 + s.y1) * 0.5) - m.cy)) <= f32(f32(m.b * 0.5) + f32(f32(s.y1 - s.y0) * 0.5));
+}
+static bool mod_contain(const MaskMod& m, const MShape& s) {  // data.mask.mod_contain
+    if (m.circle) {
+        if (s.circle) return s.r <= m.a && sqf(f32(m.a - s.r)) >= f32(sqf(f32(s.x - m.cx)) + sqf(f32(s.y - m.cy)));
+        double r2 = sqf(m.a);
+        double ax = sqf(f32(s.x0 - m.cx)), bx = sqf(f32(s.x1 - m.cx)), ay = sqf(f32(s.y0 - m.cy)),
+               by = sqf(f32(s.y1 - m.cy));
+        return !(r2 < f32(ax + ay) || r2 < f32(ax + by) || r2 < f32(ay + bx) || r2 < f32(bx + by));
+    }
+    double hw = f32(m.a * 0.5), hh = f32(0.5 * m.b);
+    if (s.circle) {
+        if (!(s.r <= hw && s.r <= hh)) return false;
+        return std::fabs(f32(s.x - m.cx)) <= f32(hw - s.r) && std::fabs(f32(s.y - m.cy)) <= f32(hh - s.r);
+    }
+    double rw = f32(f32(s.x1 - s.x0) * 0.5), rh = f32(f32(s.y1 - s.y0) * 0.5);
+    if (hw < rw || hh < rh) return false;
+    return std::fabs(f32(f32(f32(s.x0 + s.x1) * 0.5) - m.cx)) <= f32(hw - rw) &&
+           std::fabs(f32(f32(f32(s.y0 + s.y1) * 0.5) - m.cy)) <= f32(hh - rh);
+}
+// data.mask._mods_decide: 1 true, 0 false, -1 the pixels decide
+static int mods_decide(const std::vector<MaskMod>& mods, int bits, const MShape& s, bool hit) {
+    for (auto& m : mods) {
+        if ((m.flags & bits) && (hit ? mod_hit(m, s) : mod_contain(m, s))) return 1;
+        if (hit ? mod_contain(m, s) : mod_hit(m, s)) return 0;
+    }
+    return -1;
+}
+
+// data.mask.mask_allows (+ the region helpers _circle_region / _rect_region, _hit / _contain); bounds = the side rect;
+// mods = the side's map mask modifiers
+static bool mask_allows(const MaskData& m, const TowerDefA& fp, double x, double y,
+                        const std::vector<MaskMod>& mods) {
     if (fp.use_radius && fp.anywhere) return true;
     bool region = false;  // None when the bounding box leaves the mask
     std::vector<int> vals;
     bool oob;
+    MShape sh{fp.use_radius, f32(x), f32(y), f32(fp.radius), 0.0, 0.0, 0.0, 0.0};
+    if (!fp.use_radius) {  // data.mask.placement_aabb
+        double w = f32(fp.w), h = f32(fp.h);
+        sh.x0 = f32(x + f32(w * -0.5));
+        sh.y0 = f32(y + f32(h * -0.5));
+        sh.x1 = f32(sh.x0 + w);
+        sh.y1 = f32(sh.y0 + h);
+    }
     if (fp.use_radius) {
         double r = fp.radius;
         // CMapMask::HitTest / ContainTest (CVec2, r) @0x10022ab68 / @0x10022a722: all float32 (data.mask._circle_region)
@@ -464,12 +530,16 @@ static bool mask_allows(const MaskData& m, const TowerDefA& fp, double x, double
     }
     auto hit = [&](int bits) {
         if (!region) return false;
+        int d = mods.empty() ? -1 : mods_decide(mods, bits, sh, true);
+        if (d >= 0) return d == 1;
         for (int v : vals)
             if (v & bits) return true;
         return false;
     };
     auto contain = [&](int bits) {
         if (!region) return false;
+        int d = mods.empty() ? -1 : mods_decide(mods, bits, sh, false);
+        if (d >= 0) return d == 1;
         for (int v : vals)
             if (!(v & bits)) return false;
         return true;
@@ -579,27 +649,48 @@ static bool near_route(const MaskData& m, double x, double y) {
     return false;
 }
 
-static int overlap_block(Ctx& c, Side& side, const TowerDefA& fp, double x, double y, bool* has_block, i64* block);
+static int overlap_block(Ctx& c, Side& side, const TowerDefA& fp, double x, double y, bool* has_block, i64* block,
+                         i64 skip = -1);
 
-// engine.placement.can_place -> reason (-1 = ok) and the blocking tower
-static int can_place(Ctx& c, Side& side, const TowerDefA& fp, double x, double y, bool* has_block, i64* block) {
+// engine.placement.can_place -> reason (-1 = ok) and the blocking tower; skip = a tower left out of the overlap test
+static int can_place(Ctx& c, Side& side, const TowerDefA& fp, double x, double y, bool* has_block, i64* block,
+                     i64 skip = -1) {
     *has_block = false;
     const MaskData* m = c.d.act.mask(side.map_name, side.map_side);
-    if (!mask_allows(*m, fp, x, y)) {
+    if (!mask_allows(*m, fp, x, y, side.mask_mods)) {
         bool bounds_tested = !fp.on_path && !(fp.on_land && fp.in_water) && !(fp.use_radius && fp.anywhere);
         if (bounds_tested && out_of_bounds(fp, x, y)) return KA::bounds;
         return KA::mask;
     }
-    return overlap_block(c, side, fp, x, y, has_block, block);
+    return overlap_block(c, side, fp, x, y, has_block, block, skip);
+}
+
+// [redeploy] engine.placement.can_place(...).ok of a standing tower at (x, y), itself left out (fs_aircraft.cpp)
+bool air_can_place(Ctx& c, Side& side, const Tower& t, double x, double y) {
+    const TowerDefA* td = c.d.act.tower(t.type_name);
+    bool has_block = false;
+    i64 block = 0;
+    return td && can_place(c, side, *td, x, y, &has_block, &block, t.id) < 0;
+}
+// [redeploy] engine.placement.footprint_of(type): (use_radius, radius, w, h)
+bool air_footprint(Ctx& c, const Tower& t, bool* use_radius, double* r, double* w, double* h) {
+    const TowerDefA* td = c.d.act.tower(t.type_name);
+    if (!td) return false;
+    *use_radius = td->use_radius;
+    *r = td->radius;
+    *w = td->w;
+    *h = td->h;
+    return true;
 }
 
 // engine.placement.overlap_check -> reason (-1 = ok) and the blocking tower
-static int overlap_block(Ctx& c, Side& side, const TowerDefA& fp, double x, double y, bool* has_block, i64* block) {
+static int overlap_block(Ctx& c, Side& side, const TowerDefA& fp, double x, double y, bool* has_block, i64* block,
+                         i64 skip) {
     *has_block = false;
     float fox, foy;
     field_origin(side, &fox, &foy);
     for (auto& t : side.towers) {
-        if ((t.kind != K2::k_tower && t.kind != K2::k_subtower) || t.owner != side.index) continue;
+        if ((t.kind != K2::k_tower && t.kind != K2::k_subtower) || t.owner != side.index || t.id == skip) continue;
         // [sold-overlap] a tower sold earlier in this tick (removed in the TOWERS phase) blocks no placement
         const Val* sold = dget(t.flags, K2::sold);
         if (sold && sold->truthy()) continue;
@@ -899,6 +990,7 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
     if (idx == side.towers.size()) return;
     Tower t = std::move(side.towers[idx]);
     side.towers.erase(side.towers.begin() + (long)idx);
+    if (t.kind == K2::k_aircraft) air_on_remove(side, t);  // [redeploy] CAircraft::OnRemove (aircraft.on_remove)
     // CApplyTowerModifierTask::HandleEvent(CTowerRemovedEvent) @0x100399660: an aura source's removal takes its
     // modifiers off every tower at once (engine.towers.remove_tower)
     const Val* aura = dget(t.flags, K2::has_aura);

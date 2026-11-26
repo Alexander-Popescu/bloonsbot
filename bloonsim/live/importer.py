@@ -598,22 +598,46 @@ class Importer:
         1.617 s): the plane's slots 0 / 4 fire on the game's ticks (49 / 85 boosted, 87 / 152 after the window,
         which ends on the game's tick 16879), the targeted slot 6 for its first 20 shots (3-tick cadence) and the fork keeps 58 lives to 17155 like the game (8 without the
         import). The towers placed after the cast are left out (the game applies the modifier to the towers
-        existing at the cast, ModifyNewlySpawnedTowers false). Not covered: a re-cast while the previous window still
-        runs (the tracker shows the last cast only), sabotage / bloon powers' tasks."""
+        existing at the cast, ModifyNewlySpawnedTowers false). A Bloon power (Bloon Boost) the same way: its
+        ``ApplyBloonSpawnModifier`` on the opponent's field (``engine.tasks.powers``), remaining = its Duration less
+        the tracker's elapsed, so the sent bloons that spawn in the fork before its end are boosted. Not covered: a
+        re-cast while the previous window still runs (the tracker shows the last cast only), sabotage powers'
+        tasks."""
         from bloonsim.engine.modifiers import fire_tower_modifier
         from bloonsim.engine.tasks import TaskContext
         from bloonsim.match.powers import POWER_CATEGORY_TOWER, cooldown_of, power_weapon
+
+        from bloonsim.engine.tasks.powers import apply_bloon_spawn_modifier
 
         for s, p in enumerate(fork.players):
             side = fork.sides[s]
             for tr in p.powers:
                 pd = self.gd.powers.get(tr.power)
-                if pd is None or pd.category != POWER_CATEGORY_TOWER or int(tr.uses) < 1:
+                bloon = pd is not None and pd.category == "Bloon" and pd.targeting_side != "Self"
+                if pd is None or not (pd.category == POWER_CATEGORY_TOWER or bloon) or int(tr.uses) < 1:
                     continue
                 el = f32(float(tr.elapsed))
                 if not el < f32(float(cooldown_of(fork, self.gd, s, tr.power))):
                     continue
                 w = power_weapon(self.gd, pd)
+                if bloon:  # Bloon Boost: its spawn modifier on his field, the window less the time since the cast
+                    task = next((k for k in (w.walk() if w is not None else ()) if k.type == "ApplyBloonSpawnModifier"
+                                 and el < f32(float(k.params.get("Duration", 0.0)))), None)
+                    if task is None:
+                        continue
+                    other = fork.sides[1 - s]
+                    m =apply_bloon_spawn_modifier(task, TaskContext(
+                        side=other, gd=self.gd, ctx=ctx, owner_player=s, tower=None, weapon_slot=0, origin=(0.0, 0.0),
+                        target_point=None, extra={"power": pd.type_name}))
+                    if m is not None:
+                        m.remaining = f32(f32(float(task.params["Duration"])) - el)
+                        for wave in other.spawner.send_queue:
+                            for x in wave.modifiers:
+                                if x.modifier_id == m.id:
+                                    x.remaining = m.remaining
+                        self.ctx.notes.append(f"fork: {pd.type_name} of player {s} imported on field {1 - s}, "
+                                              f"{float(m.remaining):.3f} s left")
+                    continue
                 stack = list(w.tasks) if w is not None else []
                 while stack:
                     task = stack.pop(0)
@@ -636,6 +660,20 @@ class Importer:
                     mt.targets = [x for x in mt.targets if x[0] not in late]
                     self.ctx.notes.append(f"fork: {pd.type_name} of player {s} imported, elapsed {float(el):.3f} s "
                                           f"of {float(dur):.3f} s on {len(mt.targets)} towers")
+
+    def _boost_scale(self, sender: int) -> float | None:
+        """The speed multiplier of player ``sender``'s Bloon power (its ``ApplyBloonSpawnModifier``
+        SpeedMultiplier, f32); None: he holds none that speeds bloons."""
+        from bloonsim.match.powers import power_weapon
+
+        for tr in self.ms.players[int(sender)].powers:
+            pd = self.gd.powers.get(tr.power)
+            w = power_weapon(self.gd, pd) if pd is not None and pd.category == "Bloon" else None
+            for k in (w.walk() if w is not None else ()):
+                v = float(k.params.get("SpeedMultiplier", 1.0)) if k.type == "ApplyBloonSpawnModifier" else 1.0
+                if v != 1.0:
+                    return f32(v)
+        return None
 
     def _drop_unforkable(self, fork: "MatchState") -> None:
         """[fork-subtowers] A CreateTower sub-tower (sentry) the C++ engine cannot run (``bridge._tower_reason``)
@@ -1332,6 +1370,9 @@ class Importer:
         - The store of each bloon-store weapon: its shredding bloons that were seen with BloonChipperSuck (the
           grabbed ones; a shredding bloon's children carry ShredBloon only).
         BloonChipperSuck (a grab in flight) is not imported: the grab projectile is not, so the bloon is free.
+        - BloonSpeedBoost (a sent bloon spawned during the sender's Bloon Boost) not expired: the engine's speed
+          status (``engine.tasks.powers_bloon.apply_at_spawn``) with the record's remaining, duration and layers and
+          the speed of the sender's Bloon power (:meth:`_boost_scale`).
         - Glue / StrongGlueTop / StrongGlueBottom / Ice / Slow / Permafrost not expired: ``engine.status.apply_status``
           of a StatusEffect task of that type: of the field's towers (the first one in each tower's weapons) and of the
           weapons of the field's track powers used so far (Monkey Glue, no source tower), those whose NumPersists
@@ -1342,9 +1383,9 @@ class Importer:
           record holds none); a bloon immune to the status or without such a tower on the field keeps none."""
         import math
 
-        from bloonsim.engine.status import (_CURVE, _CURVE_DURATION, _SHRED, _SUCK, BF_INACTIVE, BF_NOMOVE,
-                                            StatusInstance, _new_curve, _new_shred, apply_status, set_bloon_flags,
-                                            status_type_bit)
+        from bloonsim.engine.status import (_CURVE, _CURVE_DURATION, _SHRED, _SPEED_BOOST, _SUCK, BF_INACTIVE,
+                                            BF_NOMOVE, StatusInstance, _new_curve, _new_shred, apply_status,
+                                            set_bloon_flags, status_type_bit)
         from bloonsim.engine.towers import spec
 
         side = self.ms.sides[s]
@@ -1384,16 +1425,23 @@ class Importer:
         def nearest(x: float, y: float) -> Any:
             return min(stores, key=lambda e: (e[0].x - x) ** 2 + (e[0].y - y) ** 2) if stores else None
 
+        boost = self._boost_scale(1 - s)
         for b in fr.bloons:
             if b["removed"]:
                 continue
             bid = int(b["id"])
             alive.add(bid)
             r = tb.row_of(bid) if bid in tb.id[: tb.n] else None
+            tb.statuses.get(bid, {}).pop(_SPEED_BOOST, None)  # set again below while the record holds it
             for st in b["statuses"]:
                 typ, rem = int(st["type"]), f32(float(st["remaining"]))
                 if typ == _SUCK:
                     grabbed.add(bid)
+                if typ == _SPEED_BOOST and not st["expired"] and r is not None and boost is not None:
+                    tb.statuses.setdefault(bid, {})[_SPEED_BOOST] = StatusInstance(
+                        bit=_SPEED_BOOST, remaining=rem, layers_left=int(st["layers"]), speed_scale=boost,
+                        source_player=1 - s, params={"source": "import"}, duration=f32(float(st["duration"])))
+                    continue
                 if typ == _MLD and not st["expired"] and float(b["health"]) <= 0.0:
                     tb.statuses.setdefault(bid, {})[_MLD] = StatusInstance(
                         bit=_MLD, remaining=-1.0, layers_left=1, permanent=True, params={"flag_0x74": False})

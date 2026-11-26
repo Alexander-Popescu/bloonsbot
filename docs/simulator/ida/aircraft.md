@@ -16,9 +16,8 @@ Database `game_data/ida/round.i64`, `tools/ida_run.py --db round`. Sim: Python `
   `CGameProfile::Load` (0x100249cb4) and `CTowerFactory::ApplyTowerUpgrade` (0x1000a39c9). Sim
   `init_list_aircraft` (aircraft.py:413-429): same values.
 - `SetFlightMode(mode, notify)` @0x10029dd86: stores +0x340; with notify, Pursuit (0x20) subscribes `SPursuitInfo`,
-  every other mode unsubscribes it; RedeployTower (0x10) also saves and clears the carried tower's +0x146. Sim
-  `set_flight_mode` (aircraft.py:403-408): pursuit target dropped for every other mode; RedeployTower not modelled
-  (ES §6.3a).
+  every other mode unsubscribes it; RedeployTower (0x10) keeps it and saves and clears the carried tower's +0x146.
+  Sim `set_flight_mode`: same; the RedeployTower flight: `redeploy.md`.
 
 ## The path button (database `simC2`)
 - `CTowerUpgradeScreen_Phone::ChangeFlightMode(delta)` @0x10066b396 (owner): on a FollowPath plane (+0x340 == 1),

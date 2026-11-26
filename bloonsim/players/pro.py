@@ -964,9 +964,12 @@ class ProReplayPlayer:
         """(n) [collects] The recorded collect events due now. A listed pickup is (dropping tower's placement ordinal,
         round, index); here it is the index-th pickup the slot's tower of that ordinal dropped in that round (own
         pickups in spawn order: id order within a tick). It is collected (``CollectIds``); one not dropped yet is
-        collected in the tick it appears (``collects_late``), and given up two rounds on (``collects_never_spawned``);
-        one already gone (``collects_expired``) or whose tower is not standing here (``collects_no_tower``) is a
-        contradiction."""
+        collected in the tick it appears (``collects_late``): the game's mirror keeps an id it cannot find
+        (``CNetworkGameController::HandleEvent<31>`` @0x10021dad2 -> ``CWeaponTaskManager::AddPendingCollectable``
+        @0x100171984) and collects the pickup at its spawn (``RemovePendingCollectable`` @0x100171a72) while the id's
+        round >= the current round - 2 (``PrunePendingCollectables`` @0x10017126e, every ``Process``), so it is given
+        up once the round exceeds the id's round + 2 (``collects_never_spawned``); one already gone
+        (``collects_expired``) or whose tower is not standing here (``collects_no_tower``) is a contradiction."""
         cols = obs.my_board.collectables or ()
         alive = {int(c.id) for c in cols}
         for i in self._alive_prev - alive:
@@ -997,7 +1000,7 @@ class ProReplayPlayer:
                 # next unclaimed such pickup of that round here, in spawn order
                 sid = next((x for x in self._orphans.get(int(r), ()) if x not in self._orphan_used), None)
                 if sid is None:
-                    if rnd > int(r) + 1:
+                    if rnd > int(r) + 2:
                         self.n_col_no_tower += 1
                     else:
                         keep.append((k, t0))
@@ -1023,7 +1026,7 @@ class ProReplayPlayer:
                 continue
             sid = self._spawned.get((int(tw), int(r), int(i)))
             if sid is None:
-                if rnd > int(r) + 1:
+                if rnd > int(r) + 2:
                     self.n_col_never += 1
                 else:
                     keep.append((k, t0))

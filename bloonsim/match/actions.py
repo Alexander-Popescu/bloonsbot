@@ -73,6 +73,8 @@ class TowerCommand:
     tower_id: int
     command: str
     args: tuple[Any, ...] = ()
+    #: [redeploy] ``redeploy x y``: the tower the Chinook picks up (engine.subtowers.tower_command)
+    target_tower_id: int | None = field(default=None, metadata={"digest": "unless_default"})
 
 
 @dataclass(frozen=True, slots=True)

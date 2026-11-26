@@ -143,6 +143,8 @@ static const char* const PREWARM[] = {
     "side1.libc_rand",
     // [package 6+] fs_aircraft.cpp
     "LaunchAircraft", "aircraft:RedeployTower", "launched",
+    // [redeploy] fs_aircraft.cpp (the RedeployTower flight)
+    "can_upgrade", "MonkeyVillage", "BananaFarm", "SuperMonkey",
     // [package 8] fs_match.cpp (Mega Boost's bloon modifier)
     "BloonPower_MegaBoost", "UpgradeBloon",
     // dynamic keys
@@ -1577,7 +1579,8 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // ignore the runtime set), node code 46 (ChangeSubtaskEnabled) with x3 "to_enable" / "to_disable"
     // 21: [pwf] the spawner pack carries the self queue (4 items); [ug-hold] the bloons pack carries ug_hold (28 items)
     // 23: [portP7] the tower modifier task pack carries persists (32 items), TowerModifier nodes "persists"
-    // 24: the "transfer_game" live tuple (TransferState) and node code 55 (TransferGame, "tg_cd") run natively
-    PyModule_AddIntConstant(m, "ABI", 24);
+    // 24: [redeploy] the side pack's mask modifiers, the AirState pack's redeploy tuple
+    // 25: the "transfer_game" live tuple (TransferState) and node code 55 (TransferGame, "tg_cd") run natively
+    PyModule_AddIntConstant(m, "ABI", 25);
     return m;
 }

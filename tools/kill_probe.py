@@ -441,66 +441,53 @@ def _sales(level):
     return tuple(SellTower(i) for i in level[0])
 
 
-def calloff(spec):
-    """FID,TICK: the league game against the reacting seat to the first kill call-off at or after TICK; there the
-    forks of ``react.stands`` once more with what each sent and what the engine refused."""
-    from bloonsim.league import pool as PO
-    from bloonsim.league.game import resolve_version, run_game
+def models(recs, what, n):
+    """``--models kills|survived``: the start test's damage fork (the stream from now, ``react.run`` with ``foe``,
+    :data:`RUSH_TICKS`) on the base validity game at a recorded rush's first send, the sender in the bot's chair:
+    with no answer of his and with his answer (``react._answer``); need = his lives x ``KILL_MARGIN``. ``kills``: the
+    winner's sends from his first in the WIN ticks before the recorded death to the death (``n`` records);
+    ``survived``: the ``n`` dearest sender-rounds 2-8 of ``pressure_facts.big_rows`` after which the receiver
+    lives (his lives lost there)."""
+    import pressure_facts as PF
+    from bloonsim.match.actions import SendBloons
 
-    fid, at = spec.split(",")
-    seen = {}
-    orig = R.stands
-
-    class Stop(Exception):
-        pass
-
-    def spy(state, me, gd, stream, his0, his_towers, offset=0, log=None, pending=()):
-        why = orig(state, me, gd, stream, his0, his_towers, offset, log, pending)
-        if why and int(state.tick) >= int(at):
-            seen.update(state=clone_state(state), args=(me, gd, list(stream), his0, tuple(his_towers), offset,
-                                                        list(pending)), why=why)
-            raise Stop
-        return why
-
-    okill = R.kill
-
-    def kspy(state, *a, **k):
-        res = okill(state, *a, **k)
-        if res and res[1]:
-            seen["start"], seen["kill"] = clone_state(state), res
-        return res
-
-    R.stands, R.kill = spy, kspy
-    pool = PO.load_pool()
-    fx = dict(PO.fixture(pool, fid), opp_kind="pro_reacting", dataset=(pool.get("dataset") or {}).get("path"))
-    run_game(fx, resolve_version("worktree"), "full", None)
-    R.stands, R.kill = orig, okill
-    if "why" not in seen:
-        print("no call-off")
-        return
-    ms, (me, gd, stream, his0, towers, offset, pending) = seen["state"], seen["args"]
-    print(f"t{int(ms.tick)}: {seen['why']}\n  stream {len(stream)}: {words(stream)}; pending "
-          f"{[(type(a).__name__, t) for a, t in pending]}; cash {float(ms.players[me].cash):,.0f}")
-    board = lambda s: sorted(f"{t.type_name} {tuple(t.upgrade_seq)}" for t in s.sides[1 - me].towers.values()  # noqa: E731
-                             if getattr(t, "kind", "tower") == "tower")
-    s0 = seen["start"]
-    print(f"  at the start t{int(s0.tick)} his cash {float(s0.players[1 - me].cash):,.0f}, now "
-          f"{float(ms.players[1 - me].cash):,.0f}; his towers gone since {sorted(set(board(s0)) - set(board(ms)))}, "
-          f"new {sorted(set(board(ms)) - set(board(s0)))}")
-    for label, st, kw in (("as stands", ms, {}), ("with pending", ms, {"issued": pending}),
-                          ("from the start's position, the start's stream", s0,
-                           {"lag": R.KILL_LAG, "ours": seen["kill"][0], "stream": seen["kill"][1]}),
-                          ("from the start's position, the stream left", s0,
-                           {"lag": R.KILL_LAG, "ours": seen["kill"][0]})):
-        kw = dict(kw)
-        sm = kw.pop("stream", stream)
-        lag = kw.get("lag", 0)
-        lost, hurt, n, r, _, _th = R.run(st, me, gd, stream=sm, by=me, ticks=R.RUSH_TICKS + lag, foe=True,
-                                    answer=R._answer(1 - me, gd, towers, lag + R.DELAY_TICKS * bool(lag))[0], **kw)
-        res = [x for x in r.state.action_results if int(x.player) == me]
-        rej = Counter(str(x.reason) for x in res if not x.accepted)
-        print(f"  {label}: lost {lost} hurt {hurt} ticks {n} ours accepted {sum(x.accepted for x in res)} "
-              f"refused {dict(rej)} his lives {int(r.state.players[1 - me].lives)}")
+    gds, cases = {}, []
+    if what == "kills":
+        for rec in recs:
+            m = KF.Rec(rec, gds)
+            if m.winner is None or m.end is None:
+                continue
+            ws = m.sends(int(m.winner), m.end - KF.WIN, m.end)
+            if ws:
+                cases.append((rec, int(ws[0]["tick"]), int(m.winner), ws, "died"))
+    else:
+        byid = {r["match_id"]: r for r in recs}
+        rows = sorted((x for x in PF.big_rows(recs, tuple(range(2, 9)), 1000.0)), key=lambda x: -x["cost"])
+        for x in rows:
+            rec = byid[x["mid"]]
+            m = KF.Rec(rec, gds)
+            ss = [a for a in m.sends(x["s"], 0, 1 << 40) if int(a.get("r") or 0) == x["r"]]
+            if m.lives_at(1 - x["s"], int(ss[-1]["tick"]) + KF.WIN):
+                cases.append((rec, int(ss[0]["tick"]), x["s"], ss, f"lived (lost {x['lost']})"))
+    for rec, t, me, sends, outcome in cases[:n]:
+        m = KF.Rec(rec, gds)
+        off = int(rec.get("tick_offset") or 0)
+        game = V.RecordGame(rec, "base")
+        s = setup(game, m, t - off, t, me)
+        if s is None:
+            print(f"CASE {rec['match_id']} t{t}: unreached", flush=True)
+            continue
+        ms, _sim, _dist, counted = s
+        gd = game.gd
+        stream = [SendBloons(a["bloonset"], camo=bool(a.get("camo")), regrow=bool(a.get("regen"))) for a in sends]
+        towers = record_towers(dict(rec), 1 - me)
+        lives = int(ms.players[1 - me].lives)
+        out = {k: R.run(ms, me, gd, stream=stream, by=me, foe=True, ticks=R.RUSH_TICKS, answer=ans)[1]
+               for k, ans in (("none", None), ("his answer", R._answer(1 - me, gd, towers, R.DELAY_TICKS)[0]))}
+        need = lives * R.KILL_MARGIN
+        print(f"CASE {rec['match_id']} t{t} r{m.round_at(me, t)[0]} {outcome}: {len(stream)} sends "
+              f"({KF.sets_words(sends)}), his lives {lives}, need {need:.0f}, board as recorded {counted}: damage "
+              + ", ".join(f"{k} {v}{' KILL' if v >= need else ''}" for k, v in out.items()), flush=True)
 
 
 def thinks(fid, out=None):
@@ -536,8 +523,9 @@ def thinks(fid, out=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--thinks", help="FID: forks and seconds of each kill check in that reacting game")
+    ap.add_argument("--models", help="kills|survived: the start test's damage with no answer and with his answer")
+    ap.add_argument("--n", type=int, default=10, help="with --models: the cases")
     ap.add_argument("--out", help="with --thinks: a text file the summary is appended to")
-    ap.add_argument("--calloff", help="FID,TICK: the first kill call-off of that reacting game at or after TICK")
     ap.add_argument("--part", default="0/1")
     ap.add_argument("--only")
     ap.add_argument("--no-controls", action="store_true")
@@ -552,8 +540,6 @@ def main():
     ap.add_argument("--trace", help="MID,SEAT,ROUND: the kill's fork there, every 60 ticks, with and without it")
     ap.add_argument("--sum", nargs="+", help="the counts and fired rows of --scale outputs")
     a = ap.parse_args()
-    if a.calloff:
-        return calloff(a.calloff)
     if a.thinks:
         return thinks(a.thinks, a.out)
     if a.sum:
@@ -562,6 +548,8 @@ def main():
     recs, _missing = KF.load()
     if a.only:
         recs = [r for r in recs if r["match_id"] in a.only.split(",")]
+    if a.models:
+        return models(recs, a.models, a.n)
     if a.scale:
         return scale(recs, a, i, n)
     if a.trace:

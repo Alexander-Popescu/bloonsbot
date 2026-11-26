@@ -16,6 +16,8 @@ Everything here was read from the 6.24 binary (static analysis; addresses in the
   FollowPlayer, ``CAircraftManager::Input`` @0x100101ebc; the simulator sets it with ``TowerCommand``).
   **Patrol** (2): between two points, switching at d^2 < 400. **Pursuit** (0x20): a global First bloon.
   These share the generic move (0x10029eb12): ``step = min(|v|^2, speed) * dt * v/|v|``, clamped to the map.
+* **RedeployTower** (0x10, the Heli x/4 Support Chinook): fly to a tower, pick it up, set it down at the drop point
+  (:func:`redeploy`, :func:`_redeploy_motion`; docs/simulator/ida/redeploy.md).
 * Rotation: ``CBaseTower+0xbc`` in degrees = direction angle + 90 (``TowerState.flags["rotation_deg"]``, the
   simulator's heading convention in degrees). Aircraft with ``RotatesToTarget`` turn towards their movement goal
   at 4.25 rad/s (``UpdateRotationToTarget`` @0x10029fa6a, called by every mode but FollowPath after the move; no
@@ -29,7 +31,7 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_left
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from bloonsim.f32 import f32
@@ -255,6 +257,8 @@ class FlightPath:
     def nearest_distance(self, px: float, py: float) -> float:
         """``CPath::GetNearestPointOnPath(p, dist, along, dir, bool)`` @0x10023fd7c: closest point on each segment
         (a later segment wins ties); returns the distance along the path."""
+        from bloonsim.engine.paths import closest_point_on_line
+
         best_d2 = 3.4028234663852886e38
         along = 0.0
         pts, cum = self.pts, self.cum
@@ -262,9 +266,7 @@ class FlightPath:
             (ax, ay), (bx, by) = pts[i], pts[i + 1]
             dx, dy = f32(bx - ax), f32(by - ay)
             ll = f32(f32(dx * dx) + f32(dy * dy))
-            t = 0.0 if ll == 0 else f32(f32(f32(f32(px - ax) * dx) + f32(f32(py - ay) * dy)) / ll)
-            t = min(max(t, 0.0), 1.0)
-            cx, cy = f32(ax + f32(dx * t)), f32(ay + f32(dy * t))
+            cx, cy = closest_point_on_line(ax, ay, bx, by, px, py)
             ex, ey = f32(cx - px), f32(cy - py)
             d2 = f32(f32(ex * ex) + f32(ey * ey))
             if best_d2 >= d2:
@@ -294,6 +296,9 @@ def unit_paths() -> tuple[FlightPath, ...]:
 
 # ---- state -------------------------------------------------------------------------------------------------------------
 
+_UD = {"digest": "unless_default"}
+
+
 @dataclass(slots=True)
 class AirState:
     """The ``CAircraft`` fields the simulation needs (offsets in the comments)."""
@@ -320,6 +325,16 @@ class AirState:
     has_path: bool = True  # +0x358 != null
     elapsed: float = 0.0  # +0x180 (Duration)
     remove: bool = False  # +0x184
+    # [redeploy] the RedeployTower flight (mode 0x10); digested only when set
+    carry_id: int = field(default=0, metadata=_UD)  # +0x388 the carried tower's id
+    drop: tuple[float, float] = field(default=(0.0, 0.0), metadata=_UD)  # +0x38c the drop point
+    carrying: bool = field(default=False, metadata=_UD)  # +0x394 picked up, flying to the drop point
+    waiting: bool = field(default=False, metadata=_UD)  # +0x395 the pick-up wait runs
+    wait: float = field(default=0.0, metadata=_UD)  # +0x398 the wait timer
+    #: +0x3a0 the drop area's map mask modifier (an entry of SideState.mask_mods)
+    mask_mod: tuple | None = field(default=None, metadata=_UD)
+    #: +0x3a8 the carried tower's +0x146 (can be upgraded) before the flight
+    saved_flag: bool = field(default=True, metadata=_UD)
 
 
 def state(t: "TowerState") -> AirState | None:
@@ -400,12 +415,31 @@ def _new_state(gd: "GameData", a: "TowerState") -> AirState:
     return st
 
 
-def set_flight_mode(a: "TowerState", st: AirState, mode: int) -> None:
+def set_flight_mode(a: "TowerState", st: AirState, mode: int, side: "SideState | None" = None,
+                    gd: "GameData | None" = None) -> None:
     """``CAircraft::SetFlightMode(mode, true)`` @0x10029dd86 (the Pursuit event subscription is the per-tick
-    first-child follow below; RedeployTower is not modelled)."""
+    first-child follow below). RedeployTower keeps the subscription (0x10029dd9a) and saves the carried tower's +0x146
+    into +0x3a8, then clears it (``side`` given)."""
     st.mode = mode
-    if mode != PURSUIT:
+    if mode not in (PURSUIT, REDEPLOY):
         st.pursuit = None
+    if mode == REDEPLOY and side is not None and gd is not None:
+        t = side.towers.get(st.carry_id)
+        if t is not None:
+            st.saved_flag = can_upgrade_flag(gd, t)
+            t.flags["can_upgrade"] = False
+
+
+def can_upgrade_flag(gd: "GameData", t: "TowerState") -> bool:
+    """Tower +0x146 (tested by Can/UpgradeTowerFromTowerBoostActivation): ``flags["can_upgrade"]`` once a
+    RedeployTower flight set it, else INFERRED true for a tower type with upgrade levels (RoadSpikes, farmers,
+    pineapples have none); CCreateTowerTask::FireAt @0x1003b8980 sets it to 0 on every tower it creates (sentries,
+    Shadow Double)."""
+    v = t.flags.get("can_upgrade")
+    if v is not None:
+        return bool(v)
+    tdef = gd.towers.get(t.type_name)
+    return bool(t.kind != "subtower" and tdef is not None and getattr(tdef, "legal_combos", None))
 
 
 # ---- creation ----------------------------------------------------------------------------------------------------------
@@ -902,9 +936,172 @@ def update_motion(side: "SideState", gd: "GameData", ctx: "StepContext", a: "Tow
             st.pursuit = _pursuit_target(side, gd, ctx, a)
         avoid_other_aircraft(side, a, dt)
     elif mode == REDEPLOY:
-        ctx.report_unimplemented("aircraft:RedeployTower")
+        v = _redeploy_motion(side, gd, ctx, st, a, dt)
         avoid_other_aircraft(side, a, dt)
+        if st.mode == FOLLOW_PATH:  # the drop / fallback restored FollowPath: no generic move (0x10029eb08)
+            return
     _generic_move(side, gd, ctx, a, st, v, dt)
+
+
+#: [redeploy] UpdateMotion 0x10029ec00: the pick-up wait +0x398 = 0x3e99999a (0.3f)
+REDEPLOY_WAIT = 0.30000001192092896
+#: [redeploy] eMask BLOCK, the drop area modifier's flags (0x10029ec5c / 0x10029ec8a)
+MASK_BLOCK = 1
+
+
+def _redeploy_motion(side: "SideState", gd: "GameData", ctx: "StepContext", st: AirState, a: "TowerState",
+                     dt: float) -> tuple[float, float]:
+    """UpdateMotion mode 0x10 (0x10029e783-0x10029ec80); returns the goal vector of the generic move.
+
+    * waiting (+0x395): timer -= dt, <= 0 ends the wait; no goal.
+    * carrying (+0x394): goal = drop - position; d^2 < 400: carrying off, mode = +0x344; with the carried tower still
+      standing: the drop area modifier removed, the tower set at the drop point, +0x120 (enabled) = 1, +0x146
+      restored, CTowerMovedEvent (moved flag 1; :func:`tower_moved`); a sold tower leaves the modifier on the map.
+    * else, the carried tower gone: no goal (the flight hovers in mode 0x10); else goal = tower - position; d^2 < 400:
+      ``CMap::CanPlaceTower`` of the tower at the drop point (mask with the map's modifiers and DoesTowerOverlap
+      without the tower itself): placeable -> carrying and waiting on, wait 0.3, a CCircleMapMaskModifier (radius
+      +0x218) or CAreaMapMaskModifier (+0x21c x +0x220) with flags BLOCK at the drop point added to the map, +0x120 =
+      0 (the tower is not processed until the drop; it stays where it stood); not placeable -> mode = +0x344, +0x146
+      restored."""
+    from bloonsim.engine.placement import can_place, footprint_of
+
+    if st.waiting:
+        st.wait = f32(st.wait - dt)
+        if st.wait <= 0.0:
+            st.waiting = False
+        return 0.0, 0.0
+    t = side.towers.get(st.carry_id)
+    if st.carrying:
+        v = (f32(st.drop[0] - a.x), f32(st.drop[1] - a.y))
+        if f32(f32(v[0] * v[0]) + f32(v[1] * v[1])) < PATROL_REACHED_D2:
+            st.carrying = False
+            st.mode = st.prev_mode
+            if t is not None:
+                _remove_mask_mod(side, st.mask_mod)
+                st.mask_mod = None
+                t.x, t.y = st.drop
+                t.enabled = True
+                t.flags["can_upgrade"] = st.saved_flag
+                tower_moved(side, ctx, t)
+        return v
+    if t is None:
+        return 0.0, 0.0
+    v = (f32(t.x - a.x), f32(t.y - a.y))
+    if f32(f32(v[0] * v[0]) + f32(v[1] * v[1])) < PATROL_REACHED_D2:
+        dx, dy = st.drop
+        if can_place(side, gd, side.map_name, t.type_name, dx, dy, skip=t.id).ok:
+            st.carrying = st.waiting = True
+            st.wait = REDEPLOY_WAIT
+            fp = footprint_of(gd, t.type_name)
+            mod = (("circle", dx, dy, f32(fp.radius), MASK_BLOCK) if fp.use_radius
+                   else ("area", dx, dy, f32(fp.w), f32(fp.h), MASK_BLOCK))
+            st.mask_mod = mod
+            side.mask_mods = tuple(side.mask_mods) + (mod,)
+            t.enabled = False
+        else:
+            st.mode = st.prev_mode
+            t.flags["can_upgrade"] = st.saved_flag
+    return v
+
+
+def _remove_mask_mod(side: "SideState", mod: tuple | None) -> None:
+    """``CMap::RemoveMaskModifier`` @0x10022825e -> CMapMask::RemoveModifier @0x10022b01a (the first equal entry)."""
+    mods = list(side.mask_mods)
+    if mod in mods:
+        mods.remove(mod)
+        side.mask_mods = tuple(mods)
+
+
+def tower_moved(side: "SideState", ctx: "StepContext", t: "TowerState") -> None:
+    """``CTowerMovedEvent`` with the moved flag (+0x10) set (the RedeployTower drop): the modifier tasks with
+    ModifyMovingTowers (``modifiers.on_tower_moved``), and ``CBaseTower::HandleEvent(CTowerMovedEvent)`` @0x1002b20e4
+    of the tower itself: GeneratePath of each of its aircraft at its new position (centre = the tower, the path of
+    the current index; the distance is kept)."""
+    from bloonsim.engine.modifiers import on_tower_moved
+
+    on_tower_moved(side, ctx, t)
+    for cid in t.children:
+        c = side.towers.get(cid)
+        st = state(c) if c is not None and c.kind == "aircraft" else None
+        if st is not None and st.custom_path is None:
+            st.centre = (f32(t.x), f32(t.y))
+            st.has_path = True
+
+
+def on_remove(side: "SideState", a: "TowerState") -> None:
+    """``CAircraft::OnRemove`` @0x10029e1ce, RedeployTower branch: in mode 0x10 while carrying, the carried tower (if
+    standing) is set at the drop point, enabled (+0x120 = 1), its +0x146 restored, and the drop area modifier is taken
+    off the map; no CTowerMovedEvent."""
+    st = state(a)
+    if st is None or st.mode != REDEPLOY or not st.carrying:
+        return
+    t = side.towers.get(st.carry_id)
+    if t is not None:
+        t.x, t.y = st.drop
+        t.enabled = True
+        t.flags["can_upgrade"] = st.saved_flag
+    _remove_mask_mod(side, st.mask_mod)
+
+
+#: [redeploy] CInGameTowerSelectionScreen::GetValidTowers @0x1004e23be: towers that cannot be picked up (type flag
+#: 0x2000 MonkeyVillage, 0x4000 BananaFarm at any level; 0x800 SuperMonkey with path-1 level +0x190 >= 4)
+REDEPLOY_EXCLUDED = {"MonkeyVillage": 0, "BananaFarm": 0, "SuperMonkey": 4}
+
+
+def redeploy_slot(gd: "GameData", a: "TowerState") -> int | None:
+    """The aircraft's weapon slot whose root task is RedeployTower (Heli x/4 Support Chinook: slot 7)."""
+    from bloonsim.engine.abilities import _redeploy
+    from bloonsim.engine.towers import spec
+
+    for i, w in enumerate(spec(gd, a).weapons):
+        if w is not None and w.params.get("ManuallyFired") and _redeploy(w):
+            return i
+    return None
+
+
+def redeploy(side: "SideState", gd: "GameData", a: "TowerState", st: AirState, target: int | None, x: float,
+             y: float, blocked: bool) -> str | None:
+    """The owner's pick-up order (``CInGameTowerSelectionScreen::Input`` @0x1004e2b5e, confirmed release; the other
+    client and a replay: ``CNetworkGameController::HandleEvent<29>`` @0x10021d55e): returns a rejection name or None.
+
+    The owner's screen opens from the ability button (``CRedeployTowerTask::FireAt`` @0x1004445f6, the IDLE weapon;
+    Deactivated Abilities blocks it); it picks a standing tower of the field other than an aircraft (GetValidTowers,
+    :data:`REDEPLOY_EXCLUDED`) and confirms only a drop point where ``CMap::CanPlaceTower`` holds for it. Then the
+    Redeploy weapon enters cooldown, +0x344 = mode, +0x388 = tower, +0x38c = drop point, +0x394 / +0x395 / +0x398 /
+    +0x3a0 = 0, +0x3a8 = 1, ``SetFlightMode(0x10, true)``."""
+    from bloonsim.engine.abilities import ability_ready
+    from bloonsim.engine.placement import can_place
+    from bloonsim.engine.towers import WeaponPhase
+
+    slot = redeploy_slot(gd, a)
+    if slot is None:
+        return "no_ability"
+    if blocked:
+        return "blocked"
+    if not a.enabled or not ability_ready(a, slot):
+        return "not_ready"
+    t = side.towers.get(target) if target is not None else None
+    if t is None or t.owner != a.owner or t.kind not in ("tower", "subtower"):
+        return "target"
+    lvl = REDEPLOY_EXCLUDED.get(t.type_name)
+    if lvl is not None and t.p1 >= lvl:
+        return "target"
+    x, y = f32(float(x)), f32(float(y))
+    if not can_place(side, gd, side.map_name, t.type_name, x, y, skip=t.id).ok:
+        return "drop"
+    ws = a.weapons[slot]
+    assert ws is not None
+    ws.phase = WeaponPhase.COOLDOWN  # CWeapon::EnterCooldown
+    ws.timer = 0.0
+    st.prev_mode = st.mode
+    st.carry_id = int(t.id)
+    st.drop = (x, y)
+    st.carrying = st.waiting = False
+    st.wait = 0.0
+    st.mask_mod = None
+    st.saved_flag = True
+    set_flight_mode(a, st, REDEPLOY, side, gd)
+    return None
 
 
 def command(side: "SideState", gd: "GameData", ctx: "StepContext", a: "TowerState", st: AirState, name: str,
@@ -926,7 +1123,7 @@ def command(side: "SideState", gd: "GameData", ctx: "StepContext", a: "TowerStat
                 return "mode"
             st.patrol = ((a.x, a.y), (a.x, a.y))
             st.patrol_idx = 0
-            set_flight_mode(a, st, mode)
+            set_flight_mode(a, st, mode, side, gd)
             return None
         if name == "move_target":
             st.move_target = (f32(float(args[0])), f32(float(args[1])))
@@ -934,8 +1131,8 @@ def command(side: "SideState", gd: "GameData", ctx: "StepContext", a: "TowerStat
         if name == "patrol":
             if PATROL not in available_modes(gd, a):
                 return "mode"
-            set_flight_mode(a, st, PATROL)
-            st.patrol = ((f32(float(args[0])), f32(float(args[1]))), (f32(float(args[2])), f32(float(args[3]))))
+            set_flight_mode(a, st, PATROL, side, gd)
+            st.patrol =((f32(float(args[0])), f32(float(args[1]))), (f32(float(args[2])), f32(float(args[3]))))
             st.patrol_idx = 0
             return None
         if name == "flight_path":

@@ -175,7 +175,7 @@ def _track_power_placement_ok(ms: "MatchState", gd: "GameData", ctx: "StepContex
         return False
     ok = ok_at(gd, side.map_name, side.map_side, td.type_name, x, y,
                use_radius=ctx.unknowns.track_power_uses_placement_radius,
-               route_eps=ctx.unknowns.track_power_route_eps)
+               route_eps=ctx.unknowns.track_power_route_eps, mods=tuple(side.mask_mods))
     if ok and ctx.unknowns.track_power_checks_overlap:
         ok = overlap_check(side, gd, td.type_name, x, y).ok
     return ok
