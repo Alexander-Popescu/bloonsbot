@@ -16,16 +16,21 @@ KINDS = ("tables",)
 
 def make_bot(kind: str, gd: Any, towers: Sequence[str], tier: str, seed: int, params: Mapping[str, Any] | None,
              sink: Any, plan: Mapping[str, Any] | None = None) -> Any:
-    """The league bot. ``params``: the version's, passed to the player as they are (``PlanPlayer.params``);
+    """The league bot. ``params``: the version's, ``{"core": {name: value}}`` (``--core``; an arena spec's
+    ``params`` arrive as its ``core``): the bot's ``plan.Params`` (``plan.params_from``; any other key raises);
     ``plan``: a plan file's content played instead of the map's plan file (None: the file); ``sink``: the decision
     log sink."""
+    from bloonsim.decision_core.plan import params_from
     from bloonsim.decision_core.player import PlanPlayer
 
     if tier not in TIERS:
         raise ValueError(f"unknown tier {tier!r} (one of {sorted(TIERS)})")
     if kind not in KINDS:
         raise ValueError(f"unknown bot kind {kind!r} (one of {KINDS})")
-    return PlanPlayer(gd, log_sink=sink, seed=int(seed), towers=tuple(towers), params=dict(params or {}),
+    if set(params or {}) - {"core"}:
+        raise ValueError(f"the plan bot takes only 'core' version params (got {sorted(params)})")
+    return PlanPlayer(gd, log_sink=sink, seed=int(seed), towers=tuple(towers),
+                      params=params_from(dict((params or {}).get("core") or {})),
                       plan=None if plan is None else dict(plan))
 
 

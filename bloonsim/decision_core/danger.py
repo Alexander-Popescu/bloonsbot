@@ -13,10 +13,11 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-#: the share of its route a bloon has covered from which it counts as deep (placeholder)
-REACT_PROGRESS = 0.6
-#: the deep RBE that is danger (placeholder)
-REACT_PROGRESS_RBE = 60.0
+from bloonsim.decision_core.plan import DEFAULT as _DEFAULT
+
+#: the share of its route a bloon has covered from which it counts as deep; the deep RBE that is danger (the
+#: defaults: ``plan.Params``; the player passes its own)
+REACT_PROGRESS, REACT_PROGRESS_RBE = _DEFAULT.REACT_PROGRESS, _DEFAULT.REACT_PROGRESS_RBE
 #: red bloon equivalents by bloon name prefix (lower case), MOAB-class marked
 RBE_V1: tuple[tuple[str, float, bool], ...] = (
     ("red", 1.0, False), ("blue", 2.0, False), ("green", 3.0, False), ("yellow", 4.0, False), ("pink", 5.0, False),

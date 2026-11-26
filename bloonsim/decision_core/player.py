@@ -42,16 +42,14 @@ from bloonsim.decision_core import plan as P
 from bloonsim.decision_core import react as R
 
 SCHEMA = "plan/1"
-#: a think every this many ticks
-PERIOD_TICKS = R.THINK_TICKS
-#: when the danger trigger fires, the next think comes this soon after the last (after a reaction: the answer's
-#: landing delay, ``react.delay``, plus 6)
-URGENT_TICKS = R.DELAY_TICKS + 6
-#: an action of ours whose result is accepted / ok and whose effect is not seen this many ticks after that result
-#: is taken as lost; an action with no result yet is never re-issued; a ``failed`` one (live: its effect not seen in
-#: the verification bound; ``tools/live_measure.py late``: every live placement and upgrade landed before its last
-#: input was done) is decided again at the next decision
-RETRY_TICKS = 240
+#: the defaults of the player's numbers (``plan.Params``; the player reads its own ``params``): a think every
+#: ``PERIOD_TICKS`` (``THINK_TICKS``); when the danger trigger fires, the next think comes ``URGENT_TICKS`` after the
+#: last (after a reaction: the answer's landing delay, ``react.delay``, plus 6); an action of ours whose result is
+#: accepted / ok and whose effect is not seen ``RETRY_TICKS`` after that result is taken as lost; an action with no
+#: result yet is never re-issued; a ``failed`` one (live: its effect not seen in the verification bound;
+#: ``tools/live_measure.py late``: every live placement and upgrade landed before its last input was done) is
+#: decided again at the next decision
+PERIOD_TICKS, URGENT_TICKS, RETRY_TICKS = P.DEFAULT.THINK_TICKS, P.DEFAULT.URGENT_TICKS, P.DEFAULT.RETRY_TICKS
 #: the kinds whose effect :meth:`PlanPlayer._landed` reads on the board: accepted / ok, they stay pending until it
 #: does or :data:`RETRY_TICKS` pass after that result
 LANDED_KINDS = ("PlaceTower", "UpgradeTower", "SellTower", "ActivatePower")
@@ -60,16 +58,13 @@ QUEUE_N = 6
 #: the engine's refusals that will not change: such a plan step is dropped
 REFUSED_FOR_GOOD = ("not_in_loadout", "no_such_tower", "max_tier", "illegal_crosspath",
                     "invalid_target_mode", "power_no_uses", "power_invalid_target", "unknown_send", "invalid_argument")
-#: a planned placement is issued at most this many px (each axis) off its spot, inside the field, where legal
-JITTER_PX = 7.0
-#: a placed tower is looked for this far from its issued spot (``live.actuate``: ``place_move_max`` 6 px a step of
-#: its grid, plus its jitter)
-MOVED_PX = 12.0
-#: banana collection (``players.scripted.BananaPolicy``'s rule: settled or about to expire)
-SETTLE_PX = 1.5
-EXPIRY_MARGIN_S = 2.0
-RECLICK_TICKS = 30
-CLICK_RADIUS = 12.0
+#: defaults (``plan.Params``): a planned placement is issued at most ``JITTER_PX`` (each axis) off its spot, inside
+#: the field, where legal; a placed tower is looked for ``MOVED_PX`` from its issued spot (``live.actuate``:
+#: ``place_move_max`` 6 px a step of its grid, plus its jitter); banana collection (``players.scripted.BananaPolicy``'s
+#: rule: settled or about to expire)
+JITTER_PX, MOVED_PX = P.DEFAULT.JITTER_PX, P.DEFAULT.MOVED_PX
+SETTLE_PX, EXPIRY_MARGIN_S = P.DEFAULT.SETTLE_PX, P.DEFAULT.EXPIRY_MARGIN_S
+RECLICK_TICKS, CLICK_RADIUS = P.DEFAULT.RECLICK_TICKS, P.DEFAULT.CLICK_RADIUS
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -111,8 +106,10 @@ def verify(action: Any, token: str) -> bool:
 
 
 def clear_tokens(keep: str | None = None) -> None:
-    """Drop every stamp (``keep``: except those of that token), e.g. when a new decision supersedes the last."""
-    for k in [k for k, (t, _) in _TOKENS.items() if keep is None or t != keep]:
+    """Drop every stamp, e.g. when a new decision supersedes the last; ``keep``: only the stamps of its owner (the
+    token's part before ``@``: a plan player's ``plan<side>``), except those of ``keep`` itself."""
+    own = None if keep is None else keep.split("@", 1)[0]
+    for k in [k for k, (t, _) in _TOKENS.items() if keep is None or (t != keep and t.split("@", 1)[0] == own)]:
         del _TOKENS[k]
 
 
@@ -186,7 +183,8 @@ class PlanPlayer:
     """Module docstring; the ``Player`` protocol (``players/base.py``) plus the ``LivePlayer`` hooks
     (``bind_match``, ``warm_up``, ``act(obs, urgent=)``). ``towers``: our loadout; ``log_sink``: the decision log
     (``plan`` records); ``echo``: a line per change of the two lists; ``own_schedule`` False = live (actions are
-    stamped for the loop's guard either way)."""
+    stamped for the loop's guard either way). ``params``: every number it decides by (``plan.Params``; None: the
+    defaults), passed to every ``react`` / ``plan`` / ``danger`` call that reads one."""
 
     name = "plan"
     #: lives a harness added to the opponent to keep a recorded seat alive; the kill is judged without them
@@ -194,10 +192,9 @@ class PlanPlayer:
 
     def __init__(self, gd: Any = None, *, log_sink: Any = None, seed: int = 1,
                  echo: Callable[[str], None] | None = None, towers: Sequence[str] = (),
-                 own_schedule: bool = True, params: dict[str, Any] | None = None,
+                 own_schedule: bool = True, params: P.Params | None = None,
                  plan: dict[str, Any] | None = None) -> None:
-        #: the decision code's numbers by name (every key accepted; none read yet)
-        self.params = dict(params or {})
+        self.pr = P.DEFAULT if params is None else params
         #: a plan file's content played instead of the map's plan file (``plan.load``'s ``doc``); None: the file
         self.plan_doc = plan
         self._fresh: list[str] = []  # the notes not yet in a ``plan`` record
@@ -250,17 +247,18 @@ class PlanPlayer:
         cols = getattr(getattr(obs, "my_board", None), "collectables", None) or ()
         seen: dict[int, tuple[float, float]] = {}
         clicks: list[tuple[float, float]] = []
+        pr = self.pr
         for c in sorted(cols, key=lambda c: (c.expires_in, c.id)):
             seen[c.id] = (c.x, c.y)
             p = self._collect_prev.get(c.id)
-            settled = p is not None and math.hypot(c.x - p[0], c.y - p[1]) <= SETTLE_PX
-            if not (settled or c.expires_in <= EXPIRY_MARGIN_S):
+            settled = p is not None and math.hypot(c.x - p[0], c.y - p[1]) <= pr.SETTLE_PX
+            if not (settled or c.expires_in <= pr.EXPIRY_MARGIN_S):
                 continue
             last = self._clicked.get(c.id)
-            if last is not None and int(obs.tick) - last < RECLICK_TICKS:
+            if last is not None and int(obs.tick) - last < pr.RECLICK_TICKS:
                 continue
             self._clicked[c.id] = int(obs.tick)
-            if any(math.hypot(c.x - x, c.y - y) <= CLICK_RADIUS for x, y in clicks):
+            if any(math.hypot(c.x - x, c.y - y) <= pr.CLICK_RADIUS for x, y in clicks):
                 continue
             clicks.append((c.x, c.y))
         self._collect_prev = seen
@@ -375,13 +373,13 @@ class PlanPlayer:
         landed = [x for x in self._pending if self._landed(st, me, x)]
         if any(type(x[0]).__name__ == "SellTower" for x in landed):  # a sale seen done: the round is hushed
             self.hush = P.clock(st)[0]
-        self._pending = [x for x in self._pending if tick - self._final.get(id(x[0]), tick) <= RETRY_TICKS
+        self._pending = [x for x in self._pending if tick - self._final.get(id(x[0]), tick) <= self.pr.RETRY_TICKS
                          and not any(x is y for y in landed)]
         self._final = {k: v for k, v in self._final.items() if any(id(x[0]) == k for x in self._pending)}
         lives = int(st.players[me].lives)
         leak, self._lives = self._lives is not None and lives < self._lives, lives
-        if urgent or in_danger(obs_deep_rbe(obs), leak):
-            self._think_at = min(self._think_at, self._last_think + URGENT_TICKS)
+        if urgent or in_danger(obs_deep_rbe(obs, self.pr.REACT_PROGRESS), leak, self.pr.REACT_PROGRESS_RBE):
+            self._think_at = min(self._think_at, self._last_think + self.pr.URGENT_TICKS)
         acts: list[Any] = []
         self._of = {}
         self._answer = []
@@ -389,13 +387,13 @@ class PlanPlayer:
         # a due defence step the cash covers is played before any think (with an action on its way it waits)
         thought = tick >= self._think_at and (nx is None or nx[0] < len(self.steps.economy) or bool(self._pending))
         # nothing the last think depends on changed and PERIOD_TICKS have not passed: its verdict and rows stand
-        fresh = thought and not (tick - self._last_think < PERIOD_TICKS and self._key(st, me) == self._kept)
+        fresh = thought and not (tick - self._last_think < self.pr.THINK_TICKS and self._key(st, me) == self._kept)
         if fresh:
             acts = self._think(st, me, tick)
         if not self._pending:  # a kill under way: no plan step is played with its cash
             acts = acts or self._send(st, me) or ([] if self._stream else self._step(st, me, tick, thought, nx))
         if acts:
-            token = f"plan@{tick}"
+            token = f"plan{me}@{tick}"  # the side in it: two players in one process keep their own stamps
             clear_tokens(keep=token)
             stamp(acts, token)
             for a in acts:  # an upgrade's mark counts the same upgrades on their way (two in one answer: 1, 2)
@@ -502,7 +500,7 @@ class PlanPlayer:
         """The live loop did not send our actions stamped ``token`` (``actions``: only these; the loop's transaction
         held behind a running one, or ended with them unsent): they are no longer pending, so the next call decides
         again; a kill's sends go back to the front of its stream. Returns the actions undone (words)."""
-        out = [x for x in self._pending if f"plan@{x[1]}" == token
+        out = [x for x in self._pending if str(token).rsplit("@", 1)[-1] == str(x[1])
                and (actions is None or any(x[0] is a for a in actions))]
         self._pending = [x for x in self._pending if not any(x is y for y in out)]
         back = [x[0] for x in out if id(x[0]) in self._kill_sent]  # the kill's own sends and sales only
@@ -524,15 +522,14 @@ class PlanPlayer:
             return next((int(p.uses) for p in st.players[me].powers if str(p.power) == str(a.power)), None)
         return None
 
-    @staticmethod
-    def _landed(st: Any, me: int, x: tuple) -> bool:
+    def _landed(self, st: Any, me: int, x: tuple) -> bool:
         """Whether pending action ``x``'s effect is on the board already (its result not seen yet): a tower of the
         placement's type within :data:`MOVED_PX` of its spot; the upgrade's tier above its mark; the sold tower
         gone; the power's uses changed. A send is never read as landed (its result clears it)."""
         a, mark, name, tw = x[0], x[3], type(x[0]).__name__, st.sides[me].towers
         if name == "PlaceTower":
             return any(t.type_name == a.tower and math.dist((float(t.x), float(t.y)), (float(a.x), float(a.y)))
-                       <= MOVED_PX for t in tw.values())
+                       <= self.pr.MOVED_PX for t in tw.values())
         if name == "UpgradeTower":
             t = tw.get(int(a.tower_id))
             return t is not None and mark is not None and tuple(t.upgrade_seq).count(int(a.path)) > mark
@@ -566,7 +563,7 @@ class PlanPlayer:
                                lambda: self._think(st, me, tick),
                                lambda: R.licensed(st, me, self.gd, tuple(acts), self.steps, self.dropped,
                                                   [(x[0], x[1] + R.delay(x[0])) for x in self._pending],
-                                                  hush=self.hush, opening=self.opening))
+                                                  hush=self.hush, opening=self.opening, pr=self.pr))
             if ans is not None:
                 return ans
         if s.kind == "buy":  # the tower's steps from here on follow the spot issued
@@ -578,7 +575,7 @@ class PlanPlayer:
     def _wait(self, k: Any, tick: int) -> bool:
         """Plan step / action ``k`` was refused twice or more in a row, the last less than :data:`RETRY_TICKS` ago."""
         n, t = self._refusals.get(k, (0, 0))
-        return n >= 2 and tick - t < RETRY_TICKS
+        return n >= 2 and tick - t < self.pr.RETRY_TICKS
 
     def _own(self, st: Any, me: int, a: Any) -> Any:
         """An answer's action as it is issued: a placement plays the plan step ``plan.claim`` gives it (a buy step
@@ -628,7 +625,7 @@ class PlanPlayer:
                         for t in st.sides[me].towers.values() if t.type_name == s.tower
                         and not any(math.dist((float(t.x), float(t.y)), p) <= P.SPOT_PX for p in spots)]
                 d, x, y = min(near, default=(math.inf, 0.0, 0.0))
-                if d > MOVED_PX:
+                if d > self.pr.MOVED_PX:
                     continue  # not placed yet
                 self._respot(i, (x, y))
                 self._note(f"plan step {i} ({P.words(self.steps, i)}): the tower stands at {x:.0f},{y:.0f}, "
@@ -659,7 +656,8 @@ class PlanPlayer:
             q = nearest_legal(sd, gd, str(s.tower), x, y, avoid=((str(s.tower), self._refused[i]),))
             return None if q is None else PlaceTower(str(s.tower), *q)
         rng = random.Random(f"{sd.map_name}/{sd.map_side}/{i}")
-        dx, dy = rng.uniform(-JITTER_PX, JITTER_PX), rng.uniform(-JITTER_PX, JITTER_PX)
+        j = self.pr.JITTER_PX
+        dx, dy = rng.uniform(-j, j), rng.uniform(-j, j)
         fp, origin = footprint_of(gd, str(s.tower)), field_origin(sd)
         later = [(footprint_of(gd, str(v.tower)), v.spot) for j, v in enumerate(self.steps.all)
                  if v.kind == "buy" and j != i and math.dist(v.spot, s.spot) > P.SPOT_PX
@@ -689,7 +687,7 @@ class PlanPlayer:
             self._stream, self._sales = [], []  # he is dead: the kill has succeeded
             off = [{"kind": "answer", "what": "the kill has succeeded: his lives are 0", "state": "taken"}]
         why = self._stream and R.stands(st, me, gd, self._stream, self._his0, tuple(st.config.loadouts[1 - me].towers),
-                                        self.his_extra_lives, self.stands_log, pend, self._sales)
+                                        self.his_extra_lives, self.stands_log, pend, self._sales, self.pr)
         if self._stream and not why:  # the cash the kill's sends still take is not the defence's
             from bloonsim.match.snapshot import clone_state
 
@@ -701,7 +699,7 @@ class PlanPlayer:
         self.thinks_pending += bool(self._pending)
         ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows, pending=pend, hush=self.hush,
                        memo=self._defend_memo, deadline=None if self.defend_s is None else t0 + self.defend_s,
-                       opening=self.opening)
+                       opening=self.opening, pr=self.pr)
         if why:
             self._stream, self._sales, self._off_round = [], [], P.clock(st)[0]  # no new kill this round
             off = [{"kind": "answer", "what": f"the kill is called off: {why}", "state": "taken"}]
@@ -727,7 +725,7 @@ class PlanPlayer:
                 acts = self._send(st, me)
         self.reactions += bool(acts)
         self.weighing = rows + self._kill_rows
-        self._think_at = tick + (max(map(R.delay, acts)) + 6 if acts else PERIOD_TICKS)  # the answer has landed
+        self._think_at = tick + (max(map(R.delay, acts)) + 6 if acts else self.pr.THINK_TICKS)  # the answer has landed
         dt = time.perf_counter() - t0
         self.slowest_think_s = max(self.slowest_think_s, dt)
         k = self.kill_forks > f0  # slowest think that forked for a kill, and slowest that did not
@@ -745,7 +743,7 @@ class PlanPlayer:
             self._kill_seen.clear()
         f0 = R.forks_here()
         k = R.kill(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), rows, self._kill_seen,
-                   self.his_extra_lives, not due, self.kill_triggers, self.opening)
+                   self.his_extra_lives, not due, self.kill_triggers, self.opening, self.pr)
         self.kill_checks += R.forks_here() > f0
         self.kill_forks += R.forks_here() - f0
         if k is not None and k[2]:
@@ -765,7 +763,7 @@ class PlanPlayer:
         if out is not None:
             r, self._kill_rows = out
             if r is not None and R.kill_holds(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), r[0], r[1],
-                                              self.his_extra_lives):
+                                              self.his_extra_lives, self.pr):
                 j.passed += 1
                 k = r
             elif r is not None:
@@ -852,11 +850,13 @@ class PlanPlayer:
 
 
 def make_plan_player(gd: Any, index: int, info: Any, *, log_sink: Any = None, match_id: str | None = None,
-                     seed: int | None = None, echo: Callable[[str], None] | None = print) -> Any:
-    """The live loop's player: a :class:`PlanPlayer` in a ``live.loop.LivePlayer``, reset with ``info``."""
+                     seed: int | None = None, echo: Callable[[str], None] | None = print,
+                     params: P.Params | None = None) -> Any:
+    """The live loop's player: a :class:`PlanPlayer` (``params``: its parameters, None: the defaults) in a
+    ``live.loop.LivePlayer``, reset with ``info``."""
     from bloonsim.live.loop import LivePlayer
 
-    p = PlanPlayer(gd, log_sink=log_sink, seed=int(seed or 1), echo=echo, own_schedule=False)
+    p = PlanPlayer(gd, log_sink=log_sink, seed=int(seed or 1), echo=echo, own_schedule=False, params=params)
     p.kill_job, p.defend_s = KillJob(), 1.0
     p.log_match_id = match_id
     lp = LivePlayer(p, index)

@@ -243,13 +243,15 @@ def make_opponent(fixture: Mapping[str, Any], gd: Any, slot: int) -> Any:
 
 
 def make_player(spec: Mapping[str, Any], gd: Any, seed: int) -> Any:
-    """The player of an arena spec: ``{"kind": "bot", "params", "plan"}`` the league bot (``bots.make_bot``, its
-    params and plan passed through, no decision log); ``{"kind": "script", ...}`` ``league.script.ScriptPlayer``."""
+    """The player of an arena spec: ``{"kind": "bot", "params", "plan"}`` the league bot (``bots.make_bot``: its
+    params are the ``plan.Params`` names and values, an unknown name raises; the plan passed through; no decision
+    log); ``{"kind": "script", ...}`` ``league.script.ScriptPlayer``."""
     kind = spec.get("kind")
     if kind == "bot":
         from bloonsim.league.bots import make_bot
 
-        return make_bot("tables", gd, BOT_TOWERS, "fast", seed, spec.get("params") or {}, None, spec.get("plan"))
+        return make_bot("tables", gd, BOT_TOWERS, "fast", seed, {"core": dict(spec.get("params") or {})}, None,
+                        spec.get("plan"))
     if kind == "script":
         from bloonsim.league.script import ScriptPlayer
 

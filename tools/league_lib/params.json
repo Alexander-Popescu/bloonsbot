@@ -1,0 +1,10 @@
+[
+ {"name": "HALF_LIVES", "default": 75, "lo": 30, "hi": 120, "int": true},
+ {"name": "BUFFER_RUSHES", "default": 3, "lo": 1, "hi": 6, "int": true},
+ {"name": "DEFEND_MARGIN", "default": 1.25, "lo": 1.0, "hi": 2.5, "int": false},
+ {"name": "GOAL_N", "default": 3, "lo": 1, "hi": 6, "int": true},
+ {"name": "KILL_MARGIN", "default": 1.25, "lo": 1.0, "hi": 2.0, "int": false},
+ {"name": "KILL_AHEAD", "default": 2.0, "lo": 1.25, "hi": 4.0, "int": false},
+ {"name": "REACT_PROGRESS", "default": 0.6, "lo": 0.3, "hi": 0.9, "int": false},
+ {"name": "REACT_PROGRESS_RBE", "default": 60.0, "lo": 10.0, "hi": 300.0, "int": false}
+]

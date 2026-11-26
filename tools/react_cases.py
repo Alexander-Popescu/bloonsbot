@@ -7,6 +7,7 @@ the answer taken, the next tiers of our towers ``react.answers`` leaves out), th
 and which of them target camo.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/react_cases.py [--map M] [--side S] [--rounds 5 7 9]
+        [--lives N]
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ def main() -> int:
     ap.add_argument("--split", action="store_true", help="with --trace, at every think that buys: the real line "
                     "from there (thinks on) without his unsent sends, to the case's end")
     ap.add_argument("--out", default=None, help="also write the output to game_data/league/smoke/OUT")
+    ap.add_argument("--lives", type=int, default=None, help="our lives at each case's start (default: the game's)")
     a = ap.parse_args()
     if a.out:
         out = HERE.parent / "game_data" / "league" / "smoke" / a.out
@@ -188,6 +190,8 @@ def main() -> int:
             n = max(1, round(budget / cost))
             ms = clone_state(st0)
             ms.players[him].cash = 1e9
+            if a.lives is not None:
+                ms.players[me].lives = a.lives
             log.clear()
             one = SendBloons(name, camo=camo, regrow=regrow)
             case.clear()
