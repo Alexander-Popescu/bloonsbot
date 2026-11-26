@@ -51,6 +51,36 @@ specifies; the sim reaches ~92 % of the maximum pops per shot.
   sim resolves the same value (`--tower MonkeySub 1/2`). Whether the game re-applies the upgrade files in path order
   instead of purchase order was not read.
 
+## How a purchase changes the weapons (read 2026-11-25, database `proj2`)
+
+- `CTowerManager::UpgradeTower` @0x10016e70e: location = (path, that path's current level); `CTowerFactory::
+  ApplyUpgrade` @0x1000a270a on the live tower, then `IncrementUpgradeLevel`. Nothing is rebuilt from the base
+  definition. (`BuildUpgradedTowers` @0x1000a246e builds throw-away towers for every tier pair, path 0 tiers then
+  path 1, only to `CWeaponFactory::CacheWeapon` their weapons; the towers are destroyed.)
+- `ApplyUpgrade` applies only the bought upgrade: `ApplyTowerUpgrade(s)` (flags +0x78 / +0x79), then
+  `ApplyWeaponUpgrade(s)` (+0x7a / +0x7b) with slot filter −1; for an aircraft upgrade (+0x7c) the same on each
+  aircraft.
+- `ApplyTowerUpgrade` @0x1000a2f08: a `Weapons` entry adds a fresh weapon (`CTowerFactory::AddWeapon` @0x10009fd0e) or
+  removes one (empty name: `CWeaponSlot::RemoveWeapon`), then replays on that slot only every owned upgrade's
+  WeaponUpgrade entries, path 0 tiers 1..level then path 1 tiers 1..level, with the levels before this purchase
+  (the loop after the AddWeapon call; the sim cites it as @0x1000a32cc).
+- Task ops: `CWeaponFactory::ApplyTaskUpgrades` @0x1000b04b0: SelectByLocation (1) / SelectByType (2) pick the task;
+  Replace (4) and Adjust (8) both call `ReadTask(json, existing task, merge = 1, mode)` on the live task object, in
+  the order the ops are listed. A Replace overwrites the current value, an Adjust adds to the current value; there
+  is no separate base or per-tick recombination.
+- On-hit / on-terminate: `CProjectile::OnCollision` fires only the TasksToProcessOnCollision list; Terminate fires
+  TasksToProcessOnTerminate (projectiles.md §1, §3). Airburst sets the dart's collision list [0] (Damage) and the
+  terminate list [1, 2] (the MultiFire; index 2 does not exist), so the burst fires once, when the pierce-1 dart
+  terminates.
+- Sub 27 (Twin Guns 2096, Barbed Darts 2702, Airburst Darts 9410): Barbed `Adjust NumPersists +2` → 4, Airburst
+  `Replace NumPersists 1, ForcePersists` → 1. Sub 7618 (Barbed, then Twin Guns): the new slot 1 is replayed with
+  Barbed → both slots NumPersists 4.
+- Sim: `bloonsim/data/upgrades.py` policy `swap_replay = "binary"` (the default): `_apply_purchase_binary` 750-765
+  (one purchase on the current state, counters before it), `_bin_tower_upgrade` 682-747 (fresh weapon, replay path 0
+  then path 1 restricted to that slot), `_bin_weapon_upgrade` 636-679; the engine applies a purchase by appending the
+  path to `TowerState.upgrade_seq` (`engine/towers.py` 481-500). `--tower MonkeySub` gives pierce 1 for 27's darts
+  and 4 for 7618's. No difference; nothing changed.
+
 ## Not settled
 
 - The cause of the 57-life gap is not found. What the data rule out in the sim: the range, the targeting mode, the
