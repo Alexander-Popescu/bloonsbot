@@ -60,7 +60,7 @@ struct ModNodeSpec {
     bool target_is_wto = false;  // TargetIsWeaponTaskOrigin
     bool apply_to_user = false;  // ApplyToUserTower (default UnknownsConfig.apply_to_user_tower_default = False)
     bool replaces_level = false, stackable = true, term_upg = false, term_tgt = false, modify_new = true;
-    bool modify_moving = true;  // [package 8] ModifyMovingTowers (default true; read for power-fired tasks only)
+    bool modify_moving = true;  // ModifyMovingTowers (default true)
     i64 round_duration = 0;     // [package 8] RoundDuration (> 0: powers_economy.attach_round_duration)
     Val tower_filter;  // dict(TargetingFilter or {})
     TowerFilter flt;
@@ -90,8 +90,8 @@ struct ModTask {
     int created_targeting = -1;  // interned str
     int power = -1;              // interned str, -1 = None
     std::vector<std::pair<i64, i64>> targets;  // (tower id, insertion id)
-    std::vector<i64> seen;
-    bool moving_power = false, src_enabled = true;
+    double range_now = 0.0;  // +0x3f0: the modified Range (FireAt, then each CTowerModifierApplied of the user tower)
+    bool modify_moving = false, src_enabled = true, target_is_wto = false;
 };
 
 // engine.tasks.powers_economy.RoundDurationState (live kind "tower_modifier_round_duration")

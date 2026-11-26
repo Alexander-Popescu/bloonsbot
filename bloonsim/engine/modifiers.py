@@ -93,12 +93,16 @@ class TowerModifierTask:
     created_targeting: str = ""
     power: str | None = None
     targets: list[tuple[int, int]] = field(default_factory=list)  # (tower id, insertion id), in add order
-    seen: list[int] = field(default_factory=list)  # tower ids considered at cast (ModifyNewlySpawnedTowers)
-    #: [pw-sabotage] a power task with ModifyMovingTowers (+0x24a, ctor default true @0x100397fa8): moved / placed
-    #: towers pick it up (engine.tasks.powers_sabotage). Digested only when set.
-    moving_power: bool = field(default=False, metadata={"digest": "unless_default"})
+    #: +0x3f0: the task's modified Range, Mod.TargetRange(Range) of its copy of the user tower's stack (FireAt, then
+    #: every CTowerModifierApplied of the user tower: :func:`on_stack_changed`); IsInRange reads it
+    range_now: float = 0.0
+    #: ModifyMovingTowers (+0x24a, ctor default true @0x100397fa8): CTowerMovedEvent subscriber
+    #: (:func:`on_tower_moved`). Digested only when set.
+    modify_moving: bool = field(default=False, metadata={"digest": "unless_default"})
     #: [pw-sabotage] +0x3fc: the source tower's IsFunctionallyEnabled at the last Process (ctor 1)
     src_enabled: bool = field(default=True, metadata={"digest": "unless_default"})
+    #: TargetIsWeaponTaskOrigin (+0x3e9): the task ends when its last modified tower is removed
+    target_is_wto: bool = field(default=False, metadata={"digest": "unless_default"})
     kind: str = "tower_modifier"
     alive: bool = True
 
@@ -272,11 +276,13 @@ def end_modifier_task(side: "SideState", ctx: "StepContext", task: TowerModifier
         if src is not None and not any(a.source_tower == src.id for a in live_auras(side)):
             src.flags.pop("has_aura", None)
         return
-    for tid, iid in task.targets:
+    # RemoveAllModifiers @0x100399182: per tower, its entries removed, then CTowerModifierApplied (on_stack_changed)
+    for tid, iid in list(task.targets):
         t = side.towers.get(tid)
         if t is None:
             continue
         t.modifiers = [m for m in t.modifiers if m.insertion_id != iid]
+        on_stack_changed(side, ctx, t)
     if task.power is not None:
         from bloonsim.match.events import Event, EventKind
 
@@ -294,8 +300,9 @@ def _candidate_towers(side: "SideState") -> list["TowerState"]:
 
 
 def _add_to_tower(side: "SideState", ctx: "StepContext", task: TowerModifierTask, tower: "TowerState") -> None:
-    """``CApplyTowerModifierTask::AddModifier`` (ES §6.2): clear the level first if ReplacesPriorityLevel or not
-    Stackable; then add with a fresh global insertion id."""
+    """``CApplyTowerModifierTask::AddModifier`` @0x100398be8 (ES §6.2): clear the level first if ReplacesPriorityLevel
+    or not Stackable; then add with a fresh global insertion id; the stack change sends CTowerModifierApplied
+    (0x100398d5b, :func:`on_stack_changed`)."""
     if task.replaces_level or not task.stackable:
         tower.modifiers = [m for m in tower.modifiers if m.level != task.level]
     elif task.power is not None and ctx.unknowns.power_reactivation != "stack":
@@ -307,12 +314,136 @@ def _add_to_tower(side: "SideState", ctx: "StepContext", task: TowerModifierTask
                                     terminate_on_target_change=task.terminate_on_target_change,
                                     task_id=task.id))
     task.targets.append((tower.id, iid))
+    on_stack_changed(side, ctx, tower)
 
 
-def _targets_in_range(side: "SideState", ctx: "StepContext", task: TowerModifierTask,
-                      exclude: Iterable[int] = (), *, inclusive: bool = False) -> list["TowerState"]:
-    """``CTowerManager::GetTowersInRange`` (strict ``d^2 < r^2``) plus each tower's ``+0x128`` aircraft. [WS9] The
-    newly-spawned re-test ``IsInRange`` (0x1003994d0) is inclusive (``inclusive=True``).
+def _remove_from_tower(side: "SideState", ctx: "StepContext", task: TowerModifierTask,
+                       tower: "TowerState") -> None:
+    """``CApplyTowerModifierTask::RemoveModifiers`` @0x100399520: the task's entries leave the tower (and its map),
+    then CTowerModifierApplied for the tower."""
+    iids = {iid for tid, iid in task.targets if tid == tower.id}
+    if not iids:
+        return
+    task.targets = [(tid, iid) for tid, iid in task.targets if tid != tower.id]
+    tower.modifiers = [m for m in tower.modifiers if m.insertion_id not in iids]
+    on_stack_changed(side, ctx, tower)
+
+
+def _range_now(side: "SideState", task: TowerModifierTask) -> float:
+    """The task's modified Range: ``Mod.TargetRange(Range)`` of the user tower's stack (the raw Range without one)."""
+    src = side.towers.get(task.source_tower) if task.source_tower is not None else None
+    r = f32(task.range)
+    if task.use_range_modifier and src is not None:
+        r = effective_value(src, "TargetRange", r)
+    return r
+
+
+def _is_in_range(task: TowerModifierTask, tower: "TowerState") -> bool:
+    """``CApplyTowerModifierTask::IsInRange`` @0x1003993b4: the user tower with ApplyToUserTower is in range; else
+    ``r * r >= d^2`` in float32 at the task's point with r = :attr:`TowerModifierTask.range_now` (no 6.24 TowerModifier
+    has an Area rect)."""
+    if task.apply_to_user and tower.id == task.source_tower:
+        return True
+    r = f32(task.range_now)
+    return _d2(tower.x, tower.y, task.origin[0], task.origin[1]) <= f32(r * r)
+
+
+def _user_enabled(side: "SideState", task: TowerModifierTask) -> bool:
+    """The event handlers' gate: no user tower, or ``CalculateIsFunctionallyEnabled`` of its stack."""
+    src = side.towers.get(task.source_tower) if task.source_tower is not None else None
+    if src is None or not src.modifiers:
+        return True
+    from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
+
+    return functionally_enabled(src)
+
+
+def on_tower_spawned(side: "SideState", ctx: "StepContext", tower: "TowerState") -> None:
+    """``CApplyTowerModifierTask::HandleEvent(CTowerSpawnedEvent)`` @0x10039931e, sent by ``CTowerManager::Add``
+    @0x10016c9da (towers, sentries, and aircraft through ``CAircraftManager::Add`` @0x100101dfe; never a power tower)
+    to the tasks FireAt subscribed with ModifyNewlySpawnedTowers (+0x249): a task that is alive, whose user tower is
+    not the new tower and is functionally enabled, range-tests the new tower (an aircraft at its parent tower +0x428)
+    and filters the new tower itself; then RemoveModifiers + AddModifier. Village auras are recombined from the field
+    (a new tower starts ``modifiers_dirty``)."""
+    at = tower
+    if tower.kind == "aircraft" and tower.parent_id is not None:
+        at = side.towers.get(tower.parent_id) or tower
+    for task in _iter_live(side, "tower_modifier"):
+        if task.is_aura or not task.modify_new_towers or task.source_tower == tower.id:
+            continue
+        if not _user_enabled(side, task):
+            continue
+        if not _is_in_range(task, at) or not _tower_filter_ok(task.tower_filter, tower.type_name):
+            continue
+        _remove_from_tower(side, ctx, task, tower)
+        _add_to_tower(side, ctx, task, tower)
+
+
+def on_tower_moved(side: "SideState", ctx: "StepContext", tower: "TowerState") -> None:
+    """``CApplyTowerModifierTask::HandleEvent(CTowerMovedEvent)`` @0x100399746 for the tasks with ModifyMovingTowers
+    (+0x24a): a task that is alive with a functionally enabled (or no) user tower, the moved tower not its user tower:
+    in range (IsInRange) and passing the filter -> AddModifier when the tower is not in its map yet; otherwise
+    RemoveModifiers. The senders are ``tower_placement::move_tower`` @0x10053a031 (0x10053a149: every update of the
+    tower being placed, which keeps its stack on completion: called once for the placed tower) and the RedeployTower
+    drop of ``CAircraft::UpdateMotion`` (0x10029e8f9; RedeployTower is not modelled). Auras are recombined."""
+    for task in _iter_live(side, "tower_modifier"):
+        if task.is_aura or not task.modify_moving or task.source_tower == tower.id:
+            continue
+        if not _user_enabled(side, task):
+            continue
+        if _is_in_range(task, tower) and _tower_filter_ok(task.tower_filter, tower.type_name):
+            if all(tid != tower.id for tid, _ in task.targets):
+                _add_to_tower(side, ctx, task, tower)
+        else:
+            _remove_from_tower(side, ctx, task, tower)
+
+
+def on_tower_removed(side: "SideState", ctx: "StepContext", tower: "TowerState") -> None:
+    """``CApplyTowerModifierTask::HandleEvent(CTowerRemovedEvent)`` @0x100399660 (every task subscribes at FireAt): the
+    user tower removed -> RemoveAllModifiers + Terminate (TaskPersistsWithDuration +0x3ed keeps a timed task alive: in
+    6.24 data only power tasks set it, and a power task has no user tower here); the removed tower leaves the map; an
+    empty map with TargetIsWeaponTaskOrigin (+0x3e9: Overclock) -> RemoveAllModifiers + Terminate."""
+    for task in _iter_live(side, "tower_modifier"):
+        if task.source_tower == tower.id:
+            end_modifier_task(side, ctx, task)
+            continue
+        if task.is_aura:
+            continue
+        had = bool(task.targets)
+        task.targets = [(tid, iid) for tid, iid in task.targets if tid != tower.id]
+        if had and not task.targets and task.target_is_wto:
+            end_modifier_task(side, ctx, task)
+
+
+def on_stack_changed(side: "SideState", ctx: "StepContext", tower: "TowerState") -> None:
+    """``CApplyTowerModifierTask::HandleEvent(CTowerModifierApplied)`` @0x100399848, sent for ``tower`` when a stack
+    (level > 0) modifier is added (AddModifier) or removed (RemoveModifiers / RemoveAllModifiers): every alive
+    non-Area task whose user tower it is (and functionally enabled) re-reads its modified Range (+0x3f0). Larger ->
+    ``CTowerManager::GetTowersInRange`` (tower manager only: no aircraft; strict ``d^2 < r^2``) at the task's point
+    under the task's filter: each tower that is not the user tower and not in the map gets AddModifier. Smaller ->
+    every tower in the map that IsInRange no longer holds (at its own position) gets RemoveModifiers."""
+    for task in _iter_live(side, "tower_modifier"):
+        if task.is_aura or task.source_tower != tower.id or not _user_enabled(side, task):
+            continue
+        old, new = f32(task.range_now), _range_now(side, task)
+        task.range_now = new
+        if new > old:
+            have = {tid for tid, _ in task.targets}
+            r2 = f32(new * new)
+            for t in _candidate_towers(side):
+                if t.id == tower.id or t.id in have or not _d2(t.x, t.y, task.origin[0], task.origin[1]) < r2:
+                    continue
+                if _tower_filter_ok(task.tower_filter, t.type_name):
+                    _add_to_tower(side, ctx, task, t)
+        elif new < old:
+            for tid in list(dict.fromkeys(tid for tid, _ in task.targets)):
+                t = side.towers.get(tid)
+                if t is not None and not _is_in_range(task, t):
+                    _remove_from_tower(side, ctx, task, t)
+
+
+def _targets_in_range(side: "SideState", ctx: "StepContext", task: TowerModifierTask) -> list["TowerState"]:
+    """``CTowerManager::GetTowersInRange`` (strict ``d^2 < r^2``) plus each tower's ``+0x128`` aircraft.
 
     [RE-AIR] CONFIRMED ``CApplyTowerModifierTask::FireAt`` @0x100399e68: ApplyToUserTower adds the user tower alone
     (0x10039a065, not its aircraft); the candidate loop skips the user tower (0x10039a218); an accepted tower's
@@ -321,17 +452,14 @@ def _targets_in_range(side: "SideState", ctx: "StepContext", task: TowerModifier
     always reached (``UnknownsConfig.boosts_affect_aircraft``, CONFIRMED True; ModifyMovingTowers only subscribes to
     CTowerMovedEvent). NumPersists counting (moot for -1) is not modelled."""
     src = side.towers.get(task.source_tower) if task.source_tower is not None else None
-    r = f32(task.range)
-    if task.use_range_modifier and src is not None:
-        r = effective_value(src, "TargetRange", r)
+    r = _range_now(side, task)
     r2 = f32(r * r)
     ox, oy = task.origin
-    skip = set(exclude)
     out: list["TowerState"] = []
     chosen: set[int] = set()
 
     def take(t: "TowerState", filtered: bool = True) -> None:
-        if t.id in chosen or t.id in skip:
+        if t.id in chosen:
             return
         if filtered and not _tower_filter_ok(task.tower_filter, t.type_name):
             return
@@ -343,8 +471,7 @@ def _targets_in_range(side: "SideState", ctx: "StepContext", task: TowerModifier
     for t in _candidate_towers(side):
         if src is not None and t.id == src.id:
             continue
-        d2 = _d2(t.x, t.y, ox, oy)
-        if not (d2 < r2 or (inclusive and d2 == r2)) or not _tower_filter_ok(task.tower_filter, t.type_name):
+        if not _d2(t.x, t.y, ox, oy) < r2 or not _tower_filter_ok(task.tower_filter, t.type_name):
             continue
         take(t)
         for cid in t.children:
@@ -392,11 +519,13 @@ def fire_tower_modifier(task: "TaskSpec", tctx: "TaskContext") -> TowerModifierT
         terminate_on_target_change=bool(p.get("TerminateOnUserTargetChange", False)),
         # [WS9] ctor @0x100397f9f: ModifyNewlySpawnedTowers (+0x249) and ModifyMovingTowers (+0x24a) default true
         modify_new_towers=bool(p.get("ModifyNewlySpawnedTowers", True)), apply_to_user=bool(apply_to_user),
-        moving_power=power is not None and bool(p.get("ModifyMovingTowers", True)),  # [pw-sabotage]
+        modify_moving=bool(p.get("ModifyMovingTowers", True)),
+        target_is_wto=bool(p.get("TargetIsWeaponTaskOrigin", False)),
         tower_filter=dict(p.get("TargetingFilter") or {}), weapon_slot=tctx.weapon_slot, task_path=tctx.path,
         created_upgrades=len(src.upgrade_seq) if src is not None else 0,
         created_targeting=src.targeting if src is not None else "", power=power,
     )
+    mt.range_now = _range_now(side, mt)  # FireAt +0x3f0 (0x10039a1a8)
     if is_aura:
         assert src is not None
         for old in live_auras(side):
@@ -408,11 +537,10 @@ def fire_tower_modifier(task: "TaskSpec", tctx: "TaskContext") -> TowerModifierT
         src.flags["has_aura"] = True
         mark_all_dirty(side)
         return mt
-    targets = _targets_in_range(side, ctx, mt)
-    mt.seen = [t.id for t in side.towers.values()]
-    for t in targets:
-        _add_to_tower(side, ctx, mt, t)
+    # FireAt subscribes to every event before the AddModifier loop: an AddModifier's CTowerModifierApplied reaches it
     add_live_task(side, ctx, mt)
+    for t in _targets_in_range(side, ctx, mt):
+        _add_to_tower(side, ctx, mt, t)
     if p.get("RoundDuration") is not None:
         # [pw-eco] end round (CApplyTowerModifierTask +0x234): a companion live task (engine.tasks.powers_economy)
         from bloonsim.engine.tasks.powers_economy import attach_round_duration
@@ -427,20 +555,12 @@ def process_tower_modifier_task(side: "SideState", gd: "GameData", ctx: "StepCon
     if not _source_valid(side, task):
         end_modifier_task(side, ctx, task)
         return
-    if task.source_tower is not None or task.moving_power:
-        # [pw-sabotage] source IsFunctionallyEnabled transitions; moving power modifiers pick up moved aircraft
+    if task.source_tower is not None:
+        # [pw-sabotage] source IsFunctionallyEnabled transitions
         from bloonsim.engine.tasks.powers_sabotage import on_modifier_task_process
 
         on_modifier_task_process(side, ctx, task)
-    if task.is_aura:
-        return
-    if task.modify_new_towers:
-        new = [t for t in side.towers.values() if t.id not in task.seen]
-        if new:
-            for t in _targets_in_range(side, ctx, task, exclude=task.seen, inclusive=True):
-                _add_to_tower(side, ctx, task, t)
-            task.seen.extend(t.id for t in new)
-    if task.duration is None:
+    if task.is_aura or task.duration is None:
         return
     task.elapsed = f32(task.elapsed + ctx.dt)
     if task.elapsed >= task.duration:

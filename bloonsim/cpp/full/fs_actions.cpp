@@ -341,7 +341,7 @@ static inline double roundf_py(double v) { return v >= 0.0 ? std::floor(v + 0.5)
 static std::vector<ModTask*> moving_power_tasks(Side& side) {
     std::vector<ModTask*> out;
     auto one = [&](Task& t) {
-        if (t.kind == TK_TOWER_MODIFIER && t.alive && t.m->moving_power && !t.m->has_src && !t.m->is_aura)
+        if (t.kind == TK_TOWER_MODIFIER && t.alive && t.m->modify_moving && !t.m->has_src && !t.m->is_aura)
             out.push_back(&*t.m);
     };
     for (auto& t : side.tasks) one(t);
@@ -380,16 +380,6 @@ static std::vector<const ModPair*> placing_cost_pairs(Side& side, double x, doub
     for (auto& e : stack)
         if (e.pair) out.push_back(e.pair);
     return out;
-}
-
-// powers_sabotage.on_tower_placed: a tower placed while a moving power modifier is alive carries it, then is "seen"
-static void on_tower_placed(Ctx& c, Side& side, i64 tower_id) {
-    for (ModTask* m : moving_power_tasks(side)) {
-        if (contains_l(m->seen, tower_id)) continue;
-        Tower* t = side.tower(tower_id);
-        if (t && in_range_inclusive(*m, *t)) add_to_tower(c, *m, *t);
-        m->seen.push_back(tower_id);
-    }
 }
 
 // match.match.tower_price: the buying tower's own stack. Placement (`tower` null): the auras at the point for the type
@@ -744,6 +734,7 @@ static i64 create_tower(Ctx& c, Side& side, int player, const TowerDefA& td, int
     sync_rotates(t, L.rotates);
     i64 id = t.id;
     side.towers.push_back(std::move(t));
+    on_tower_spawned(c, side, id);  // CTowerManager::Add: CTowerSpawnedEvent (modifiers.on_tower_spawned)
     // [RE-ECO] AllowFiringOnlyOnRoundStart weapons placed while the round is active start as at a round start
     // (CWeapon::HandleEvent(CTowerSpawnedEvent)); between rounds they fire through the normal state machine
     // (farm_between_rounds "fire_immediately"). AircraftList: refused by TowerLife.
@@ -911,6 +902,7 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
     const Val* aura = dget(t.flags, K2::has_aura);
     if (aura && aura->truthy())
         for (auto& o : side.towers) o.modifiers_dirty = true;
+    on_tower_removed(c, side, tower_id);  // modifiers.on_tower_removed
     sub_on_remove(c, t);  // package 7: the BoostReducer flag (fs_subtowers.cpp)
     air_remove_children(c, side, t);  // package 6: aircraft children, parent unlink (fs_aircraft.cpp)
     // [package 6+] one GoneTower snapshot shared by the statuses and the surviving tasks (as the reference's single
@@ -1031,7 +1023,7 @@ static ActionRes do_place(Ctx& c, const PendingAction& a) {
         return res;
     }
     i64 id = create_tower(c, side, p, *td, a.spec, x, y, price);
-    on_tower_placed(c, side, id);  // [pw-sabotage] moving power modifiers reach the placing tower
+    on_tower_moved(c, side, id);  // move_tower's CTowerMovedEvent: ModifyMovingTowers modifiers reach the placing tower
     draw_sort_towers(c, side);  // [verify1] complete_placement 0x10053db6d
     spend(c, p, price);
     Dict data;

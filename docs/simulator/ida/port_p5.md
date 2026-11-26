@@ -65,7 +65,68 @@ evidence: `tools/data_keys.py <folder> KEY...`. "Equal" = the sim produces the s
   +0x68..+0x74 of game +0x1e0); sim `engine/aircraft.launch` (`fs_aircraft.cpp` the Path loop). FireSubTasks
   @0x1003e4fba (ConstructSubTasks, each fired at FireAt's point): no LaunchAircraft in the 6.24 data has sub-tasks
   (SummonPhoenix, MonkeyBuccaneerAircraft, SupplyDrop). Equal.
+- CAircraftManager: ctors @0x100101556 / @0x100101db2 (a CTowerManager plus the flight-path graph), Add
+  @0x100101dfe (CTowerManager::Add, which sends CTowerSpawnedEvent, then SetMovementTarget(position + (0, -15))),
+  AddTowerBeingPlaced @0x100101e40 (the same for a placement preview), AddAllAircraftBeingPlaced @0x100101e82, Clear
+  @0x100101dbc (RemoveAircraft per aircraft), CreateFlightPaths @0x100101fde, FindDanglingPointer @0x100102022 (a
+  Pursuit aircraft drops a popped bloon target). Sim `engine/aircraft.launch` / `subtowers.spawn_aircraft`
+  (`MOVE_TARGET_OFFSET_Y`), `fs_aircraft.cpp`. Equal.
 - CTextEffectTask: not gameplay (text drawing; `COSMETIC_TYPES`): ctors @0x100489336 / @0x100489386 / @0x10048950a,
   Clone @0x1004895f0, Load @0x1004897e6, ParseString @0x100489646, UpdateText @0x100489a24 (string, sprite text),
   FireAt @0x100489774 (SetXY, the movement's OnWeaponFired), Process @0x100489916 (the movement only),
   TimeRemaining @0x1004897bc (the shown number); no sub-tasks, no field another object reads.
+
+## CApplyTowerModifierTask: the tower event handlers (ported into both engines)
+
+ReadJSON @0x1003984c2 (keys -> fields): Range (0.625 scale) +0x24c else Area +0x250 (+0x258 = 1), PriorityLevel
++0x390, TerminateOnUserUpgrade +0x259, TerminateOnUserTargetChange +0x25a, Duration +0x228, RoundDuration +0x230,
+ApplyToUserTower +0x248, NumPersists +0x244, ModifyNewlySpawnedTowers +0x249, ModifyMovingTowers +0x24a,
+TargetIsWeaponTaskOrigin +0x3e9, CanApplyToUserTower +0x3ea, ReplacesPriorityLevel +0x3eb, Stackable +0x3ec,
+TaskPersistsWithDuration +0x3ed. FireAt @0x100399e68 subscribes CTowerModifierApplied first, then
+CTowerUpgradedEvent (+0x259), CTowerSpawnedEvent (+0x249), CTowerMovedEvent (+0x24a), CTowerRemovedEvent and
+CWeaponTasksTerminatedEvent always, all before its AddModifier calls (so the sim adds the task to the field before its
+first AddModifier); +0x3f0 = Mod.TargetRange(Range)
+of the task's stack copy, +0x3f4 = the fire point. AddModifier @0x100398be8: nothing when NumPersists is 0; level 0
+(aura) -> map entry + recombine flags; else RemoveModifiersAtPriority when ReplacesPriorityLevel or not Stackable,
+CModifierStack::AddModifier, map entry; with the flag: FireSubTasks at the tower, CTowerModifierApplied (stack only),
+NumPersists - 1 when > 0. Process @0x10039a3c4 tests Duration, RoundDuration, TerminateOnUserTargetChange and the
+source's IsFunctionallyEnabled; it has no new-tower re-test.
+
+Sim before: new towers were picked up at the task's next Process (`seen` list, candidates without aircraft, an
+aircraft filtered by its parent's type), a removed source ended the task at its next Process, moved towers reached
+only power tasks, and a moving power modifier picked up any aircraft in range each Process; the range re-test on a
+CTowerModifierApplied of the user tower did not exist. Now (`engine/modifiers.py`, `fs_modifiers.cpp`):
+
+- HandleEvent(CTowerSpawnedEvent) @0x10039931e -> `on_tower_spawned`, called where a tower enters the field
+  (`engine/towers.create_tower`; `fs_actions.cpp create_tower`, `fs_aircraft.cpp` list and launched aircraft,
+  `fs_subtowers.cpp` sentries), never for a power tower (CTowerManager::Add @0x10016c9da +0x33c): alive task, the new
+  tower is not its user tower, the user tower functionally enabled (or none); IsInRange at the new tower, an aircraft
+  at its parent (+0x428); the filter on the new tower itself; RemoveModifiers + AddModifier. Village auras (level 0)
+  stay geometric (`combine_auras`; a new tower starts dirty).
+- HandleEvent(CTowerMovedEvent) @0x100399746 -> `on_tower_moved` for every task with ModifyMovingTowers (power and
+  tower tasks): in range and passing the filter -> AddModifier when the tower is not in the map, else RemoveModifiers.
+  The senders: `tower_placement::move_tower` @0x10053a031 (0x10053a149, the tower being placed: the sim calls it once
+  for the placed tower, `match._do_place`, `fs_actions.cpp do_place`) and `CAircraft::UpdateMotion` @0x10029e2dc only
+  in the RedeployTower mode (0x10029e8f9, the carried tower at the drop; RedeployTower is not modelled). A flying
+  aircraft sends no CTowerMovedEvent: the per-Process aircraft pick-up of moving power modifiers is removed
+  (`powers_sabotage.on_modifier_task_process`, `fs_modifiers.cpp on_modifier_task_process`).
+- HandleEvent(CTowerRemovedEvent) @0x100399660 -> `on_tower_removed`, called by `remove_tower` (both engines) right
+  after the tower leaves the field: the user tower removed -> RemoveAllModifiers + Terminate (TaskPersistsWithDuration:
+  set only by power tasks in 6.24 data, which have no user tower in the sim); the removed tower leaves the map; an
+  emptied map with TargetIsWeaponTaskOrigin (6.24: Overclock) -> RemoveAllModifiers + Terminate.
+- HandleEvent(CTowerModifierApplied) @0x100399848 -> `on_stack_changed`, called by every AddModifier and per tower by
+  RemoveModifiers / RemoveAllModifiers of a stack modifier (`_add_to_tower`, `_remove_from_tower`,
+  `end_modifier_task`, the disabled-source removal): for each alive non-aura task of that user tower (enabled), the
+  old modified range (+0x3f0, `range_now`) against the new one; larger -> CTowerManager::GetTowersInRange (tower
+  manager only, no aircraft, strict `d^2 < r^2`) under the filter, AddModifier to each tower not the user tower and
+  not in the map; smaller -> RemoveModifiers from each tower in the map no longer IsInRange (at its own position).
+  IsInRange @0x1003993b4 now reads `range_now` (the task's stack copy) everywhere.
+
+Not reachable in 6.24 data, so not modelled: the grow branch's centre is +0x3f4 (the fire point), the sim uses the
+task point; when FireAt's own ApplyToUserTower AddModifier changes the user tower's TargetRange (+0x3f4 not yet set,
+FireAt's second GetTowersInRange with the new range): the only such task with a non-zero Range is
+BombTower/DoubleRange.weapon in slot 2, which `ActiveWeaponSlots` leaves inactive and no upgrade enables (EvilTemple
+has Range 0); NumPersists (DoubleRange / EvilTemple only, both 10 with ApplyToUserTower); Area (no file).
+HandleEvent(CWeaponTasksTerminatedEvent) @0x100399dd4 (drops terminated tasks from the sub-task list +0x400) and
+FireSubTasks @0x100398f36 (+0x3e8) and Terminate @0x10039a506 (+0xf0 = 1; with Stackable false it also terminates the
+sub-tasks): no TowerModifier of the 6.24 data has sub-tasks, so Terminate is `alive = False`.

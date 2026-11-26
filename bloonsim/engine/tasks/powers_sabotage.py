@@ -289,13 +289,12 @@ def _in_range_inclusive(task: Any, tower: "TowerState") -> bool:
 
 def _moving_power_tasks(side: "SideState") -> list[Any]:
     """Alive timed power TowerModifier tasks with ModifyMovingTowers (Team Tower Stun, Price Gouge), task order.
-
-    Restricted to power-sourced tasks: tower-sourced TowerModifiers default ModifyMovingTowers to true too (ctor
-    @0x100397fa8) and would pick up moved / placed towers the same way, but that is outside the sabotage scope."""
+    Tower-sourced ModifyMovingTowers tasks reach the placing tower too (``engine.modifiers.on_tower_moved``); no
+    tower-sourced non-aura TowerModifier of the 6.24 data carries a Cost pair."""
     from bloonsim.engine.modifiers import _iter_live
 
     return [t for t in _iter_live(side, "tower_modifier")
-            if t.moving_power and t.source_tower is None and not t.is_aura]
+            if t.modify_moving and t.source_tower is None and not t.is_aura]
 
 
 def placing_cost_pairs(side: "SideState", x: float, y: float, type_name: str | None) -> list[tuple[Any, Any]]:
@@ -320,58 +319,35 @@ def placing_cost_pairs(side: "SideState", x: float, y: float, type_name: str | N
     return [e[2] for e in stack if e[2] is not None]
 
 
-def on_tower_placed(side: "SideState", ctx: "StepContext", tower: "TowerState") -> None:
-    """A tower placed while a moving power modifier is alive carries it (it was added to the placing tower by
-    CTowerMovedEvent and the tower keeps its stack on completion). It is then "seen", so ModifyNewlySpawnedTowers
-    does not add it twice (the spawned handler @0x10039931e removes before adding)."""
-    from bloonsim.engine.modifiers import _add_to_tower
-
-    for t in _moving_power_tasks(side):
-        if tower.id in t.seen:
-            continue
-        if _in_range_inclusive(t, tower):
-            _add_to_tower(side, ctx, t, tower)
-        t.seen.append(tower.id)
-
-
 def on_modifier_task_process(side: "SideState", ctx: "StepContext", task: Any) -> None:
-    """Per-tick hook of ``engine.modifiers.process_tower_modifier_task`` (``CApplyTowerModifierTask::Process`` and its
-    event handlers):
-
-    * tower-sourced task: the source's IsFunctionallyEnabled transition (0x10039a4b6-0x10039a4f4). Disabled ->
-      RemoveAllModifiers (an aura stops buffing: towers are re-combined without it); re-enabled -> FireAt again at
-      the task's point (an aura is re-combined). +0x3fc = ``task.src_enabled``.
-    * moving power task (Team Tower Stun, Price Gouge): an aircraft not yet modified that moves in range gets the
-      modifier (CAircraft::UpdateMotion sends CTowerMovedEvent, 0x10029e8f9), e.g. one launched during the window.
-    """
+    """Per-tick hook of ``engine.modifiers.process_tower_modifier_task`` for a tower-sourced task: the source's
+    IsFunctionallyEnabled transition (``CApplyTowerModifierTask::Process`` 0x10039a4b6-0x10039a4f4). Disabled ->
+    RemoveAllModifiers (an aura stops buffing: towers are re-combined without it; each tower's CTowerModifierApplied);
+    re-enabled -> FireAt again at the task's point (an aura is re-combined). +0x3fc = ``task.src_enabled``. A moving
+    aircraft sends no CTowerMovedEvent (``CAircraft::UpdateMotion`` 0x10029e8f9 sends it only at a RedeployTower
+    drop, for the carried tower)."""
     from bloonsim.engine import modifiers as M
 
-    if task.source_tower is not None:
-        src = side.towers.get(task.source_tower)
-        if src is None:
-            return
-        en = functionally_enabled(src)
-        if en == task.src_enabled:
-            return
-        task.src_enabled = en
-        if task.is_aura:
-            M.mark_all_dirty(side)
-            return
-        if not en:
-            for tid, iid in task.targets:
-                t = side.towers.get(tid)
-                if t is not None:
-                    t.modifiers = [m for m in t.modifiers if m.insertion_id != iid]
-            task.targets.clear()
-        else:
-            for t in M._targets_in_range(side, ctx, task):
-                M._add_to_tower(side, ctx, task, t)
+    src = side.towers.get(task.source_tower)
+    if src is None:
         return
-    if task.is_aura or not task.moving_power:
+    en = functionally_enabled(src)
+    if en == task.src_enabled:
         return
-    have = {tid for tid, _ in task.targets}
-    for t in list(side.towers.values()):
-        if t.kind == "aircraft" and t.id not in have and _in_range_inclusive(task, t):
+    task.src_enabled = en
+    if task.is_aura:
+        M.mark_all_dirty(side)
+        return
+    if not en:
+        targets, task.targets = list(task.targets), []
+        for tid, iid in targets:
+            t = side.towers.get(tid)
+            if t is not None:
+                t.modifiers = [m for m in t.modifiers if m.insertion_id != iid]
+                M.on_stack_changed(side, ctx, t)
+    else:
+        task.range_now = M._range_now(side, task)
+        for t in M._targets_in_range(side, ctx, task):
             M._add_to_tower(side, ctx, task, t)
 
 

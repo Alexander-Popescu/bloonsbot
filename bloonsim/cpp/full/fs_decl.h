@@ -305,6 +305,10 @@ void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t);
 void process_tower_modifier_task(Ctx& c, Side& side, Task& task);
 void process_round_duration(Ctx& c, Side& side, Task& task);
 void end_upgrade_modifiers(Ctx& c, Side& side, i64 tower_id);
+// CApplyTowerModifierTask's tower event handlers (modifiers.on_tower_spawned / on_tower_moved / on_tower_removed)
+void on_tower_spawned(Ctx& c, Side& side, i64 tower_id);
+void on_tower_moved(Ctx& c, Side& side, i64 tower_id);
+void on_tower_removed(Ctx& c, Side& side, i64 tower_id);
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_collectables.cpp (engine.collectables, tasks.special collectable / income_change / collect_collectables,
