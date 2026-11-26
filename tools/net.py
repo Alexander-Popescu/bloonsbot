@@ -206,7 +206,7 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
 
     from net_lib.data import load
     from net_lib.env import Env
-    from net_lib.train import fit, report, weights_of
+    from net_lib.train import fit, missed, report, weights_of
 
     env = Env(arena()[0])
     x, m, y, gi, metas = load([OUT / d for d in dirs])
@@ -220,6 +220,8 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
     report(net, x[~test], m[~test], yi[~test], names, "train")
     for sel, what in ((test & ~shadow, "held out, the bot's games"), (test & shadow, "held out, correction games")):
         report(net, x[sel], m[sel], yi[sel], names, what)
+        if sel.any():
+            missed(net, x[sel], m[sel], yi[sel], names)
     net.save(OUT / out)
     print(f"weights: {OUT / out}")
 
@@ -275,9 +277,13 @@ def gate(weights: str | None, workers: int, minutes: float, other: bool = False)
     import multiprocessing as mp
 
     sfx = "_other" if other else ""
-    runs = [(None, "gate_bot" + sfx), (weights, "gate_" + Path(str(weights)).stem + sfx)]
+    # no weights: today's bot's gate games again with their round lives (gate_bot_r), for lives_table
+    runs = [(None, "gate_bot" + sfx), (weights, "gate_" + Path(str(weights)).stem + "_r" + sfx)] if weights else \
+        [(None, "gate_bot_r" + sfx)]
     with mp.get_context("spawn").Pool(workers) as pool:
         pool.map(_gate_part, [(k, workers, w, tag, minutes, other) for w, tag in runs for k in range(workers)])
+    if not weights:
+        return lives_table([OUT / runs[0][1]])
     rows = {}
     for w, tag in runs:
         rs = [json.loads(f.read_text()) for f in sorted((OUT / tag).glob("g*.json"))]
@@ -288,6 +294,7 @@ def gate(weights: str | None, workers: int, minutes: float, other: bool = False)
         lives = sum(int((r["lives"] or [0])[0]) for r in rs) / max(1, n)
         rows[tag] = (n, deaths, kills, errs, lives)
         print(f"{tag}: {n} games, deaths {deaths}, kills {kills}, errors {errs}, mean lives left {lives:.1f}")
+    lives_table([OUT / tag for _w, tag in runs])
     nb, db, _kb, _eb, lb = rows[runs[0][1]]
     nn, dn, _kn, _en, ln = rows[runs[1][1]]
     ok = nb == nn and dn <= db and ln >= lb - 5
@@ -295,10 +302,30 @@ def gate(weights: str | None, workers: int, minutes: float, other: bool = False)
           f"{lb:.1f}; games {nn} / {nb})")
 
 
+def lives_table(dirs: list[Path]) -> None:
+    """Per script, the mean lives each player of ``dirs`` (the bot's gate games, the network's) has at the end; per
+    round, the mean lives lost in it (from the games' round-start lives; a player's games without them are left out)."""
+    rs = [[json.loads(f.read_text()) for f in sorted(d.glob("g*.json"))] for d in dirs]
+    names = [d.name for d in dirs]
+    print("lives left by script: " + "; ".join(
+        f"{s} " + " / ".join(f"{sum(int(r['lives'][0]) for r in x if r['opp'] == s) / max(1, sum(r['opp'] == s for r in x)):.0f}"
+                             for x in rs) for s in dict.fromkeys(r["opp"] for r in rs[0])) + f" ({' / '.join(names)})")
+    for name, x in zip(names, rs):
+        lost: dict[int, list[int]] = {}
+        for r in x:
+            rd = r.get("rounds") or []
+            for a, b in zip(rd, rd[1:] + [[None, None, int(r["lives"][0])]]):
+                lost.setdefault(int(a[0]), []).append(int(a[2]) - int(b[2]))
+        if lost:
+            print(f"lives lost by round ({name}): " + ", ".join(f"r{k} {sum(v) / len(v):.1f}"
+                                                                for k, v in sorted(lost.items())))
+
+
 def deaths(weights: str) -> None:
     """Each gate game the network died in, replayed: script, map, cell, lives at each round start (network, script)
     and the network's moves in its last two rounds (tick, round, move, cash)."""
-    for f in sorted((OUT / ("gate_" + Path(weights).stem)).glob("g*.json")):
+    d = OUT / ("gate_" + Path(weights).stem + "_r")
+    for f in sorted((d if d.is_dir() else OUT / ("gate_" + Path(weights).stem)).glob("g*.json")):
         r = json.loads(f.read_text())
         if not (r["why"] == "death" and r["winner"] == 1):
             continue

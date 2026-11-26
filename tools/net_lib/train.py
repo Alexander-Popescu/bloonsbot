@@ -119,4 +119,17 @@ def report(net: MLP, x: np.ndarray, m: np.ndarray, y: np.ndarray, names: list[st
                   f"{100 * (kind[pr[sel]] == k).mean():5.1f}% same kind, {100 * (pr[sel] == 0).mean():5.1f}% wait")
 
 
-__all__ = ["fit", "logits", "predict", "report", "toy", "weights_of"]
+def missed(net: MLP, x: np.ndarray, m: np.ndarray, y: np.ndarray, names: list[str], n: int = 3) -> None:
+    """The ``n`` most frequent situations where the network waits and the bot acts: (move kind, round, cash to the
+    $250 below; the observation's round / 30 and log1p(cash) / 10)."""
+    from collections import Counter
+
+    pr = predict(net, x, m)
+    sel = (y != 0) & (pr == 0)
+    c = Counter((names[int(v)].split("_")[0], int(round(float(r) * 30)), int(np.expm1(float(k) * 10) // 250 * 250))
+                for v, r, k in zip(y[sel], x[sel, 0], x[sel, 2]))
+    print(f"  waits where the bot acts: {int(sel.sum())}; most frequent (kind, round, cash from): "
+          + ", ".join(f"{k} x{v}" for k, v in c.most_common(n)))
+
+
+__all__ = ["missed","fit", "logits", "predict", "report", "toy", "weights_of"]
