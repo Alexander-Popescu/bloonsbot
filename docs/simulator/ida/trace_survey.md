@@ -36,7 +36,7 @@ single-fork output (every fire tick and projectile) on the park trace s1 t9865. 
 11 sim shots, then 139) was not the core: at be8b6a31, game s0 t15273 gives the same output on `py` and `cpp`
 (sentries 10656 / 10659 / 10663 no sim shots) while `bloonsim._cfull` is not built, and 6 / 6 / 0 sim shots once it
 is built; `Importer._drop_unforkable` removes a sub-tower from the fork when `fast.bridge._tower_reason` gives a
-reason, which it does when `_cfull` is missing.
+reason or raises (which of the two happens without `_cfull` is not read).
 
 ## (2) The bot's towers
 
