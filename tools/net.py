@@ -251,20 +251,24 @@ def gate_maps(other: bool) -> list[str]:
 GATE = "gate2"
 
 
-def gate_opponents() -> list[dict]:
-    """The nine scripts and the passive one (``net_lib.data.PASSIVE``: the game to round 30)."""
-    from net_lib.data import PASSIVE, scripts
+def gate_games() -> int:
+    """The number of gate games: 10 against the passive opponent, then 9 scripts x 10 maps x 4 cells."""
+    from net_lib.data import scripts
 
-    return scripts() + [PASSIVE]
+    return GATE_MAPS + GATE_MAPS * len(scripts()) * 4
 
 
 def gate_game(g: int, weights: str | None, other: bool) -> dict:
-    """Gate game ``g``: map ``g % 10`` of :func:`gate_maps`, opponent ``(g // 10) % 10`` of :func:`gate_opponents`,
-    cell ``g // 100``; the arena's result."""
+    """Gate game ``g``: ``g < 10``: the passive opponent (``net_lib.data.PASSIVE``, the game to round 30) on map
+    ``g`` of :func:`gate_maps`, cell 0 (first: the longest games); else ``h = g - 10``: map ``h % 10``, script
+    ``(h // 10) % 9``, cell ``h // 90``; the arena's result."""
     from league_lib import arena as A
 
-    sc = gate_opponents()
-    b, m, seed = sc[(g // GATE_MAPS) % len(sc)], gate_maps(other)[g % GATE_MAPS], g // (GATE_MAPS * len(sc))
+    from net_lib.data import PASSIVE, scripts
+
+    sc, h = scripts(), g - GATE_MAPS
+    b, m, seed = (PASSIVE, gate_maps(other)[g], 0) if h < 0 else \
+        (sc[(h // GATE_MAPS) % len(sc)], gate_maps(other)[h % GATE_MAPS], h // (GATE_MAPS * len(sc)))
     a = dict(A.BOT) if weights is None else {"kind": "net", "name": "net", "weights": weights}
     return {"g": g, "map": m, "opp": b["name"], "seed": seed, **A.play(a, b, m, seed, int(b.get("max_round") or 30))}
 
@@ -276,7 +280,7 @@ def _gate_part(args: tuple) -> None:
     end = time.time() + 60 * minutes
     d = OUT / tag
     d.mkdir(parents=True, exist_ok=True)
-    for g in range(part, GATE_MAPS * len(gate_opponents()) * 4, of):
+    for g in range(part, gate_games(), of):
         f = d / f"g{g:04d}.json"
         if f.exists() or time.time() > end:
             continue
