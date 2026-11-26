@@ -177,8 +177,10 @@ Every call (`act`, `player.py:275`), in order:
   `:766-771`; `_init`, `:535`), `search`, then the result file written with `done` true and printed (`show_lines`).
   `--seed FILE`: another map side's result file (this round's), put on this side by `seeded` and then `after_base`
   (`:936`); the first stage values it in place of the enumeration. `--seconds N`: past N seconds from the command's
-  start the stage in progress takes the results already finished (at least one; `Capped`), the best so far is
-  saved with `done` false and `capped` (the stage, its plans valued), exit 0.
+  start no further plan is started in the stage in progress (at least one is; the started ones finish; `value`
+  keeps at most one more plan in flight than the pool has processes), the stages before the last end there
+  (`Capped`), the last stage (7 below) runs uncapped, and the result is saved with `done` true and `capped` (the
+  stage cut, its plans valued; null: no cut).
 - `Game(map, side, K, lp, prefix)` (`:124-156`): the game data, mode and ruleset of the pool's first ladder seat
   (`arena`, `:111`), both loadouts `BOT_TOWERS` + `bot_powers_for` (his gives a rush its Bloon Boost), seed 1, map
   sides (side, the other), visibility `memory`, core `cpp_full`, `rc_transit`; his lives raised (`raise_lives`). Two
@@ -286,21 +288,19 @@ Every call (`act`, `player.py:275`), in order:
   4. The first beam (`:744`): the best `WIDTH` of all valued plans + the best of each defence opening (the
      (tower, round) of every free defence item) not among them.
   5. A layer (`:745-759`): the children of the beam's plans with fewer than `MAX_ITEMS` items, not yet valued,
-     valued by the pool; none: stop. A child that appends an economy item to a beam plan whose three games all
-     ended with an economy item not done (the game's `open`: per list the items not done at its end) is not
-     valued: it gets that plan's value, printed `behind:`, and is in no beam. Then the best of all valued saved, `done` false. Stop when the layer's best
+     valued by the pool (every child); none: stop. Then the best of all valued saved, `done` false. Stop when the layer's best
      beats the best valued before the layer by less than `MIN_GAIN`. Else the next beam: the layer's best `WIDTH`
      + the layer's best of each defence timing (the round of the first free defence item with a round; none) not
      among them.
   6. The spot pass on the best of all valued (`:760-761`).
-  7. The last stage (`nudges`): the best `N_NOISE` (5) valued plans of the run (not the skipped children), each
+  7. The last stage (`nudges`, never capped): the best `N_NOISE` (5) valued plans of the run, each
      also valued with its first free defence tower (none: its first free farm) moved by each of `NUDGES` (+2 and
      -2 px in x and in y), its upgrades with it; the result is the plan with the best mean of `plan.score` over its
      own value and its variants', saved with `done` true by `search-one`, with `noise` (per plan: words, own value,
      variants, mean, range).
 - The result file (`save`, `:915-934`): `game_data/league/ladder/<version>/own/r<K>/search/<map>_<side>.json`:
   `schema` (`plan-search/3`), `map`, `side`, `k`, `towers`, `val`, `games` (the three games' ends), `prev` (`prev`'s
-  value; null when not valued), `done`, `capped` (null, or the stage the time cap stopped), `fixed` (the fixed counts), `nodes` (plans valued), `width`, `steps` (per side), `early` (the best
+  value; null when not valued), `done`, `capped` (null, or the stage the time cap cut), `fixed` (the fixed counts), `nodes` (plans valued), `width`, `steps` (per side), `early` (the best
   valued plan with a defence item with round 1 or 2: value, words, games), `spots` (`spot_table()`), `notes`,
   `wall_s`, and `code()` (`:863`): `commit`, `dirty`, `argv`, `date`, `worktree`.
 - A mirrored map (`mirrored`, `:103`: a stored side transform) is searched on `left` only (`:965-966`); `save`

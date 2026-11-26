@@ -53,13 +53,14 @@ higher path is at most 4 and the lower at most 2), eco to each of ``ECO_STEPS`` 
 target before it (merged into a free eco item it follows); in ``defence`` each tower type at its first free spot
 and each open tier of a tower of the list, each without a round, by round K+1 and by round K+2. An economy child
 with an eco item whose target is at or below the highest eco target before it in its list (the fixed items
-counted) is dropped. A child that appends an economy item to a beam plan whose games all ended with an economy item
-not done is not valued: it gets that plan's value and no beam place. It stops at the first layer whose best beats
+counted) is dropped; every other child is valued. It stops at the first layer whose best beats
 the best valued before it by less than ``MIN_GAIN``, or when no node has fewer than ``MAX_ITEMS`` items; the spot
 pass then runs once more on the best plan. (3) The last stage: the best ``N_NOISE`` valued plans of the run, each
 also valued with its first free defence tower (none: its first free farm) moved by each of ``NUDGES``
 (:func:`nudges`); the result is the plan with the best mean of ``plan.score`` over its own value and its variants'
-(the levels in the score, so a variant past the spare or dead pulls the mean below every plan without one). Two plans with the same lists are one node. A node costs the common start from round K's start to round K+2's
+(the levels in the score, so a variant past the spare or dead pulls the mean below every plan without one). The
+time cap (``search-one --seconds``): past it no further plan is started in the stage in progress, the stages of
+(1) and (2) end there, and (3) always runs, uncapped; the result file's ``capped`` names the stage cut. Two plans with the same lists are one node. A node costs the common start from round K's start to round K+2's
 (K = 1: from the match's start), the saver's game over the same rounds and the three games (a rush game twice when
 its candidates differ).
 """
@@ -741,36 +742,50 @@ def words(plan: Plan) -> str:
 
 
 class Capped(Exception):
-    """The time cap of :func:`search` passed in a stage: (the stage and how many of its plans were valued, every
-    plan's value so far)."""
+    """The time cap of :func:`search` passed in a stage: the stage and how many of its plans were valued."""
 
 
 def search(g: Game, pool: Any, save: Any, seed: Plan | None = None, until: float | None = None) -> tuple:
-    """The best plan (the best mean of the last stage), every plan's (value, games, seconds, forks) and the last
-    stage's rows; ``save(best, vals, False)`` after the spot
+    """The best plan (the best mean of the last stage), every plan's (value, games, seconds, forks), the last
+    stage's rows and the stage the time cap cut (None: none); ``save(best, vals, False)`` after the spot
     pass and after every layer (the best so far: a stopped run leaves a result). ``seed``: the first stage values
     it and ``prev`` in place of the enumeration (:func:`candidates`). ``until``: a ``time.perf_counter()`` time;
-    past it a stage takes the results already finished (at least one) and raises :class:`Capped`."""
-    import multiprocessing
+    past it the stage in progress takes the results already finished (at least one) and the stages before the last
+    end there (:class:`Capped`); the last stage always runs, uncapped."""
+    import threading
 
     vals: dict[Plan, tuple] = {}
-    skipped: set[Plan] = set()  # the children given their parent's value (not valued)
     t0 = time.perf_counter()
     nd = g.frozen[1]
     opening = lambda p: tuple((s.tower, s.round) for s in p.defence[nd:])  # noqa: E731 - the free items' only
 
-    def value(plans: list[Plan], stage: str) -> None:
+    def value(plans: list[Plan], stage: str, cap: bool = True) -> None:
+        """``plans`` not valued yet, valued by the pool, at most one more in flight than it has processes; with
+        ``cap``, past ``until`` no further plan is started (at least one is), the ones started finish, and
+        :class:`Capped` is raised when some were left."""
         new = [p for p in dict.fromkeys(plans) if p not in vals]
-        it = pool.imap(_value, new, chunksize=1)
-        for n, p in enumerate(new):
-            late = n > 0 and until is not None and time.perf_counter() > until
-            try:
-                v = it.next(0 if late else None)
-            except multiprocessing.TimeoutError:
-                raise Capped(f"{stage}: {n} of {len(new)} plans valued", vals) from None
-            vals[p] = v
-            print(f"{v[0]:.0f} {words(p)}: " + "; ".join(f"{x['name']} {x['lost']} lost {x['eco']:.0f}"
-                                                         for x in v[1]) + f" ({v[2]} s, {v[3]} forks)", flush=True)
+        room, fed, stop = threading.Semaphore(getattr(pool, "_processes", WORKERS) + 1), [], [False]
+
+        def feed():  # read by the pool's task thread
+            for p in new:
+                room.acquire()
+                if stop[0] or cap and fed and until is not None and time.perf_counter() > until:
+                    return
+                fed.append(p)
+                yield p
+
+        try:
+            for n, v in enumerate(pool.imap(_value, feed(), chunksize=1)):
+                p = fed[n]
+                vals[p] = v
+                room.release()
+                print(f"{v[0]:.0f} {words(p)}: " + "; ".join(f"{x['name']} {x['lost']} lost {x['eco']:.0f}"
+                                                             for x in v[1]) + f" ({v[2]} s, {v[3]} forks)", flush=True)
+        finally:
+            stop[0] = True
+            room.release()  # a feed waiting for room ends
+        if len(fed) < len(new):
+            raise Capped(f"{stage}: {len(fed)} of {len(new)} plans valued")
 
     def spot_pass(p: Plan, stage: str) -> Plan:
         """Each free defence tower of ``p`` in turn at each of its first ``N_SPOTS`` spots, the best kept; the
@@ -792,53 +807,56 @@ def search(g: Game, pool: Any, save: Any, seed: Plan | None = None, until: float
                 p = move(p, (s.tower, s.spot), g.pref[s.tower])
         return p
 
-    first = [*(candidates(g) if seed is None else [seed]), g.prev]
-    value(first, "enumerated" if seed is None else "seeded")
-    ranked = sorted(dict.fromkeys(first), key=lambda c: -vals[c][0])
-    print(f"{'enumerated' if seed is None else 'seeded'}: {len(ranked)} plans valued, best {vals[ranked[0]][0]:.0f}, {time.perf_counter() - t0:.0f} s",
-          flush=True)
-    n0 = len(vals)
-    spot_pass(ranked[0], "spot pass")
-    again = [relocate(p) for p in ranked[:N_TOP]]
-    value(again, f"the top {N_TOP} again")
-    ranked = sorted(vals, key=lambda c: -vals[c][0])
-    print(f"spot pass and the top {N_TOP} again: {len(vals) - n0} plans valued, best {vals[ranked[0]][0]:.0f}, "
-          f"{time.perf_counter() - t0:.0f} s; first spots {g.pref}", flush=True)
-    save(ranked[0], vals, False)
-    beam =ranked[:WIDTH] + [c for c in {opening(c): c for c in reversed(ranked)}.values() if c not in ranked[:WIDTH]]
-    layer = 0
-    while beam:
-        kids = list(dict.fromkeys(c for p in beam if len(p.all) < MAX_ITEMS for c in children(g, p) if c not in vals))
-        # an economy item appended behind an economy item its parent left undone in every game is never bought
-        # (``plan.next`` plays the first open economy item first): the child gets the parent's value, no beam place
-        behind = {c: p for p in beam for c in kids if c.defence == p.defence and c.economy[:-1] == p.economy
-                  and all(x["open"][0] for x in vals[p][1])}
-        for c, p in behind.items():
-            vals[c] = vals[p]
-            skipped.add(c)
-            print(f"behind: {words(c)} valued as {words(p)}", flush=True)
-        kids = [c for c in kids if c not in behind]
-        if not kids:
-            break
-        top = max(v[0] for v in vals.values())
-        layer += 1
-        value(kids, f"layer {layer}")
-        best = max(vals[c][0] for c in kids)
-        print(f"layer: {len(kids)} plans valued, best {best:.0f}, {time.perf_counter() - t0:.0f} s", flush=True)
-        save(max(vals, key=lambda p: vals[p][0]), vals, False)
-        if best - top < MIN_GAIN:
-            break
-        ranked = sorted(kids, key=lambda c: -vals[c][0])
-        # besides the best WIDTH, the best of each defence timing (the round of the first free defence item with one)
-        timing = lambda p: next((s.round for s in p.defence[nd:] if s.round), None)  # noqa: E731
-        beam = ranked[:WIDTH] + [c for c in {timing(c): c for c in reversed(ranked)}.values() if c not in ranked[:WIDTH]]
-    n0 = len(vals)
-    spot_pass(max(vals, key=lambda p: vals[p][0]), "spot pass on the best")
-    print(f"spot pass on the best: {len(vals) - n0} plans valued, {time.perf_counter() - t0:.0f} s", flush=True)
-    # the last stage: the best N_NOISE plans valued (not skipped) each with its NUDGES variants; the best mean wins
-    tops = sorted((p for p in vals if p not in skipped), key=lambda p: -vals[p][0])[:N_NOISE]
+    def stages() -> None:
+        """Every stage before the last (module docstring (1), (2))."""
+        first = [*(candidates(g) if seed is None else [seed]), g.prev]
+        value(first, "enumerated" if seed is None else "seeded")
+        ranked = sorted(dict.fromkeys(first), key=lambda c: -vals[c][0])
+        print(f"{'enumerated' if seed is None else 'seeded'}: {len(ranked)} plans valued, best "
+              f"{vals[ranked[0]][0]:.0f}, {time.perf_counter() - t0:.0f} s", flush=True)
+        n0 = len(vals)
+        spot_pass(ranked[0], "spot pass")
+        again = [relocate(p) for p in ranked[:N_TOP]]
+        value(again, f"the top {N_TOP} again")
+        ranked = sorted(vals, key=lambda c: -vals[c][0])
+        print(f"spot pass and the top {N_TOP} again: {len(vals) - n0} plans valued, best {vals[ranked[0]][0]:.0f}, "
+              f"{time.perf_counter() - t0:.0f} s; first spots {g.pref}", flush=True)
+        save(ranked[0], vals, False)
+        beam = ranked[:WIDTH] + [c for c in {opening(c): c for c in reversed(ranked)}.values() if c not in ranked[:WIDTH]]
+        layer = 0
+        while beam:
+            kids = list(dict.fromkeys(c for p in beam if len(p.all) < MAX_ITEMS for c in children(g, p)
+                                      if c not in vals))
+            if not kids:
+                break
+            top = max(v[0] for v in vals.values())
+            layer += 1
+            value(kids, f"layer {layer}")
+            best = max(vals[c][0] for c in kids)
+            print(f"layer: {len(kids)} plans valued, best {best:.0f}, {time.perf_counter() - t0:.0f} s", flush=True)
+            save(max(vals, key=lambda p: vals[p][0]), vals, False)
+            if best - top < MIN_GAIN:
+                break
+            ranked = sorted(kids, key=lambda c: -vals[c][0])
+            # besides the best WIDTH, the best of each defence timing (the round of the first free defence item with
+            # one)
+            timing = lambda p: next((s.round for s in p.defence[nd:] if s.round), None)  # noqa: E731
+            beam = ranked[:WIDTH] + [c for c in {timing(c): c for c in reversed(ranked)}.values()
+                                     if c not in ranked[:WIDTH]]
+        n0 = len(vals)
+        spot_pass(max(vals, key=lambda p: vals[p][0]), "spot pass on the best")
+        print(f"spot pass on the best: {len(vals) - n0} plans valued, {time.perf_counter() - t0:.0f} s", flush=True)
+
+    capped = None
+    try:
+        stages()
+    except Capped as c:
+        capped = str(c.args[0])
+        print(f"capped in {capped}, {time.perf_counter() - t0:.0f} s: the last stage follows", flush=True)
+    # the last stage, uncapped: the best N_NOISE plans each with its NUDGES variants; the best mean wins
+    tops = sorted(vals, key=lambda p: -vals[p][0])[:N_NOISE]
     var = {p: nudges(g, p) for p in tops}
-    value([q for p in tops for q in var[p]], "noise")
+    value([q for p in tops for q in var[p]], "noise", cap=False)
     noise = []
     for p in tops:
         vs = [vals[p][0]] + [vals[q][0] for q in var[p]]
@@ -849,7 +867,7 @@ def search(g: Game, pool: Any, save: Any, seed: Plan | None = None, until: float
     win = tops[max(range(len(tops)), key=lambda i: noise[i]["mean"])]
     print(f"noise: {len(tops)} plans with {sum(map(len, var.values()))} variants, {time.perf_counter() - t0:.0f} s; "
           f"best mean {words(win)}", flush=True)
-    return win, vals, noise
+    return win, vals, noise, capped
 
 
 def nudges(g: Game, plan: Plan) -> list[Plan]:
@@ -996,9 +1014,9 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
                     "here (seeded, after_base): the first stage values it and prev, no enumeration")
     ap.add_argument("--workers", type=int, default=WORKERS, help="processes valuing plans")
     ap.add_argument("--log", default=None, metavar="FILE", help="the stage output written to this file instead")
-    ap.add_argument("--seconds", type=float, default=None, help="the time cap: past N seconds from the start the "
-                    "stage in progress takes the results already finished, the best so far is saved (done false, "
-                    "capped: the stage and its plans valued) and the run exits 0")
+    ap.add_argument("--seconds", type=float, default=None, help="the time cap: past N seconds from the start no "
+                    "further plan is started in the stage in progress, the stages before the last end there, the "
+                    "last stage runs; the result file's capped: the stage cut and its plans valued")
     a = ap.parse_args(list(argv) if argv is not None else None)
     if a.log:
         import sys
@@ -1042,15 +1060,9 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
         return res
 
     seed = None if a.seed is None else after_base(g, seeded(g, json.loads(Path(a.seed).read_text(encoding="utf-8"))))
-    try:
-        with pool(g, a.workers) as ex:
-            best, vals, noise = search(g, ex, save, seed, None if a.seconds is None else t0 + a.seconds)
-    except Capped as c:  # the best so far saved, not done
-        stage, vals = c.args
-        print(f"capped at {a.seconds} s in {stage}", flush=True)
-        print("\n".join(show_lines(save(max(vals, key=lambda p: vals[p][0]), vals, False, stage))))
-        return 0
-    print("\n".join(show_lines(save(best, vals, True, noise=noise))))
+    with pool(g, a.workers) as ex:
+        best, vals, noise, capped = search(g, ex, save, seed, None if a.seconds is None else t0 + a.seconds)
+    print("\n".join(show_lines(save(best, vals, True, capped, noise))))
     return 0
 
 
