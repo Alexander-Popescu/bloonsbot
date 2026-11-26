@@ -69,3 +69,92 @@ event 33; the sim's plain match models that with `UnknownsConfig.network_latency
 on his field (the replay injects the real entries). The window's end (720 ticks after the cast) is outside the 300
 ticks compared here; ES §9.3 verified it on the Speed Bananza trace. Not seen in these casts: a boosted bloon's
 children (verified in ES §9.3), a boosted MOAB's children.
+
+## Tower Boost (`TowerPower_Boost`)
+
+1. Uses 3; first ready 15 s after the match start; cooldown 30 s (MinCooldown 15 only with Cobra BoostReducer
+   towers); the global lock as above.
+2. Cast: category Tower, TargetingSide Self: `ActivateTowerBoost` @0x1004d44a8 -> `CPowerFactory::FirePowerTasks`
+   @0x10012b5aa on the caster's own field, network event 32 for the mirror. The weapon's TowerModifier
+   (`CApplyTowerModifierTask::FireAt` @0x100399e68, re-read): Range 100000 x 0.625 = 62500 world units, strict
+   `d^2 < r^2` from (0, 0) through the field's own `CTowerManager::GetTowersInRange`: every tower of the caster's
+   field **standing at the cast**, sentries included (they are tower-manager towers), the power agent (the task's
+   user tower) excluded; for each such tower every entry of its +0x128 list (its aircraft) gets the modifier too, with
+   no range or filter test. Towers placed later are not boosted (ModifyNewlySpawnedTowers false: FireAt subscribes to
+   CTowerSpawnedEvent only when +0x249 is set), nor re-added when moved (ModifyMovingTowers false).
+3. Effect: PriorityLevel 1, Cooldown and FireDelay `x 0.55556` (attack speed x1.8). The weapon state machine reads
+   `Mod.Cooldown` / `Mod.FireDelay` every tick, so a running cooldown is shortened at once and lengthened back at
+   once at the end; projectiles in flight keep their fire-time stack; abilities (AbilityCooldown) are not changed.
+   A Banana Farm's weapon is a tower weapon like any other: its cooldown is shortened (the bananas come sooner; the
+   farm weapon's `MaxShots` per round is not a stat the boost changes).
+4. Duration: `Process` @0x10039a3c4 `elapsed += dt`, removed at `elapsed >= 12.0`: 721 updates, 720 boosted TOWERS
+   phases (ES §9.2), real time (between rounds too).
+5. Stacking: Stackable default 1, ReplacesPriorityLevel 0 (AddModifier @0x100398be8): a second cast would add a
+   second x0.55556, but the 30 s (min 15 s) cooldown is longer than the 12 s window, so two never overlap. A Village
+   aura (level 0) and the boost (level 1) multiply: the stack evaluates `x*a + b` per modifier, ascending level.
+
+Simulator: `match/powers.py:326-330`, `engine/tasks/powers_tower.py:90` activate_tower_power, `:114`
+fire_tower_power_tasks, `engine/modifiers.py:508` _targets_in_range (aircraft `:541-547`), `:551`
+fire_tower_modifier, `:616` process_tower_modifier_task, `:125` apply_stack; C++ `cpp/full/fs_powers.cpp:311`
+fire_tower_power, `cpp/full/fs_modifiers.cpp:507` fire_tower_modifier, `:472` process_tower_modifier_task.
+**Equal; no change.**
+
+Real casts (our own field, the authoritative one):
+
+- `e10_match18_ceramic/.../btdb_20261105_184417_wattle_resorts_Arena_m1.btrace 0 8055 300 --power TowerPower_Boost
+  8062`: every fire tick of every weapon equal over 300 ticks: three Monkey Engineers 14 / 14 each (22-tick period),
+  the Banana Farm 3 / 3 (8067, 8166, 8265: a 99-tick period; its unboosted cooldown 2.9366 s is 176 ticks), the Ace's
+  aircraft weapons 4 / 4 (78-tick period, unboosted 2.2857 s = 137 ticks), 3 / 3 and 65 / 65; aircraft positions
+  equal at +1..+300. The real modifier task is listed in frames 8062-8782 (721 frames). `--core py` gives the same.
+- `e10_match16_ceramic/.../riverside...btrace 0 5570 300 --power TowerPower_Boost 5577`: Bloonchipper, Banana Farm
+  and aircraft fire ticks equal until 5611; after that the fields differ because our real Red Hot Spikes at 5604
+  is not in the sim (one power per replay).
+
+Not proven on a trace: a sentry, a Village-buffed tower, a tower placed or moved inside the window, and a tower
+upgraded inside the window (whether the upgrade keeps the tower's modifier stack is not read here).
+
+## Red Hot Spikes (`TrackPower_RedHotSpikes`)
+
+1. Uses 3; MaxCooldown 0: ready at the match start and again at once after each use (elapsed 0 >= cooldown 0);
+   the global lock as above.
+2. Placement (PlacementMode Tower): `CPowerButton::BeginPlacingPowerTower` @0x1004654ec ->
+   `HandleEvent(CTowerPlacementDone)` @0x1004663b6 -> `UsePower` + `FirePowerTasks` (seed 0). The test,
+   `tower_placement::can_place` @0x10053bc10 -> `CMap::CanPlaceTower` @0x1002273ce: the PlacementRadius 8 HitTest on
+   path pixels only (CanBePlacedOnPath true, land and water false), then `DoesTowerOverlap` @0x10016cfa6 (not over a
+   tower). No cash: `CalculateTowerBaseCost` @0x10053a000 returns PowerEnergyCost for power tower types.
+3. The pile: `FirePowerTasks` builds a transient power tower (RNG 48271), fires its weapon inside the call and marks
+   the tower dead (`port_a.md`). One Projectile: NumPersists 20 (pierce 20; the .tower's "10 bloons" text is not the
+   data), TerminateOnZeroPersists, CollisionType **Continual** (no hit memory: a bloon on the pile is hit every tick,
+   1 pierce each), Damage 1 Plasma, SpreadAngle 180 from the tower RNG. Camo: hit (`CWeapon::Fire` @0x10036db8e,
+   the tower's CanTargetCamo true). Lead: popped (Lead.bloon DamageImmunity Piercing, Fire, Juggernaut, MOABMauler;
+   no Plasma). MOAB-class: 1 damage per tick of overlap, 1 pierce each.
+4. Lifetime: none; RemoveOnRoundEnd false, `RemoveAfterRoundStart` (2) is not a string in the binary: the pile stays
+   across rounds until its 20 pierce is used. Timing: the game creates it after the cast frame's phases (frame F
+   shows the use and the pile at pierce 20; its first hit is in F+1, ES §9.1 [s-late]); the sim fires it at the start
+   of the tick its action is applied, so a cast applied in the tick of F+1 hits as the game does (its tracker shows
+   the use one tick later, which changes nothing with cooldown 0).
+5. Limit: Count 3 = three piles per match. LimitedAmount 3 is read by `can_place_another_tower` @0x10053d410 for the
+   setup's limited towers (`port_p6.md`, which corrects ES §9.4's "never read"); with Count 3 the use count caps it
+   the same.
+
+Simulator: `match/powers.py:308-315` (placement and limit checks), `:164` _track_power_placement_ok, `:208`
+_fire_power_tasks, `:356-365`; `engine/tasks/powers_track.py:121` power_context, `:174` run_root_tasks; C++
+`cpp/full/fs_powers.cpp:491` placement_ok, `:503` fire_track_placed. **Equal; no change** (the header comment of
+`fs_powers.cpp` named Red Hot Spikes as the legacy no-camo context; `LEGACY_CONTEXT_POWERS` is empty: corrected).
+
+Real cast: `e10_match18_ceramic/.../wattle_resorts...btrace 0 1685 300 --power TrackPower_RedHotSpikes 1692` (drop
+148.25, 103.50 sim coordinates): real pile 20 -> 12 pierce over 294 frames, 8 pops; sim 8 pops, pierce 12 at the end,
+first hit in the same tick; the field (bloons, layers, lives) equal at +1 / +30 / +60 / +120 / +200 / +300 and all 36
+entered bloons' track distances equal (0.000). `--core py` gives the same. Earlier: nine uses in ES §9.4.
+
+Not proven on a trace: a MOAB-class or Lead bloon on a pile, the overlap refusal next to a tower.
+
+## Tool notes (`tools/dense_hits.py --power`)
+
+- An Opponent power (Bloon Boost): SLOT is the target's field; the other slot casts with `transit_ticks=1` one tick
+  early, so the modifier is added in the NETWORK phase of the tick of frame TICK (the frame whose tracker first
+  shows the use).
+- A placed power: frame TICK is the one that first shows the pile (its drop point is read there); the sim casts in
+  the next tick, the pile's first hit as in the game.
+- The "sent" flag of an injected bloon is a heuristic (the send queue shrank that tick); a natural bloon entering in
+  the same tick as a send is labelled sent (cards 25095).
