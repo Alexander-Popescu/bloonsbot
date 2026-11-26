@@ -246,7 +246,11 @@ def make_player(spec: Mapping[str, Any], gd: Any, seed: int) -> Any:
     """The player of an arena spec: ``{"kind": "bot", "params", "plan"}`` the league bot (``bots.make_bot``: its
     params are the ``plan.Params`` names and values, an unknown name raises; the plan passed through; no decision
     log); ``{"kind": "script", ...}`` ``league.script.ScriptPlayer``; ``{"kind": "net", "name", "weights": path |
-    null}`` ``tools/net_lib/env.NetPlayer`` (``tools/`` on the import path, as the arena has it)."""
+    null}`` ``tools/net_lib/env.NetPlayer`` (``tools/`` on the import path, as the arena has it); ``{"kind": "seat",
+    "name", "record", "slot"}`` the pool record's player in his recorded slot as the league's ``pro_reacting``
+    fixture has him (:func:`make_opponent`, seeded with ``seed``), or with ``"inputs"`` (a path under the main
+    checkout: ``trace.inputs`` JSON of a real session) that slot's inputs open-loop (``ProReplayPlayer``); its facts
+    :func:`seat_facts`."""
     kind = spec.get("kind")
     if kind == "net":
         from net_lib.env import NetPlayer
@@ -261,7 +265,38 @@ def make_player(spec: Mapping[str, Any], gd: Any, seed: int) -> Any:
         from bloonsim.league.script import ScriptPlayer
 
         return ScriptPlayer(gd, spec)
-    raise ValueError(f"player kind {kind!r} is not 'bot', 'script' or 'net'")
+    if kind == "seat":
+        f = seat_facts(spec)
+        if spec.get("inputs"):  # a real session's opponent: his trace-derived inputs, open-loop
+            from bloonsim.players.pro import ProReplayPlayer
+            from bloonsim.trace.inputs import load
+
+            acts = load(paths.main_checkout() / str(spec["inputs"]))[0]
+            return ProReplayPlayer(acts, int(f["slot"]), gd=gd, side=f["side"],
+                                   send_lag=int(paths.PRO_SEND_LAG_TICKS))
+        return make_opponent({"seat_row": {"match_id": f["record"], "slot": f["slot"], "side": f["side"]},
+                              "seed": int(seed), "opp_kind": "pro_reacting"}, gd, int(f["slot"]))
+    raise ValueError(f"player kind {kind!r} is not 'bot', 'script', 'net' or 'seat'")
+
+
+def seat_facts(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """The game facts of a ``seat`` spec: ``{record, slot, map, side, mode, ruleset, towers, powers, last_round,
+    won}``. A pool record's (``{"kind": "seat", "record", "slot"}``) from the record (``players.pro.record_slot``;
+    towers as played, ``pool.record_towers``; ``won``: the record's winner is this slot, None without one); a real
+    session's opponent (``"inputs"``: his derived inputs) carries them in the spec."""
+    if spec.get("inputs"):
+        return {k: spec.get(k) for k in ("record", "slot", "map", "side", "mode", "ruleset", "towers", "powers",
+                                        "last_round", "won")}
+    from bloonsim.league.pool import record_towers
+    from bloonsim.players.pro import load_records, record_slot
+
+    mid, slot = str(spec["record"]), int(spec["slot"])
+    rec = load_records(str(paths.records_dataset(mid)))[mid]
+    row, res = record_slot(rec, slot), rec.get("result") or {}
+    return {"record": mid, "slot": slot, "map": row["map"], "side": row["side"], "mode": row["mode"],
+            "ruleset": row["ruleset"], "towers": record_towers(rec, slot), "powers": list(row["powers"]),
+            "last_round": int(res.get("final_round") or 0),
+            "won": None if res.get("winner") is None else int(res["winner"]) == slot}
 
 
 def rc_transit() -> int:
@@ -586,4 +621,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 __all__ = ["BOT_PERIOD_TICKS", "BOT_POWERS", "CHUNK_TICKS", "BOT_TOWERS", "DEFAULT_OPP_KIND","END_PAD_TICKS",
            "LIVES_OFFSET", "REACTION_DELAY_TICKS", "action_row", "bot_powers_for", "bot_towers_for", "main",
-           "make_opponent", "make_player", "match_config", "opp_kind_of", "resolve_version", "run_game", "worktree_version"]
+           "make_opponent", "make_player", "match_config", "seat_facts", "opp_kind_of", "resolve_version", "run_game", "worktree_version"]

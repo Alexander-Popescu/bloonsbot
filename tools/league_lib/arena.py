@@ -33,6 +33,15 @@ start. Determinism: the seed is the only input that varies; the bot's live-only 
 (``PlanPlayer.defend_s`` None, no ``KillJob``: ``make_plan_player`` alone sets them, the result shows
 ``defend_s``); string hashes must be fixed (``league.game.hash_seed_problem``: :func:`play` refuses otherwise, and
 :func:`main` re-runs itself through ``version.game_cmd`` / ``game_env`` when they are not).
+
+**Seat games.** A ``{"kind": "seat", "name", "record", "slot"}`` spec (``league.game.make_player``: the pool
+record's player as the league's ``pro_reacting`` fixture plays him; with ``"inputs"`` a real session's opponent,
+open-loop) is tied to its record (``league.game.seat_facts``): when either player is a seat, the map, mode and
+ruleset are the record's (``map_name`` is not read; the game data of that mode and ruleset), the seat sits in his
+recorded slot and side, the other player in the other ones, the engine's RNG seed is ``seed``, the seat is observed
+every tick and his actions land at once (the league's pro slot) and is bound to the live rollout (the reacting
+seat's clone readings), and ``max_round`` None is the recording's last round. Alive at the cap is a draw (``winner``
+None; the score rule is not used). :func:`seat_game` is that call. ``tools/humans.py`` lists the seats.
 """
 
 from __future__ import annotations
@@ -143,19 +152,29 @@ def _fresh() -> None:
 def _loadout(spec: Mapping[str, Any], gd: Any) -> Any:
     from bloonsim.league import game as G
     from bloonsim.match.config import Loadout
+    from bloonsim.trace.diff import _rules_powers
 
     if spec.get("kind") in ("bot", "net"):
         return Loadout(tuple(G.BOT_TOWERS), G.bot_powers_for(gd))
+    if spec.get("kind") == "seat":  # his loadout as played, his powers made legal for the rules (the league's)
+        f = G.seat_facts(spec)
+        return Loadout(tuple(f["towers"]), tuple(_rules_powers(list(f["powers"]), gd, int(f["slot"]), [])))
     pw = [p for p in spec.get("powers", G.BOT_POWERS) if p in gd.powers and p not in gd.rules.banned_powers]
     return Loadout(tuple(spec["loadout"]), tuple(pw))
 
 
-def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 30) -> dict:
+def seat_game(x: dict, seat: dict, seed: int, max_round: int | None = None) -> dict:
+    """One game of ``x`` against the ``seat`` spec on the seat's record (module docstring, "Seat games")."""
+    return play(x, seat, None, seed, max_round)
+
+
+def play(a: dict, b: dict, map_name: str | None, seed: int, max_round: int | None = 30) -> dict:
     """One game of ``a`` against ``b`` on ``map_name`` (module docstring). ``{"winner": 0 (a) | 1 (b) | None,
     "why", "a_side", "a_host", "tick", "round", "lives": [a, b], "money": [a, b], "score": [a, b], "seconds",
     "thinks": [a, b], "errors", "defend_s": [a, b], "rounds", "time": {...}}``; ``money``: cash plus tower sale
     values; ``time``: seconds in each seat's calls (its thinks and forks), in the main game's ``step`` and
     ``observe``, the slowest think per seat, the forks run."""
+    from bloonsim.data.gamedata import load_game_data
     from bloonsim.decision_core import plan as P
     from bloonsim.decision_core import react as R
     from bloonsim.fast import Rollout
@@ -172,8 +191,19 @@ def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 30) -> dic
     if hs is not None:
         raise RuntimeError(hs)
     _fresh()
-    gd, mode, ruleset = arena()
-    sa, a_side = seed % 2, ("left", "right")[(seed // 2) % 2]  # a's slot and side
+    seat = next((s for s in (a, b) if s.get("kind") == "seat"), None)
+    if seat is None:
+        gd, mode, ruleset = arena()
+        sa, a_side = seed % 2, ("left", "right")[(seed // 2) % 2]  # a's slot and side
+        eseed, max_round = seed // 4, 30 if max_round is None else max_round
+    else:  # a seat game: the record's map, mode and rules, the seat in his recorded slot and side
+        f = G.seat_facts(seat)
+        map_name, mode, ruleset = f["map"], f["mode"], f["ruleset"]
+        gd = load_game_data(None, mode, ruleset)
+        mine = seat is a
+        sa = int(f["slot"]) if mine else 1 - int(f["slot"])
+        a_side = f["side"] if mine else ("right" if f["side"] == "left" else "left")
+        eseed, max_round = seed, int(f["last_round"]) if max_round is None else max_round
     other = "right" if a_side == "left" else "left"
     specs, sides = ((a, b), (a_side, other)) if sa == 0 else ((b, a), (other, a_side))  # by slot
     ab = lambda xs: [xs[sa], xs[1 - sa]]  # noqa: E731 - by slot -> [a, b]
@@ -189,14 +219,16 @@ def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 30) -> dic
                 seats[i] = _Seat(G.make_opponent({"spec": spec, "seed": seed}, gd, i), i, errors, "ab"[i != sa])
             except Exception as e:  # noqa: BLE001 - a spec that cannot be made: its seat loses
                 raise _lost(errors, "ab"[i != sa], i, "make", e) from e
-        cfg = MatchConfig(map_name=str(map_name), loadouts=(los[0], los[1]), seed=seed // 4, map_sides=sides,
+        lottery = any(len(lo.towers) > int(getattr(gd.rules, "selectable_tower_count", 3) or 3) for lo in los)
+        cfg = MatchConfig(map_name=str(map_name), loadouts=(los[0], los[1]), seed=eseed, map_sides=sides,
                           mode=mode, ruleset=ruleset, visibility=visibility_preset("memory"), core="cpp_full",
-                          round_complete_transit_ticks=G.rc_transit())
+                          lottery_tower=lottery, round_complete_transit_ticks=G.rc_transit())
         r = _Timed(Rollout(new_state(cfg, gd), gd, copy=False, require_native=False))
-        slots = [PlayerSlot(s, decision_period_ticks=G.BOT_PERIOD_TICKS, reaction_delay_ticks=G.REACTION_DELAY_TICKS)
-                 for s in seats]
+        rec = [s.get("kind") == "seat" for s in specs]  # a seat plays as the league's pro: every tick, no delay
+        slots = [PlayerSlot(s, decision_period_ticks=1 if rec[i] else G.BOT_PERIOD_TICKS,
+                            reaction_delay_ticks=0 if rec[i] else G.REACTION_DELAY_TICKS) for i, s in enumerate(seats)]
         for i, s in enumerate(seats):
-            s.bind_match(_View(r.r, i), i)
+            s.bind_match(r.r if rec[i] else _View(r.r, i), i)
         start_players(r.r, (slots[0], slots[1]))
         drv = Driver(r, slots, -1, [], [], None, 20_000 * (int(max_round) + 2))
         for m in range(2, int(max_round) + 2):
@@ -205,7 +237,7 @@ def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 30) -> dic
             rounds.append([m, int(r.r.tick)] + ab([int(r.r.lives(0)), int(r.r.lives(1))]))
     except _Out as e:
         why, loser = "error", int(e.args[0])
-    out = {"why": why, "a_side": a_side, "a_host": sa == 0, "errors": errors, "rounds": rounds,
+    out = {"why": why, "map": map_name, "a_side": a_side, "a_host": sa == 0, "errors": errors, "rounds": rounds,
            "thinks": ab([getattr(getattr(s, "player", None), "n_thinks", 0) for s in seats]),
            "defend_s": ab([getattr(getattr(s, "player", None), "defend_s", None) for s in seats])}
     if r is None:  # a spec could not be made
@@ -219,8 +251,9 @@ def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 30) -> dic
         win = 1 - loser
     elif res is not None and res.winner in (0, 1):
         win, out["why"] = int(res.winner), "death"
-    else:
-        win, out["why"] = (None if score[0] == score[1] else int(score[1] > score[0])), out["why"] or "cap"
+    else:  # a seat game alive at the recording's last round: a draw
+        win = None if seat is not None or score[0] == score[1] else int(score[1] > score[0])
+        out["why"] = out["why"] or "cap"
     return {**out, "winner": None if win is None else int(win != sa), "tick": int(ms.tick),
             "round": int(ms.round.current or 0), "lives": ab([s["lives"] for s in snaps]),
             "money": ab([s["liquid"] for s in snaps]), "score": ab([round(x, 1) for x in score]),
@@ -250,7 +283,7 @@ def main(argv: Sequence[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/league.py game", allow_abbrev=False)
     ap.add_argument("--a", required=True)
     ap.add_argument("--b", required=True)
-    ap.add_argument("--map", required=True)
+    ap.add_argument("--map", default=None, help="the map (a seat game: the seat's record's)")
     ap.add_argument("--seed", type=int, nargs="+", required=True)
     ap.add_argument("--max-round", type=int, default=None)
     o = ap.parse_args(list(argv[1:]))
@@ -260,10 +293,10 @@ def main(argv: Sequence[str]) -> int:
         print((p.stdout + p.stderr).strip())
         return p.returncode
     a, b = _spec(o.a), _spec(o.b)
-    mr = o.max_round or min([int(s["max_round"]) for s in (a, b) if s.get("max_round")] or [30])
+    mr = o.max_round or min([int(s["max_round"]) for s in (a, b) if s.get("max_round")] or [None])
     for seed in o.seed:
         print(json.dumps(play(a, b, o.map, seed, mr), sort_keys=True), flush=True)
     return 0
 
 
-__all__ = ["BOT", "main", "play"]
+__all__ = ["BOT", "main", "play", "seat_game"]

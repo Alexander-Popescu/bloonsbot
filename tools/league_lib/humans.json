@@ -1,0 +1,3122 @@
+{
+ "players": [
+  {
+   "kind": "seat",
+   "name": "DUAATBU/0",
+   "record": "DUAATBU",
+   "slot": 0,
+   "map": "frozen_river",
+   "side": "left",
+   "last_round": 35,
+   "towers": [
+    "BananaFarm",
+    "SpikeFactory",
+    "GlueGunner"
+   ],
+   "powers": [
+    "TowerPower_Empowered",
+    "EconomyPower_CopyEco",
+    "TrackPower_LightningBolts"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 35, sim death dead 0 round 10"
+  },
+  {
+   "kind": "seat",
+   "name": "DUAATBU/1",
+   "record": "DUAATBU",
+   "slot": 1,
+   "map": "frozen_river",
+   "side": "right",
+   "last_round": 35,
+   "towers": [
+    "MonkeyEngineer",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "EconomyPower_SaltedWounds",
+    "TrackPower_MonkeyAcid",
+    "SabotagePower_EcoChoke"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 35, sim death dead 0 round 10"
+  },
+  {
+   "kind": "seat",
+   "name": "DUAFLPX/0",
+   "record": "DUAFLPX",
+   "slot": 0,
+   "map": "frozen_river",
+   "side": "left",
+   "last_round": 20,
+   "towers": [
+    "MonkeyApprentice",
+    "BananaFarm",
+    "CobraMonkey"
+   ],
+   "powers": [
+    "SabotagePower_PriceGouge",
+    "EconomyPower_SaltedWounds",
+    "TrackPower_LightningBolts"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 20, sim death dead 1 round 16"
+  },
+  {
+   "kind": "seat",
+   "name": "DUAFLPX/1",
+   "record": "DUAFLPX",
+   "slot": 1,
+   "map": "frozen_river",
+   "side": "right",
+   "last_round": 20,
+   "towers": [
+    "BananaFarm",
+    "MonkeyEngineer",
+    "HeliPilot"
+   ],
+   "powers": [
+    "EconomyPower_SuperEcoBoost",
+    "SabotagePower_EcoChoke",
+    "TowerPower_PopBoost"
+   ],
+   "won": true,
+   "held_out": true,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 20, sim death dead 1 round 16"
+  },
+  {
+   "kind": "seat",
+   "name": "DUAGFDM/0",
+   "record": "DUAGFDM",
+   "slot": 0,
+   "map": "battle_sands",
+   "side": "left",
+   "last_round": 21,
+   "towers": [
+    "MonkeyApprentice",
+    "BananaFarm",
+    "CobraMonkey"
+   ],
+   "powers": [
+    "SabotagePower_PriceGouge",
+    "EconomyPower_SaltedWounds",
+    "TrackPower_LightningBolts"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 21, sim death dead 0 round 11"
+  },
+  {
+   "kind": "seat",
+   "name": "DUAGFDM/1",
+   "record": "DUAGFDM",
+   "slot": 1,
+   "map": "battle_sands",
+   "side": "right",
+   "last_round": 21,
+   "towers": [
+    "DartMonkey",
+    "BananaFarm",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "SabotagePower_EcoChoke",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 21, sim death dead 0 round 11"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDDXBF/0",
+   "record": "DUDDXBF",
+   "slot": 0,
+   "map": "water_hazard",
+   "side": "left",
+   "last_round": 21,
+   "towers": [
+    "SniperMonkey",
+    "MonkeyBuccaneer",
+    "MonkeyAce"
+   ],
+   "powers": [
+    "TowerPower_Snipe",
+    "EconomyPower_SuperEcoBoost",
+    "TrackPower_GlueStorm"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 21, sim death dead 1 round 21"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDLYPA/1",
+   "record": "DUDLYPA",
+   "slot": 1,
+   "map": "offside",
+   "side": "right",
+   "last_round": 61,
+   "towers": [
+    "GlueGunner",
+    "SuperMonkey",
+    "MonkeyVillage"
+   ],
+   "powers": [
+    "TrackPower_LightningBolts",
+    "EconomyPower_SaltedWounds",
+    "TowerPower_DamageBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 61, sim death dead 0 round 46"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOABA/0",
+   "record": "DUDOABA",
+   "slot": 0,
+   "map": "sprinkler",
+   "side": "left",
+   "last_round": 19,
+   "towers": [
+    "MonkeyEngineer",
+    "MonkeyVillage",
+    "HeliPilot"
+   ],
+   "powers": [
+    "EconomyPower_SuperEcoBoost",
+    "TrackPower_MonkeyAcid",
+    "TowerPower_BigBloonBuster"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOBHC/0",
+   "record": "DUDOBHC",
+   "slot": 0,
+   "map": "shapes",
+   "side": "left",
+   "last_round": 34,
+   "towers": [
+    "MonkeyApprentice",
+    "BananaFarm",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "SabotagePower_EcoChoke",
+    "TowerPower_DamageBoost",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 34, sim death dead 0 round 29"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOBHC/1",
+   "record": "DUDOBHC",
+   "slot": 1,
+   "map": "shapes",
+   "side": "right",
+   "last_round": 34,
+   "towers": [
+    "SpikeFactory",
+    "BananaFarm",
+    "MonkeyEngineer"
+   ],
+   "powers": [
+    "EconomyPower_SuperEcoBoost",
+    "TrackPower_LightningBolts",
+    "SabotagePower_EcoChoke"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 34, sim death dead 0 round 29"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOBVS/0",
+   "record": "DUDOBVS",
+   "slot": 0,
+   "map": "wattle_resorts",
+   "side": "left",
+   "last_round": 14,
+   "towers": [
+    "GlueGunner",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_CopyEco"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 14, sim cap dead None round 17"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOBVS/1",
+   "record": "DUDOBVS",
+   "slot": 1,
+   "map": "wattle_resorts",
+   "side": "right",
+   "last_round": 14,
+   "towers": [
+    "MonkeyEngineer",
+    "BananaFarm",
+    "SpikeFactory"
+   ],
+   "powers": [
+    "TrackPower_LightningBolts",
+    "EconomyPower_DualEcoBoost",
+    "SabotagePower_EcoChoke"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 14, sim cap dead None round 17"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOCEM/0",
+   "record": "DUDOCEM",
+   "slot": 0,
+   "map": "swamp",
+   "side": "left",
+   "last_round": 19,
+   "towers": [
+    "GlueGunner",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": true,
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOCSF/1",
+   "record": "DUDOCSF",
+   "slot": 1,
+   "map": "in_ruins",
+   "side": "right",
+   "last_round": 4,
+   "towers": [
+    "MonkeyVillage",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 4, sim cap dead None round 7"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDODGR/0",
+   "record": "DUDODGR",
+   "slot": 0,
+   "map": "the_rift",
+   "side": "left",
+   "last_round": 20,
+   "towers": [
+    "BananaFarm",
+    "MonkeyAce",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "EconomyPower_CopyEco",
+    "TrackPower_LightningBolts",
+    "TowerPower_DamageBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDODGR/1",
+   "record": "DUDODGR",
+   "slot": 1,
+   "map": "the_rift",
+   "side": "right",
+   "last_round": 20,
+   "towers": [
+    "GlueGunner",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "SabotagePower_EcoChoke",
+    "TrackPower_LightningBolts",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDODGU/0",
+   "record": "DUDODGU",
+   "slot": 0,
+   "map": "riverside",
+   "side": "left",
+   "last_round": 14,
+   "towers": [
+    "MonkeyBuccaneer",
+    "MonkeyApprentice",
+    "BananaFarm"
+   ],
+   "powers": [
+    "TrackPower_LightningBolts",
+    "EconomyPower_CopyEco",
+    "SabotagePower_SellFreeze"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDODGU/1",
+   "record": "DUDODGU",
+   "slot": 1,
+   "map": "riverside",
+   "side": "right",
+   "last_round": 14,
+   "towers": [
+    "BananaFarm",
+    "MonkeyAce",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "SabotagePower_EcoChoke",
+    "TowerPower_DamageBoost",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDODKT/0",
+   "record": "DUDODKT",
+   "slot": 0,
+   "map": "battle_sands",
+   "side": "left",
+   "last_round": 14,
+   "towers": [
+    "IceTower",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOFVR/0",
+   "record": "DUDOFVR",
+   "slot": 0,
+   "map": "baggage_claim",
+   "side": "left",
+   "last_round": 14,
+   "towers": [
+    "TackTower",
+    "MonkeyVillage",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "TrackPower_MonkeyAcid",
+    "TowerPower_Snipe",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOFVR/1",
+   "record": "DUDOFVR",
+   "slot": 1,
+   "map": "baggage_claim",
+   "side": "right",
+   "last_round": 14,
+   "towers": [
+    "BoomerangThrower",
+    "MonkeyEngineer",
+    "CobraMonkey"
+   ],
+   "powers": [
+    "EconomyPower_SaltedWounds",
+    "SabotagePower_KnockOut",
+    "BloonPower_QuickShot"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOHXT/0",
+   "record": "DUDOHXT",
+   "slot": 0,
+   "map": "yellow_brick",
+   "side": "left",
+   "last_round": 36,
+   "towers": [
+    "TackTower",
+    "GlueGunner",
+    "MonkeyVillage"
+   ],
+   "powers": [
+    "EconomyPower_SuperEcoBoost",
+    "TrackPower_LightningBolts",
+    "TowerPower_DamageBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 36, sim death dead 1 round 16"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOHXT/1",
+   "record": "DUDOHXT",
+   "slot": 1,
+   "map": "yellow_brick",
+   "side": "right",
+   "last_round": 36,
+   "towers": [
+    "MonkeyVillage",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "EconomyPower_DualEcoBoost",
+    "TowerPower_PopBoost",
+    "SabotagePower_EcoChoke"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 36, sim death dead 1 round 16"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOKEW/0",
+   "record": "DUDOKEW",
+   "slot": 0,
+   "map": "snowy_castle",
+   "side": "left",
+   "last_round": 25,
+   "towers": [
+    "NinjaMonkey",
+    "GlueGunner",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOKEW/1",
+   "record": "DUDOKEW",
+   "slot": 1,
+   "map": "snowy_castle",
+   "side": "right",
+   "last_round": 25,
+   "towers": [
+    "BananaFarm",
+    "BoomerangThrower",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "SabotagePower_DeactivatedAbilities",
+    "EconomyPower_SuperEcoBoost",
+    "TrackPower_LightningBolts"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOKRY/0",
+   "record": "DUDOKRY",
+   "slot": 0,
+   "map": "farmyard",
+   "side": "left",
+   "last_round": 50,
+   "towers": [
+    "BananaFarm",
+    "SniperMonkey",
+    "MonkeyApprentice"
+   ],
+   "powers": [
+    "TowerPower_BigBloonBuster",
+    "TrackPower_LightningBolts",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 50, sim death dead 1 round 25"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOKRY/1",
+   "record": "DUDOKRY",
+   "slot": 1,
+   "map": "farmyard",
+   "side": "right",
+   "last_round": 50,
+   "towers": [
+    "Bloonchipper",
+    "BananaFarm",
+    "MonkeyAce"
+   ],
+   "powers": [
+    "TowerPower_PopBoost",
+    "EconomyPower_DualEcoBoost",
+    "TrackPower_LightningBolts"
+   ],
+   "won": true,
+   "held_out": true,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 50, sim death dead 1 round 25"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOLAO/0",
+   "record": "DUDOLAO",
+   "slot": 0,
+   "map": "shapes",
+   "side": "left",
+   "last_round": 23,
+   "towers": [
+    "GlueGunner",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 23, sim death dead 1 round 12"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOLAO/1",
+   "record": "DUDOLAO",
+   "slot": 1,
+   "map": "shapes",
+   "side": "right",
+   "last_round": 23,
+   "towers": [
+    "BananaFarm",
+    "Bloonchipper",
+    "MonkeyAce"
+   ],
+   "powers": [
+    "TrackPower_LightningBolts",
+    "EconomyPower_DualEcoBoost",
+    "TowerPower_DamageBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 23, sim death dead 1 round 12"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOLAP/0",
+   "record": "DUDOLAP",
+   "slot": 0,
+   "map": "offside",
+   "side": "left",
+   "last_round": 13,
+   "towers": [
+    "CobraMonkey",
+    "TackTower",
+    "MonkeyApprentice"
+   ],
+   "powers": [
+    "SabotagePower_PowerLock",
+    "BloonPower_JamPacked",
+    "EconomyPower_BudgetBloons"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOOTD/1",
+   "record": "DUDOOTD",
+   "slot": 1,
+   "map": "shallow_river",
+   "side": "right",
+   "last_round": 19,
+   "towers": [
+    "BoomerangThrower",
+    "MonkeyBuccaneer",
+    "CobraMonkey"
+   ],
+   "powers": [
+    "EconomyPower_SaltedWounds",
+    "BloonPower_QuickShot",
+    "SabotagePower_KnockOut"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 19, sim death dead 1 round 19"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOPAW/1",
+   "record": "DUDOPAW",
+   "slot": 1,
+   "map": "interchange",
+   "side": "right",
+   "last_round": 14,
+   "towers": [
+    "MonkeyVillage",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_CopyEco"
+   ],
+   "won": false,
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOPGU/0",
+   "record": "DUDOPGU",
+   "slot": 0,
+   "map": "water_hazard",
+   "side": "left",
+   "last_round": 16,
+   "towers": [
+    "BananaFarm",
+    "MonkeyAce",
+    "MonkeyBuccaneer"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_CopyEco"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOPGU/1",
+   "record": "DUDOPGU",
+   "slot": 1,
+   "map": "water_hazard",
+   "side": "right",
+   "last_round": 16,
+   "towers": [
+    "MonkeySub",
+    "NinjaMonkey",
+    "GlueGunner"
+   ],
+   "powers": [
+    "SabotagePower_EcoChoke",
+    "EconomyPower_SaltedWounds",
+    "TrackPower_LightningBolts"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOPKK/0",
+   "record": "DUDOPKK",
+   "slot": 0,
+   "map": "ying_yang",
+   "side": "left",
+   "last_round": 23,
+   "towers": [
+    "MonkeyBuccaneer",
+    "BoomerangThrower",
+    "CobraMonkey"
+   ],
+   "powers": [
+    "EconomyPower_SaltedWounds",
+    "BloonPower_QuickShot",
+    "SabotagePower_KnockOut"
+   ],
+   "won": true,
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOPKK/1",
+   "record": "DUDOPKK",
+   "slot": 1,
+   "map": "ying_yang",
+   "side": "right",
+   "last_round": 23,
+   "towers": [
+    "BananaFarm",
+    "MonkeyBuccaneer",
+    "BoomerangThrower"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "BloonPower_EmpoweredMoabs",
+    "EconomyPower_SaltedWounds"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDORAC/0",
+   "record": "DUDORAC",
+   "slot": 0,
+   "map": "interchange",
+   "side": "left",
+   "last_round": 25,
+   "towers": [
+    "GlueGunner",
+    "MonkeyVillage",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "SabotagePower_EcoChoke",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 25, sim death dead 0 round 10"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOSGL/0",
+   "record": "DUDOSGL",
+   "slot": 0,
+   "map": "temple",
+   "side": "left",
+   "last_round": 13,
+   "towers": [
+    "MonkeyVillage",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_CopyEco"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOTXX/0",
+   "record": "DUDOTXX",
+   "slot": 0,
+   "map": "wattle_resorts",
+   "side": "left",
+   "last_round": 14,
+   "towers": [
+    "BoomerangThrower",
+    "MonkeyBuccaneer",
+    "BananaFarm"
+   ],
+   "powers": [
+    "BloonPower_JamPacked",
+    "SabotagePower_Cripple",
+    "EconomyPower_BudgetBloons"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 14, sim death dead 1 round 14"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOTXX/1",
+   "record": "DUDOTXX",
+   "slot": 1,
+   "map": "wattle_resorts",
+   "side": "right",
+   "last_round": 14,
+   "towers": [
+    "MonkeyEngineer",
+    "MonkeyVillage",
+    "HeliPilot"
+   ],
+   "powers": [
+    "EconomyPower_SuperEcoBoost",
+    "TowerPower_PopBoost",
+    "TrackPower_MonkeyAcid"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 14, sim death dead 1 round 14"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOVLS/0",
+   "record": "DUDOVLS",
+   "slot": 0,
+   "map": "temple",
+   "side": "left",
+   "last_round": 29,
+   "towers": [
+    "DartMonkey",
+    "BananaFarm",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "SabotagePower_PriceGouge",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": false,
+   "held_out": true,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 29, sim death dead 0 round 11"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOVLS/1",
+   "record": "DUDOVLS",
+   "slot": 1,
+   "map": "temple",
+   "side": "right",
+   "last_round": 29,
+   "towers": [
+    "BananaFarm",
+    "MonkeyEngineer",
+    "SpikeFactory"
+   ],
+   "powers": [
+    "EconomyPower_SaltedWounds",
+    "TrackPower_LightningBolts",
+    "SabotagePower_EcoChoke"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 29, sim death dead 0 round 11"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOXAK/0",
+   "record": "DUDOXAK",
+   "slot": 0,
+   "map": "pinball_wizard",
+   "side": "left",
+   "last_round": 14,
+   "towers": [
+    "MonkeyApprentice",
+    "BananaFarm",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_CopyEco"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOXOR/0",
+   "record": "DUDOXOR",
+   "slot": 0,
+   "map": "supermonkey",
+   "side": "left",
+   "last_round": 17,
+   "towers": [
+    "GlueGunner",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_CopyEco"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 17, sim cap dead None round 20"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOXOR/1",
+   "record": "DUDOXOR",
+   "slot": 1,
+   "map": "supermonkey",
+   "side": "right",
+   "last_round": 17,
+   "towers": [
+    "BananaFarm",
+    "Bloonchipper",
+    "MonkeyAce"
+   ],
+   "powers": [
+    "EconomyPower_CopyEco",
+    "TrackPower_LightningBolts",
+    "TowerPower_DamageBoost"
+   ],
+   "won": false,
+   "held_out": true,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 17, sim cap dead None round 20"
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOYHG/1",
+   "record": "DUDOYHG",
+   "slot": 1,
+   "map": "cards",
+   "side": "right",
+   "last_round": 13,
+   "towers": [
+    "BananaFarm",
+    "Bloonchipper",
+    "BoomerangThrower"
+   ],
+   "powers": [
+    "TrackPower_LightningBolts",
+    "EconomyPower_CopyEco",
+    "SabotagePower_EcoChoke"
+   ],
+   "won": false,
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUDOYHT/1",
+   "record": "DUDOYHT",
+   "slot": 1,
+   "map": "the_rift",
+   "side": "right",
+   "last_round": 14,
+   "towers": [
+    "TackTower",
+    "MonkeyVillage",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_MonkeyAcid",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEFLUO/0",
+   "record": "DUEFLUO",
+   "slot": 0,
+   "map": "riverside",
+   "side": "left",
+   "last_round": 22,
+   "towers": [
+    "TackTower",
+    "MonkeyApprentice",
+    "MonkeyBuccaneer"
+   ],
+   "powers": [
+    "TowerPower_ImprovedBoost",
+    "TrackPower_EvenBetterBundles",
+    "BloonPower_ImprovedBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEFLUO/1",
+   "record": "DUEFLUO",
+   "slot": 1,
+   "map": "riverside",
+   "side": "right",
+   "last_round": 22,
+   "towers": [
+    "TackTower",
+    "MonkeyBuccaneer",
+    "SniperMonkey"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "SabotagePower_EcoChoke",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEFPWG/0",
+   "record": "DUEFPWG",
+   "slot": 0,
+   "map": "supermonkey",
+   "side": "left",
+   "last_round": 22,
+   "towers": [
+    "MonkeyAce",
+    "BananaFarm",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "TowerPower_PopBoost",
+    "EconomyPower_CopyEco",
+    "TrackPower_LightningBolts"
+   ],
+   "won": true,
+   "held_out": true,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 22, sim death dead 0 round 11"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEFRCU/0",
+   "record": "DUEFRCU",
+   "slot": 0,
+   "map": "snowy_castle",
+   "side": "left",
+   "last_round": 42,
+   "towers": [
+    "MonkeyBuccaneer",
+    "BoomerangThrower",
+    "CobraMonkey"
+   ],
+   "powers": [
+    "BloonPower_QuickShot",
+    "SabotagePower_TeamTowerStun",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 42, sim death dead 0 round 39"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEFRCU/1",
+   "record": "DUEFRCU",
+   "slot": 1,
+   "map": "snowy_castle",
+   "side": "right",
+   "last_round": 42,
+   "towers": [
+    "MonkeySub",
+    "GlueGunner",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "TrackPower_LightningBolts",
+    "TowerPower_BigBloonBuster",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 42, sim death dead 0 round 39"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKAPK/0",
+   "record": "DUEKAPK",
+   "slot": 0,
+   "map": "snowy_castle",
+   "side": "left",
+   "last_round": 12,
+   "towers": [
+    "MonkeyVillage",
+    "MonkeySub",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "EconomyPower_SuperEcoBoost",
+    "TowerPower_RangeBoost",
+    "TrackPower_MonkeyAcid"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKAPK/1",
+   "record": "DUEKAPK",
+   "slot": 1,
+   "map": "snowy_castle",
+   "side": "right",
+   "last_round": 12,
+   "towers": [
+    "MonkeyBuccaneer",
+    "BoomerangThrower",
+    "CobraMonkey"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "SabotagePower_EcoChoke",
+    "EconomyPower_CopyEco"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKBFO/0",
+   "record": "DUEKBFO",
+   "slot": 0,
+   "map": "temple",
+   "side": "left",
+   "last_round": 14,
+   "towers": [
+    "DartMonkey",
+    "BananaFarm",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "SabotagePower_EcoChoke",
+    "TowerPower_DamageBoost",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKBFO/1",
+   "record": "DUEKBFO",
+   "slot": 1,
+   "map": "temple",
+   "side": "right",
+   "last_round": 14,
+   "towers": [
+    "DartMonkey",
+    "BananaFarm",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "TowerPower_ImprovedBoost",
+    "SabotagePower_KnockOut",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKCRA/0",
+   "record": "DUEKCRA",
+   "slot": 0,
+   "map": "shapes",
+   "side": "left",
+   "last_round": 14,
+   "towers": [
+    "MonkeyApprentice",
+    "BananaFarm",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "TrackPower_LightningBolts",
+    "EconomyPower_DualEcoBoost",
+    "SabotagePower_SellFreeze"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKCRA/1",
+   "record": "DUEKCRA",
+   "slot": 1,
+   "map": "shapes",
+   "side": "right",
+   "last_round": 14,
+   "towers": [
+    "CobraMonkey",
+    "TackTower",
+    "BoomerangThrower"
+   ],
+   "powers": [
+    "SabotagePower_PowerLock",
+    "BloonPower_JamPacked",
+    "EconomyPower_BudgetBloons"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKDHC/0",
+   "record": "DUEKDHC",
+   "slot": 0,
+   "map": "offside",
+   "side": "left",
+   "last_round": 23,
+   "towers": [
+    "DartMonkey",
+    "MonkeyAce",
+    "BananaFarm"
+   ],
+   "powers": [
+    "TrackPower_LightningBolts",
+    "EconomyPower_SuperEcoBoost",
+    "TowerPower_Empowered"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 23, sim death dead 0 round 21"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKDTO/0",
+   "record": "DUEKDTO",
+   "slot": 0,
+   "map": "riverside",
+   "side": "left",
+   "last_round": 51,
+   "towers": [
+    "MonkeyEngineer",
+    "GlueGunner",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "EconomyPower_SuperEcoBoost",
+    "TrackPower_LightningBolts",
+    "TowerPower_PopBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 51, sim death dead 1 round 52"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKFFT/0",
+   "record": "DUEKFFT",
+   "slot": 0,
+   "map": "interchange",
+   "side": "left",
+   "last_round": 19,
+   "towers": [
+    "BananaFarm",
+    "Bloonchipper",
+    "MonkeyApprentice"
+   ],
+   "powers": [
+    "SabotagePower_KnockOut",
+    "EconomyPower_SaltedWounds",
+    "TowerPower_DamageBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKFFT/1",
+   "record": "DUEKFFT",
+   "slot": 1,
+   "map": "interchange",
+   "side": "right",
+   "last_round": 19,
+   "towers": [
+    "MonkeyEngineer",
+    "MonkeyVillage",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "EconomyPower_SuperEcoBoost",
+    "TrackPower_MonkeyAcid",
+    "TowerPower_PopBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKFRG/0",
+   "record": "DUEKFRG",
+   "slot": 0,
+   "map": "offside",
+   "side": "left",
+   "last_round": 8,
+   "towers": [
+    "MonkeyApprentice",
+    "BananaFarm",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "SabotagePower_EcoChoke",
+    "TowerPower_DamageBoost",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": false,
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKFRG/1",
+   "record": "DUEKFRG",
+   "slot": 1,
+   "map": "offside",
+   "side": "right",
+   "last_round": 8,
+   "towers": [
+    "TackTower",
+    "CobraMonkey",
+    "MonkeyApprentice"
+   ],
+   "powers": [
+    "SabotagePower_PowerLock",
+    "BloonPower_JamPacked",
+    "EconomyPower_BudgetBloons"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKGAM/1",
+   "record": "DUEKGAM",
+   "slot": 1,
+   "map": "offside",
+   "side": "right",
+   "last_round": 17,
+   "towers": [
+    "BananaFarm",
+    "Bloonchipper",
+    "GlueGunner"
+   ],
+   "powers": [
+    "TrackPower_LightningBolts",
+    "EconomyPower_SuperEcoBoost",
+    "TowerPower_DamageBoost"
+   ],
+   "won": false,
+   "held_out": true,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 17, sim death dead 0 round 14"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKGRF/0",
+   "record": "DUEKGRF",
+   "slot": 0,
+   "map": "temple",
+   "side": "left",
+   "last_round": 29,
+   "towers": [
+    "BoomerangThrower",
+    "GlueGunner",
+    "SpikeFactory"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "SabotagePower_EcoChoke",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": false,
+   "held_out": true,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 29, sim death dead 1 round 23"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKGRF/1",
+   "record": "DUEKGRF",
+   "slot": 1,
+   "map": "temple",
+   "side": "right",
+   "last_round": 29,
+   "towers": [
+    "GlueGunner",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_CopyEco"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 29, sim death dead 1 round 23"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKHAP/0",
+   "record": "DUEKHAP",
+   "slot": 0,
+   "map": "industrial_zone",
+   "side": "left",
+   "last_round": 33,
+   "towers": [
+    "SpikeFactory",
+    "MonkeyApprentice",
+    "BananaFarm"
+   ],
+   "powers": [
+    "EconomyPower_SaltedWounds",
+    "TowerPower_Empowered",
+    "SabotagePower_Cripple"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 33, sim death dead 1 round 13"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKHAP/1",
+   "record": "DUEKHAP",
+   "slot": 1,
+   "map": "industrial_zone",
+   "side": "right",
+   "last_round": 33,
+   "towers": [
+    "BananaFarm",
+    "MonkeyVillage",
+    "HeliPilot"
+   ],
+   "powers": [
+    "EconomyPower_DualEcoBoost",
+    "TowerPower_PopBoost",
+    "SabotagePower_EcoChoke"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 33, sim death dead 1 round 13"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKHHY/0",
+   "record": "DUEKHHY",
+   "slot": 0,
+   "map": "hydro_dam",
+   "side": "left",
+   "last_round": 18,
+   "towers": [
+    "CobraMonkey",
+    "MonkeyBuccaneer",
+    "BoomerangThrower"
+   ],
+   "powers": [
+    "SabotagePower_KnockOut",
+    "BloonPower_QuickShot",
+    "EconomyPower_SaltedWounds"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKHHY/1",
+   "record": "DUEKHHY",
+   "slot": 1,
+   "map": "hydro_dam",
+   "side": "right",
+   "last_round": 18,
+   "towers": [
+    "MonkeyBuccaneer",
+    "SniperMonkey",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "EconomyPower_SuperEcoBoost",
+    "TrackPower_GlueStorm",
+    "TowerPower_DamageBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKHUC/0",
+   "record": "DUEKHUC",
+   "slot": 0,
+   "map": "farmyard",
+   "side": "left",
+   "last_round": 14,
+   "towers": [
+    "BananaFarm",
+    "MonkeyApprentice",
+    "MonkeyAce"
+   ],
+   "powers": [
+    "TowerPower_ImprovedBoost",
+    "TrackPower_Juggerlanche",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKHUC/1",
+   "record": "DUEKHUC",
+   "slot": 1,
+   "map": "farmyard",
+   "side": "right",
+   "last_round": 14,
+   "towers": [
+    "BananaFarm",
+    "DartMonkey",
+    "MonkeyAce"
+   ],
+   "powers": [
+    "EconomyPower_CopyEco",
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKKBG/1",
+   "record": "DUEKKBG",
+   "slot": 1,
+   "map": "volcano",
+   "side": "right",
+   "last_round": 13,
+   "towers": [
+    "MonkeyBuccaneer",
+    "BoomerangThrower",
+    "BananaFarm"
+   ],
+   "powers": [
+    "BloonPower_JamPacked",
+    "SabotagePower_PowerLock",
+    "EconomyPower_BudgetBloons"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKKVK/0",
+   "record": "DUEKKVK",
+   "slot": 0,
+   "map": "shallow_river",
+   "side": "left",
+   "last_round": 11,
+   "towers": [
+    "BananaFarm",
+    "Bloonchipper",
+    "MonkeyAce"
+   ],
+   "powers": [
+    "TrackPower_LightningBolts",
+    "EconomyPower_CopyEco",
+    "TowerPower_DamageBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 11, sim cap dead None round 14"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKKVK/1",
+   "record": "DUEKKVK",
+   "slot": 1,
+   "map": "shallow_river",
+   "side": "right",
+   "last_round": 11,
+   "towers": [
+    "GlueGunner",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TrackPower_LightningBolts",
+    "SabotagePower_EcoChoke",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": true,
+   "held_out": true,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 11, sim cap dead None round 14"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKTMC/1",
+   "record": "DUEKTMC",
+   "slot": 1,
+   "map": "the_rift",
+   "side": "right",
+   "last_round": 19,
+   "towers": [
+    "BoomerangThrower",
+    "BananaFarm",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "TrackPower_GlueStorm",
+    "TowerPower_DamageBoost",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 19, sim death dead 1 round 12"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKUCB/0",
+   "record": "DUEKUCB",
+   "slot": 0,
+   "map": "snowy_castle",
+   "side": "left",
+   "last_round": 19,
+   "towers": [
+    "BananaFarm",
+    "MonkeyApprentice",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKUCB/1",
+   "record": "DUEKUCB",
+   "slot": 1,
+   "map": "snowy_castle",
+   "side": "right",
+   "last_round": 19,
+   "towers": [
+    "Bloonchipper",
+    "BananaFarm",
+    "MonkeyBuccaneer"
+   ],
+   "powers": [
+    "EconomyPower_DualEcoBoost",
+    "TrackPower_LightningBolts",
+    "TowerPower_DamageBoost"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKUHP/0",
+   "record": "DUEKUHP",
+   "slot": 0,
+   "map": "offside",
+   "side": "left",
+   "last_round": 17,
+   "towers": [
+    "MonkeyApprentice",
+    "TackTower",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "BloonPower_QuickShot",
+    "EconomyPower_SaltedWounds",
+    "SabotagePower_KnockOut"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 17, sim cap dead None round 20"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKVVV/1",
+   "record": "DUEKVVV",
+   "slot": 1,
+   "map": "water_hazard",
+   "side": "right",
+   "last_round": 22,
+   "towers": [
+    "MonkeyBuccaneer",
+    "BananaFarm",
+    "MonkeyAce"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "SabotagePower_EcoChoke",
+    "EconomyPower_CopyEco"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKVWU/1",
+   "record": "DUEKVWU",
+   "slot": 1,
+   "map": "cards",
+   "side": "right",
+   "last_round": 17,
+   "towers": [
+    "BananaFarm",
+    "MonkeyAce",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "SabotagePower_EcoChoke",
+    "TowerPower_DamageBoost",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": false,
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKWLF/1",
+   "record": "DUEKWLF",
+   "slot": 1,
+   "map": "sprinkler",
+   "side": "right",
+   "last_round": 23,
+   "towers": [
+    "NinjaMonkey",
+    "Bloonchipper",
+    "GlueGunner"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 23, sim death dead 1 round 18"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKWVA/0",
+   "record": "DUEKWVA",
+   "slot": 0,
+   "map": "interchange",
+   "side": "left",
+   "last_round": 13,
+   "towers": [
+    "BananaFarm",
+    "MonkeyApprentice",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "SabotagePower_SellFreeze",
+    "EconomyPower_DualEcoBoost",
+    "TrackPower_LightningBolts"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKWXS/0",
+   "record": "DUEKWXS",
+   "slot": 0,
+   "map": "sprinkler",
+   "side": "left",
+   "last_round": 39,
+   "towers": [
+    "GlueGunner",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 39, sim death dead 0 round 14"
+  },
+  {
+   "kind": "seat",
+   "name": "DUEKWXS/1",
+   "record": "DUEKWXS",
+   "slot": 1,
+   "map": "sprinkler",
+   "side": "right",
+   "last_round": 39,
+   "towers": [
+    "MonkeyEngineer",
+    "MonkeyVillage",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "EconomyPower_SuperEcoBoost",
+    "TowerPower_PopBoost",
+    "TrackPower_MonkeyAcid"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 39, sim death dead 0 round 14"
+  },
+  {
+   "kind": "seat",
+   "name": "DVVBELU/0",
+   "record": "DVVBELU",
+   "slot": 0,
+   "map": "mountain_pass",
+   "side": "left",
+   "last_round": 15,
+   "towers": [
+    "SpikeFactory",
+    "BananaFarm",
+    "MonkeyEngineer"
+   ],
+   "powers": [
+    "SabotagePower_EcoChoke",
+    "TrackPower_LightningBolts",
+    "EconomyPower_SaltedWounds"
+   ],
+   "won": false,
+   "held_out": true,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 15, sim death dead 1 round 13"
+  },
+  {
+   "kind": "seat",
+   "name": "DVVBELU/1",
+   "record": "DVVBELU",
+   "slot": 1,
+   "map": "mountain_pass",
+   "side": "right",
+   "last_round": 15,
+   "towers": [
+    "MonkeyEngineer",
+    "BananaFarm",
+    "SpikeFactory"
+   ],
+   "powers": [
+    "EconomyPower_SuperEcoBoost",
+    "SabotagePower_SellFreeze",
+    "BloonPower_SuperBoost"
+   ],
+   "won": true,
+   "held_out": true,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 15, sim death dead 1 round 13"
+  },
+  {
+   "kind": "seat",
+   "name": "DVVBXGX/0",
+   "record": "DVVBXGX",
+   "slot": 0,
+   "map": "cards",
+   "side": "left",
+   "last_round": 15,
+   "towers": [
+    "DartMonkey",
+    "MonkeyAce",
+    "BananaFarm"
+   ],
+   "powers": [
+    "EconomyPower_CopyEco",
+    "TrackPower_LightningBolts",
+    "SabotagePower_TeamTowerStun"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 15, sim death dead 0 round 13"
+  },
+  {
+   "kind": "seat",
+   "name": "DVVHKPT/0",
+   "record": "DVVHKPT",
+   "slot": 0,
+   "map": "offside",
+   "side": "left",
+   "last_round": 7,
+   "towers": [
+    "BananaFarm",
+    "GlueGunner",
+    "HeliPilot"
+   ],
+   "powers": [
+    "SabotagePower_SellFreeze",
+    "EconomyPower_EcoAmplifier",
+    "TrackPower_Shield"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DVVHYXB/0",
+   "record": "DVVHYXB",
+   "slot": 0,
+   "map": "hydro_dam",
+   "side": "left",
+   "last_round": 14,
+   "towers": [
+    "BananaFarm",
+    "MonkeyBuccaneer",
+    "BoomerangThrower"
+   ],
+   "powers": [
+    "EconomyPower_SaltedWounds",
+    "SabotagePower_SellFreeze",
+    "TrackPower_MonkeyAcid"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DVVHYXB/1",
+   "record": "DVVHYXB",
+   "slot": 1,
+   "map": "hydro_dam",
+   "side": "right",
+   "last_round": 14,
+   "towers": [
+    "MonkeyBuccaneer",
+    "MonkeyApprentice",
+    "BananaFarm"
+   ],
+   "powers": [
+    "SabotagePower_EcoChoke",
+    "EconomyPower_CopyEco",
+    "TrackPower_LightningBolts"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DVVSOSF/0",
+   "record": "DVVSOSF",
+   "slot": 0,
+   "map": "offside",
+   "side": "left",
+   "last_round": 25,
+   "towers": [
+    "DartMonkey",
+    "MonkeyAce",
+    "BananaFarm"
+   ],
+   "powers": [
+    "EconomyPower_CopyEco",
+    "TrackPower_LightningBolts",
+    "SabotagePower_TeamTowerStun"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 25, sim death dead 0 round 21"
+  },
+  {
+   "kind": "seat",
+   "name": "DVVSOSF/1",
+   "record": "DVVSOSF",
+   "slot": 1,
+   "map": "offside",
+   "side": "right",
+   "last_round": 25,
+   "towers": [
+    "Bloonchipper",
+    "BananaFarm",
+    "MonkeyAce"
+   ],
+   "powers": [
+    "TowerPower_Empowered",
+    "EconomyPower_DualEcoBoost",
+    "TrackPower_MonkeyAcid"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 25, sim death dead 0 round 21"
+  },
+  {
+   "kind": "seat",
+   "name": "DVVUOAF/1",
+   "record": "DVVUOAF",
+   "slot": 1,
+   "map": "yellow_brick",
+   "side": "right",
+   "last_round": 8,
+   "towers": [
+    "GlueGunner",
+    "BananaFarm",
+    "HeliPilot"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "EconomyPower_SuperEcoBoost",
+    "SabotagePower_EcoChoke"
+   ],
+   "won": false,
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "DVVUYFX/0",
+   "record": "DVVUYFX",
+   "slot": 0,
+   "map": "mountain_pass",
+   "side": "left",
+   "last_round": 19,
+   "towers": [
+    "BoomerangThrower",
+    "BananaFarm",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "TrackPower_LightningBolts",
+    "EconomyPower_DualEcoBoost"
+   ],
+   "won": false,
+   "held_out": true,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 19, sim cap dead None round 22"
+  },
+  {
+   "kind": "seat",
+   "name": "DVVUYFX/1",
+   "record": "DVVUYFX",
+   "slot": 1,
+   "map": "mountain_pass",
+   "side": "right",
+   "last_round": 19,
+   "towers": [
+    "MonkeyEngineer",
+    "BananaFarm",
+    "SpikeFactory"
+   ],
+   "powers": [
+    "TowerPower_DamageBoost",
+    "SabotagePower_EcoChoke",
+    "EconomyPower_SuperEcoBoost"
+   ],
+   "won": true,
+   "held_out": false,
+   "dropped": true,
+   "why": "gate: recorded dead 0 round 19, sim cap dead None round 22"
+  },
+  {
+   "kind": "seat",
+   "name": "DVVWOUX/1",
+   "record": "DVVWOUX",
+   "slot": 1,
+   "map": "wattle_resorts",
+   "side": "right",
+   "last_round": 20,
+   "towers": [
+    "SniperMonkey",
+    "SpikeFactory",
+    "IceTower"
+   ],
+   "powers": [
+    "TrackPower_LightningBolts",
+    "BloonPower_JamPacked",
+    "EconomyPower_BudgetBloons"
+   ],
+   "won": false,
+   "held_out": true,
+   "dropped": true,
+   "why": "gate: recorded dead 1 round 20, sim death dead 0 round 21"
+  },
+  {
+   "kind": "seat",
+   "name": "DVVWYEW/1",
+   "record": "DVVWYEW",
+   "slot": 1,
+   "map": "baggage_claim",
+   "side": "right",
+   "last_round": 16,
+   "towers": [
+    "BananaFarm",
+    "MonkeyApprentice",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "SabotagePower_EcoChoke",
+    "BloonPower_CamoRegrowEfficiency",
+    "EconomyPower_BudgetBloons"
+   ],
+   "won": false,
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261106T040549Z",
+   "trace": "game_data/live_sessions/arena_20261106T040549Z/traces/validation/btdb_20261105_230724_ink_blot_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261106T040549Z.json",
+   "slot": 0,
+   "map": "ink_blot",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "BananaFarm",
+    "SuperMonkey",
+    "MonkeyApprentice",
+    "GlueGunner"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 4,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261106T043203Z",
+   "trace": "game_data/live_sessions/arena_20261106T043203Z/traces/validation/btdb_20261105_233254_farmyard_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261106T043203Z.json",
+   "slot": 0,
+   "map": "farmyard",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "Bloonchipper",
+    "MonkeyAce",
+    "BananaFarm",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 10,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261107T000608Z",
+   "trace": "game_data/live_sessions/arena_20261107T000608Z/traces/validation/btdb_20261106_190700_volcano_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261107T000608Z.json",
+   "slot": 0,
+   "map": "volcano",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "MonkeyApprentice",
+    "BananaFarm",
+    "MonkeyAce",
+    "MonkeySub"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 34,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261107T014730Z",
+   "trace": "game_data/live_sessions/arena_20261107T014730Z/traces/validation/btdb_20261106_204846_sprinkler_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261107T014730Z.json",
+   "slot": 0,
+   "map": "sprinkler",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "Bloonchipper",
+    "GlueGunner",
+    "BoomerangThrower",
+    "SniperMonkey"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 21,
+   "won": false,
+   "session_result": "win",
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261107T021257Z",
+   "trace": "game_data/live_sessions/arena_20261107T021257Z/traces/validation/btdb_20261106_211338_frozen_river_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261107T021257Z.json",
+   "slot": 1,
+   "map": "frozen_river",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "NinjaMonkey",
+    "MonkeyApprentice",
+    "BananaFarm",
+    "DartlingGun"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 22,
+   "won": false,
+   "session_result": "win",
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261107T030143Z",
+   "trace": "game_data/live_sessions/arena_20261107T030143Z/traces/validation/btdb_20261106_220220_game_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261107T030143Z.json",
+   "slot": 0,
+   "map": "game",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "MonkeyApprentice",
+    "SniperMonkey",
+    "BananaFarm",
+    "MonkeyEngineer"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 14,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261107T053406Z",
+   "trace": "game_data/live_sessions/arena_20261107T053406Z/traces/validation/btdb_20261107_003502_frozen_river_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261107T053406Z.json",
+   "slot": 1,
+   "map": "frozen_river",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "SuperMonkey",
+    "BananaFarm",
+    "MonkeyBuccaneer",
+    "SniperMonkey"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 21,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261107T170852Z",
+   "trace": "game_data/live_sessions/arena_20261107T170852Z/traces/validation/btdb_20261107_120936_park_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261107T170852Z.json",
+   "slot": 1,
+   "map": "park",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "DartlingGun",
+    "BananaFarm",
+    "MonkeyAce",
+    "NinjaMonkey"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 21,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261107T210808Z",
+   "trace": "game_data/live_sessions/arena_20261107T210808Z/traces/validation/btdb_20261107_160921_ying_yang_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261107T210808Z.json",
+   "slot": 1,
+   "map": "ying_yang",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "BananaFarm",
+    "MonkeyBuccaneer",
+    "MonkeyApprentice",
+    "IceTower"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 8,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261124_plan",
+   "trace": "game_data/live_sessions/arena_20261124_plan/traces/validation/btdb_20261124_163103_park_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261124_plan.json",
+   "slot": 1,
+   "map": "park",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "SniperMonkey",
+    "MonkeyApprentice",
+    "MonkeyAce",
+    "BananaFarm"
+   ],
+   "powers": [
+    "TowerPower_ImprovedBoost",
+    "TrackPower_Juggerlanche",
+    "BloonPower_UpgradeBloons"
+   ],
+   "last_round": 10,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261126a",
+   "trace": "game_data/live_sessions/arena_20261126a/traces/validation/btdb_20261126_012924_glacier_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261126a.json",
+   "slot": 0,
+   "map": "glacier",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "MonkeyApprentice",
+    "Bloonchipper",
+    "SuperMonkey",
+    "IceTower"
+   ],
+   "powers": [
+    "TowerPower_BigBloonBeatdown",
+    "TrackPower_MonkeyGlue",
+    "BloonPower_MoabBoost"
+   ],
+   "last_round": 7,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:arena_20261126b",
+   "trace": "game_data/live_sessions/arena_20261126b/traces/validation/btdb_20261126_014307_bottomless_pit_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/arena_20261126b.json",
+   "slot": 1,
+   "map": "bottomless_pit",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "NinjaMonkey",
+    "BoomerangThrower",
+    "MonkeyEngineer",
+    "SniperMonkey"
+   ],
+   "powers": [
+    "TowerPower_ImprovedBoost",
+    "EconomyPower_CopyEco",
+    "SabotagePower_LongSlow"
+   ],
+   "last_round": 12,
+   "won": false,
+   "session_result": "win",
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match1",
+   "trace": "game_data/live_sessions/e10_match1/traces/validation/btdb_20261102_231815_patch_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match1.json",
+   "slot": 1,
+   "map": "patch",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "MonkeyApprentice",
+    "GlueGunner",
+    "SuperMonkey",
+    "CobraMonkey"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "TrackPower_RedHotSpikes",
+    "BloonPower_Boost"
+   ],
+   "last_round": 3,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match10b",
+   "trace": "game_data/live_sessions/e10_match10b/traces/validation/btdb_20261105_015603_yellow_brick_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match10b.json",
+   "slot": 1,
+   "map": "yellow_brick",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "BombTower",
+    "MonkeyApprentice",
+    "SuperMonkey",
+    "BoomerangThrower"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "TrackPower_RedHotSpikes",
+    "BloonPower_Boost"
+   ],
+   "last_round": 23,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match11",
+   "trace": "game_data/live_sessions/e10_match11/traces/validation/btdb_20261105_111911_mine_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match11.json",
+   "slot": 0,
+   "map": "mine",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "SuperMonkey",
+    "BananaFarm",
+    "MonkeyApprentice",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "SabotagePower_Slow",
+    "EconomyPower_BetterSoil",
+    "BloonPower_CrowdedBloons"
+   ],
+   "last_round": 17,
+   "won": false,
+   "session_result": "win",
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match12",
+   "trace": "game_data/live_sessions/e10_match12/traces/validation/btdb_20261105_131921_battle_sands_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match12.json",
+   "slot": 1,
+   "map": "battle_sands",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "SpikeFactory",
+    "BananaFarm",
+    "CobraMonkey",
+    "MonkeyAce"
+   ],
+   "powers": [
+    "EconomyPower_FertileSoil",
+    "TrackPower_BetterBundles",
+    "BloonPower_Boost"
+   ],
+   "last_round": 19,
+   "won": false,
+   "session_result": "win",
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match13_ceramic",
+   "trace": "game_data/live_sessions/e10_match13_ceramic/traces/validation/btdb_20261105_132955_swamp_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match13_ceramic.json",
+   "slot": 1,
+   "map": "swamp",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "MonkeyApprentice",
+    "Bloonchipper",
+    "BananaFarm",
+    "MortarTower"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 28,
+   "won": false,
+   "session_result": "win",
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match14_ceramic",
+   "trace": "game_data/live_sessions/e10_match14_ceramic/traces/validation/btdb_20261105_145045_battle_sands_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match14_ceramic.json",
+   "slot": 0,
+   "map": "battle_sands",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "MonkeyApprentice",
+    "BananaFarm",
+    "MonkeyBuccaneer",
+    "MonkeyAce"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 25,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match15_ceramic",
+   "trace": "game_data/live_sessions/e10_match15_ceramic/traces/validation/btdb_20261105_155657_battle_sands_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match15_ceramic.json",
+   "slot": 1,
+   "map": "battle_sands",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "MonkeyApprentice",
+    "GlueGunner",
+    "BananaFarm",
+    "MortarTower"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 30,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match16_ceramic",
+   "trace": "game_data/live_sessions/e10_match16_ceramic/traces/validation/btdb_20261105_172851_riverside_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match16_ceramic.json",
+   "slot": 1,
+   "map": "riverside",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "MonkeyBuccaneer",
+    "MonkeyApprentice",
+    "BananaFarm",
+    "MonkeyAce"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 20,
+   "won": null,
+   "session_result": "unknown",
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match17_ceramic",
+   "trace": "game_data/live_sessions/e10_match17_ceramic/traces/validation/btdb_20261105_180624_cards_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match17_ceramic.json",
+   "slot": 1,
+   "map": "cards",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "NinjaMonkey",
+    "MortarTower",
+    "MonkeyAce",
+    "DartMonkey"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 21,
+   "won": false,
+   "session_result": "win",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match18_ceramic",
+   "trace": "game_data/live_sessions/e10_match18_ceramic/traces/validation/btdb_20261105_184417_wattle_resorts_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match18_ceramic.json",
+   "slot": 1,
+   "map": "wattle_resorts",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "MonkeyApprentice",
+    "BananaFarm",
+    "Bloonchipper",
+    "IceTower"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 16,
+   "won": false,
+   "session_result": "win",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match19_moab",
+   "trace": "game_data/live_sessions/e10_match19_moab/traces/validation/btdb_20261105_185204_cards_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match19_moab.json",
+   "slot": 0,
+   "map": "cards",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "MonkeyApprentice",
+    "BananaFarm",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "SabotagePower_KnockOut",
+    "TrackPower_LightningBolts",
+    "EconomyPower_SaltedWounds"
+   ],
+   "last_round": 12,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match2",
+   "trace": "game_data/live_sessions/e10_match2/traces/validation/btdb_20261103_153445_frozen_river_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match2.json",
+   "slot": 1,
+   "map": "frozen_river",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "MonkeyApprentice",
+    "SniperMonkey",
+    "BananaFarm",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "EconomyPower_BetterSoil",
+    "BloonPower_Boost"
+   ],
+   "last_round": 16,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match20_ceramic",
+   "trace": "game_data/live_sessions/e10_match20_ceramic/traces/validation/btdb_20261105_192425_farmyard_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match20_ceramic.json",
+   "slot": 0,
+   "map": "farmyard",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "SuperMonkey",
+    "GlueGunner",
+    "BananaFarm",
+    "Bloonchipper"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 16,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match21_ceramic",
+   "trace": "game_data/live_sessions/e10_match21_ceramic/traces/validation/btdb_20261105_203241_supermonkey_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match21_ceramic.json",
+   "slot": 0,
+   "map": "supermonkey",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "FreePowerups_BoostsOnly",
+   "towers": [
+    "BananaFarm",
+    "MonkeyApprentice",
+    "GlueGunner",
+    "MonkeyBuccaneer"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "BloonPower_Boost",
+    "TrackPower_RedHotSpikes"
+   ],
+   "last_round": 23,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match3",
+   "trace": "game_data/live_sessions/e10_match3/traces/validation/btdb_20261103_231025_concrete_alley_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match3.json",
+   "slot": 0,
+   "map": "concrete_alley",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "DartMonkey",
+    "NinjaMonkey",
+    "MonkeyApprentice",
+    "MonkeyVillage"
+   ],
+   "powers": [
+    "TowerPower_Boost",
+    "TrackPower_RedHotSpikes",
+    "BloonPower_Boost"
+   ],
+   "last_round": 4,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match5",
+   "trace": "game_data/live_sessions/e10_match5/traces/validation/btdb_20261104_220549_ying_yang_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match5.json",
+   "slot": 1,
+   "map": "ying_yang",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "Bloonchipper",
+    "MonkeyApprentice",
+    "SuperMonkey",
+    "NinjaMonkey"
+   ],
+   "powers": [
+    "TowerPower_BigBloonBeatdown",
+    "EconomyPower_EcoBoost",
+    "BloonPower_MoabBoost"
+   ],
+   "last_round": 21,
+   "won": false,
+   "session_result": "win",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match6",
+   "trace": "game_data/live_sessions/e10_match6/traces/validation/btdb_20261104_224338_glacier_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match6.json",
+   "slot": 1,
+   "map": "glacier",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "IceTower",
+    "SniperMonkey",
+    "Bloonchipper",
+    "MonkeyEngineer"
+   ],
+   "powers": [
+    "EconomyPower_ImprovedEcoBoost",
+    "TowerPower_LongBoost",
+    "BloonPower_BeefyMoabs"
+   ],
+   "last_round": 18,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match7c",
+   "trace": "game_data/live_sessions/e10_match7c/traces/validation/btdb_20261105_002320_ying_yang_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match7c.json",
+   "slot": 1,
+   "map": "ying_yang",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "MonkeyApprentice",
+    "BananaFarm",
+    "SuperMonkey",
+    "MortarTower"
+   ],
+   "powers": [
+    "EconomyPower_EcoBoost",
+    "SabotagePower_Slow",
+    "BloonPower_Boost"
+   ],
+   "last_round": 19,
+   "won": false,
+   "session_result": "win",
+   "held_out": false,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match8",
+   "trace": "game_data/live_sessions/e10_match8/traces/validation/btdb_20261105_003843_battle_river_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match8.json",
+   "slot": 0,
+   "map": "battle_river",
+   "side": "left",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "SniperMonkey",
+    "MonkeySub",
+    "GlueGunner",
+    "IceTower"
+   ],
+   "powers": [
+    "EconomyPower_SuperEcoBoost",
+    "TrackPower_LightningBolts",
+    "TowerPower_Empowered"
+   ],
+   "last_round": 5,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  },
+  {
+   "kind": "seat",
+   "name": "live:e10_match9b",
+   "trace": "game_data/live_sessions/e10_match9b/traces/validation/btdb_20261105_005539_park_Arena_m1.btrace",
+   "inputs": "game_data/net/humans/e10_match9b.json",
+   "slot": 1,
+   "map": "park",
+   "side": "right",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "DartlingGun",
+    "SniperMonkey",
+    "MonkeyVillage",
+    "SuperMonkey"
+   ],
+   "powers": [
+    "TowerPower_IntenseBoost",
+    "EconomyPower_EcoAmplifier",
+    "BloonPower_MoabBoost"
+   ],
+   "last_round": 34,
+   "won": true,
+   "session_result": "loss",
+   "held_out": true,
+   "dropped": false
+  }
+ ],
+ "skipped": [
+  "e10_match10: ValueError: btdb_20261105_015114_yellow_brick_Arena_m1.btrace: no map recorded and none could be fitted"
+ ]
+}
