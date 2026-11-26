@@ -164,6 +164,47 @@ None), so the extra test never runs on game data. Not changed.
 - `TaskCanDamageBloon` matches `damage.task_can_damage_bloon` (Lead = type 0x100; frozen = +0x290 & 1).
 - MultiLayerDamage overflow into children: in PopBloon, read in ES (RE-BLOONS / verify2); not re-read.
 
+## 5. Clones, constructors and small methods (port P1, 2026-11-26, database `portP1b`)
+
+A live projectile is a `Clone` of the weapon file's template, so a field a Clone does not copy keeps the ctor value.
+- `CProjectile::Clone` @0x100419b26 copies every field ReadTask fills. `CRBELimitedProjectile::Clone` @0x10038da98
+  leaves out +0x290 (ignore mask), +0x29c and +0x2a2 and adds +0x318 / +0x328 / +0x338 / +0x348 / filter +0x350.
+  `CHarpoon::Clone` @0x1003c7c90 leaves out ForcePersists, the ignore mask, +0x2a0..+0x2a2, growth, TargetingFilter,
+  +0x2bd, +0x2c8, both index lists and +0x2f1..+0x2f4. The 6.24 RBEProjectile (BloonTrap) and Harpoon
+  (MOABTakedown) set none of the left-out keys, so the sim's defaults give the game's values.
+- Ctors: RBE @0x10038d7f8 (same as @0x10038d6be), thunks @0x10038d7ee / @0x10038d8f0; Harpoon @0x1003c7702 /
+  @0x1003c78a2 (+0x318..+0x327 = 0), thunks @0x1003c77c8 / @0x1003c7898. `CHarpoon::Process` @0x1003c8310 =
+  CProjectile::Process + rope / rotation (drawing); `GetTargetPointer` @0x1003c8414 = +0x320.
+- `SetMaxRBE` @0x1000b9410, `SetMinRequiredPathTraversal` @0x1000b9450: crypt var and its check copy.
+- `ConstructTasksAtIndices` @0x10041a44e + `CreateSubtaskFilterFromIndices` @0x10041ae1e: the listed indices minus
+  DisabledTasks (`_child_lists`). `SetDirection` @0x10038e452: +0x2d4 = v / |v| ((1, 1) for 0). `HandleEvent(
+  CRoundStartedEvent)` @0x100419fd2: not reachable (no key sets +0x29c).
+- `CApplyDamageTask` ctor @0x100392d20 (type, amount, +0x1e0 = 0), `Clone` @0x100392e54 (all copied).
+- Movement Clones copy every field: Forward @0x1003f4e34, Target @0x1004116ea, GoToTarget @0x1003f97ca,
+  ReturnToSender @0x1004036ba, RotateAroundTower @0x10040fcc6, MotionCurve @0x1003fcb44 (curves vector copied).
+  Ctors: Forward C2 @0x1003f4db8, Rotate @0x10040fc6a (type 2, +0x14 = +0x20 = +0x24 = 0), MotionCurve @0x1003fca12
+  (rotate +0x4d = ScaleCurvesByDirection +0x4e = 1), thunks Target @0x10041158e, GoToTarget @0x1003f974a.
+  `CWeaponTaskMovement` base: ctor @0x100414d68, OnWeaponFired @0x100414d9e (+0x8 = projectile), OnCollision
+  @0x100414d92, OnTargetLost @0x100414d98, Process @0x100414da8, SwitchHand @0x100414dae (6 bytes, empty).
+- `CTargetMovement::LimitAngle` @0x100412366: `hi < a ? hi : maxss(lo, a)`; `GetTargetPointer` @0x1004123d2 = +0x48.
+- `CMotionCurveMovement`: AddMotionCurve @0x1003fcb02 (push_back), ClearCurves @0x1003fcb36, SwitchHand @0x1003fcf70
+  (MirrorX every curve, AngleOffset negated). `CCubicBezier`: ctor @0x100705f26 (dirty = 1), MirrorX @0x100706652
+  (y of the 4 points negated, dirty not set; the fire-time Rotate sets it), GetValue @0x100705f7a, GetLength
+  @0x10070636c = GetDist(0, 1) @0x1007062ea = sum[299] - sum[0].
+- `CReturnToSenderMovement`: LockTarget @0x100403976 (+0x2f8 = 1), OnCollision @0x1004037ec (empty), OnTargetLost
+  @0x1004037f2 (target null, Terminate at once; the sim one tick later, ida/bloons.md Doubts), HandleEvent(
+  CBloonUpgradedEvent) @0x100403784 (carried bloon -> OnTargetLost; not reachable: a locked bloon does not regrow).
+  FireSubTasks @0x100403d08 has no code or data reference.
+- `CBloon::GetRadius` @0x1001729c6: SBloonInfo +0x38, `Radius` (else Scale * 13) in `CBloonFactory::Create`
+  @0x100082870, read at scale 1 (HitAddon is read at 0.625, BaseSpeed at 0.64).
+- `CAreaOfEffectTask` ctors @0x10039ba04 / @0x10039ba5a (Duration +0x1e4 = 0, timer +0x1e0 = 1.5, CanHitLead = 1),
+  `Clone` @0x10039bf5e, `Process` @0x10039be72 (Duration > 0: elapsed += dt, FireAt at its position, elapsed >=
+  Duration -> Terminate; else the timer runs out with no FireAt). Same as `live_aoe`.
+- `CRayIntersectionTask::FireAt` @0x10042e22e: sub-tasks outer, hit bloons inner, each `FireAt(bloon, fire position,
+  dir)`; the sim runs bloons outer and passes the bloon position. RayOfDoom's single Damage child reads neither, so
+  6.24 data gives the same result. Ctor @0x10042e200, Clone @0x10042e79c, Process @0x10042e76a (empty).
+- `CRBEDamageEffect` ctor @0x1004e404c (CStatusEffect(-1)), thunk @0x1004e40fa.
+
 ## Open
 
 - OnCutOffEnd of a CollisionType None projectile fires all sub-tasks at +0x2e8 and Terminate then fires the
