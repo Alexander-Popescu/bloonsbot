@@ -32,9 +32,11 @@ def predict(net: MLP, x: np.ndarray, m: np.ndarray, batch: int = 8192) -> np.nda
     return out
 
 
-def weights_of(y: np.ndarray, n_moves: int) -> np.ndarray:
+def weights_of(y: np.ndarray, n_moves: int, wait: float = 1.0) -> np.ndarray:
+    """Row weights: ``1 / sqrt(the move's share)``, "wait" rows (move 0) times ``wait``, mean 1."""
     n = np.bincount(y, minlength=n_moves).astype(np.float64)
     w = 1.0 / np.sqrt(np.maximum(n, 1.0) / len(y))
+    w[0] *= float(wait)
     rw = w[y]
     return (rw / rw.mean()).astype(np.float32)
 
@@ -100,16 +102,21 @@ def toy(n: int = 100000, seed: int = 0) -> float:
 
 def report(net: MLP, x: np.ndarray, m: np.ndarray, y: np.ndarray, names: list[str], what: str) -> None:
     """Accuracy overall, without "wait" rows and per move kind (the name's first part, all-in and power whole)."""
+    if not len(y):
+        return
     pr = predict(net, x, m)
     ok = pr == y
     kind = np.array([nm.split("_")[0] for nm in names])
-    print(f"{what}: {len(y)} rows, accuracy {100 * ok.mean():.1f}%; rows not wait {100 * ok[y != 0].mean():.1f}% "
-          f"({int((y != 0).sum())}); predicted wait on those {100 * (pr[y != 0] == 0).mean():.1f}%")
+    act = y != 0
+    print(f"{what}: {len(y)} rows, accuracy {100 * ok.mean():.1f}%; the bot acts on {int(act.sum())} "
+          f"({100 * act.mean():.1f}%): exact {100 * ok[act].mean():.1f}%, the network waits on "
+          f"{100 * (pr[act] == 0).mean():.1f}% of them; the bot waits, the network acts: "
+          f"{100 * (pr[~act] != 0).mean():.1f}% of {int((~act).sum())}")
     for k in dict.fromkeys(kind):
         sel = kind[y] == k
         if sel.any():
             print(f"  {k:8s} {int(sel.sum()):7d} rows: {100 * ok[sel].mean():5.1f}% exact, "
-                  f"{100 * (kind[pr[sel]] == k).mean():5.1f}% same kind")
+                  f"{100 * (kind[pr[sel]] == k).mean():5.1f}% same kind, {100 * (pr[sel] == 0).mean():5.1f}% wait")
 
 
 __all__ = ["fit", "logits", "predict", "report", "toy", "weights_of"]

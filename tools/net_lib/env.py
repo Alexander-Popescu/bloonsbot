@@ -87,7 +87,7 @@ class Env:
     def reset(self) -> None:
         self.hist: list[tuple[int, float]] = []  # (tick, his cash) at each obs
         self.rush: dict[str, Any] | None = None
-        self.flight: list[tuple[int, float, str, Any]] = []  # (landing tick, cost, kind, power) of :meth:`note`
+        self.flight: list[tuple[int, float, Any]] = []  # (landing tick, cost, action) of :meth:`note`
         self._spot: dict[tuple, Any] = {}  # (type, our board) -> PlaceTower | None
         self._q: dict[tuple, dict] = {}  # (our round) -> {(set, camo, regrow): cost | None}
         self.t = {"obs": 0.0, "mask": 0.0, "act": 0.0}
@@ -274,9 +274,9 @@ class Env:
         from bloonsim.decision_core import plan as P
 
         self.flight = [x for x in self.flight if x[0] >= int(st.tick)]
-        return (float(st.players[me].cash) - sum(c for _t, c, _k, _n in self.flight),
-                P._room(st, me) - sum(k == "SendBloons" for _t, _c, k, _n in self.flight),
-                {n for _t, _c, k, n in self.flight if k == "ActivatePower"})
+        return (float(st.players[me].cash) - sum(c for _t, c, _a in self.flight),
+                P._room(st, me) - sum(type(a).__name__ == "SendBloons" for _t, _c, a in self.flight),
+                {a.power for _t, _c, a in self.flight if type(a).__name__ == "ActivatePower"})
 
     def note(self, st: Any, me: int, land: int, acts: Any) -> None:
         """Our actions ``acts`` land at tick ``land``: until then their cost, queue room and power count as used."""
@@ -285,7 +285,7 @@ class Env:
         for a in acts:
             k = type(a).__name__
             c = P.cost([a], st, me, self.gd) if k in ("PlaceTower", "UpgradeTower", "SendBloons") else 0.0
-            self.flight.append((int(land), c if c < math.inf else 0.0, k, getattr(a, "power", None)))
+            self.flight.append((int(land), c if c < math.inf else 0.0, a))
 
     def _power(self, st: Any, me: int, name: str) -> Any:
         from bloonsim.match.actions import ActivatePower
@@ -416,6 +416,7 @@ class NetPlayer:
         self.t_forward = 0.0
         self.decisions = 0
         self.chosen: dict[str, int] = {}
+        self.log: list[tuple[int, int, str, int]] = []  # (tick, round, move, cash) of each move but wait
 
     def decide(self, st: Any, tick: int) -> list[tuple[int, Any]]:
         """One decision on ``st``: ``(lag in ticks, action)`` of every action it takes (bananas: the panel-free
@@ -436,6 +437,10 @@ class NetPlayer:
         self.decisions += 1
         mv = env.name(j)
         self.chosen[mv] = self.chosen.get(mv, 0) + 1
+        if j:
+            from bloonsim.decision_core.plan import clock
+
+            self.log.append((int(tick), clock(st)[0], mv, round(float(st.players[me].cash))))
         lag = self.rng.randint(*LAG_TICKS)
         acts = env.act(st, me, j)
         env.note(st, me, int(tick) + lag, acts)
@@ -455,7 +460,8 @@ class NetPlayer:
         return out
 
     def stats(self) -> dict[str, Any]:
-        return {"decisions": self.decisions, "chosen": dict(sorted(self.chosen.items(), key=lambda kv: -kv[1]))}
+        return {"decisions": self.decisions, "chosen": dict(sorted(self.chosen.items(), key=lambda kv: -kv[1])),
+                "moves": list(self.log)}
 
 
 __all__ = ["ALL_IN", "DECIDE_TICKS", "Env", "LAG_TICKS", "NetPlayer", "bananas"]

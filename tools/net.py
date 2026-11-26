@@ -196,9 +196,10 @@ def collect(games: int, workers: int, minutes: float, out: Path, weights: str | 
           f"points {sum(m['points'] for m in metas)}, wait {sum(m['wait'] for m in metas)}")
 
 
-def train(dirs: list[str], epochs: int, out: str) -> None:
-    """The supervised network on the stores ``dirs`` (under game_data/net/), every tenth game held out; saved to
-    game_data/net/``out``."""
+def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
+    """The supervised network on the stores ``dirs`` (under game_data/net/), every tenth game held out, "wait"
+    rows weighted ``wait`` times (``train.weights_of``); saved to game_data/net/``out``. Held-out accuracy on the
+    bot's own games and on the correction games (the network playing, the bot's labels)."""
     import numpy as np
 
     from ladder_lib.search import arena
@@ -210,12 +211,15 @@ def train(dirs: list[str], epochs: int, out: str) -> None:
     env = Env(arena()[0])
     x, m, y, gi, metas = load([OUT / d for d in dirs])
     test = gi % 10 == 0
-    print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out, every tenth game)")
+    shadow = np.array([metas[g].get("weights") is not None for g in gi], dtype=bool)
+    print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out, every tenth game), wait weight {wait}")
     yi = y.astype(np.int64)
-    net = fit(x[~test], m[~test], yi[~test], epochs=epochs, rw=weights_of(yi[~test], len(env.moves)))
+    net = fit(x[~test], m[~test], yi[~test], epochs=epochs, rw=weights_of(yi[~test], len(env.moves), wait),
+              log=lambda s: None)
     names = [env.name(j) for j in range(len(env.moves))]
     report(net, x[~test], m[~test], yi[~test], names, "train")
-    report(net, x[test], m[test], yi[test], names, "held out")
+    for sel, what in ((test & ~shadow, "held out, the bot's games"), (test & shadow, "held out, correction games")):
+        report(net, x[sel], m[sel], yi[sel], names, what)
     net.save(OUT / out)
     print(f"weights: {OUT / out}")
 
@@ -306,6 +310,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--dirs", default="bot", help="train: stores under game_data/net/, comma-separated")
     ap.add_argument("--epochs", type=int, default=10)
     ap.add_argument("--out", default="copy.npz", help="train: the weights file under game_data/net/")
+    ap.add_argument("--wait-weight", type=float, default=1.0, help="train: the weight of a wait row (times)")
     a = ap.parse_args(argv)
     if a.weights is not None:
         a.weights = str(OUT / a.weights)
@@ -316,7 +321,7 @@ def main(argv: list[str]) -> int:
 
         toy()
     elif a.cmd == "train":
-        train(a.dirs.split(","), a.epochs, a.out)
+        train(a.dirs.split(","), a.epochs, a.out, a.wait_weight)
     elif a.cmd == "speed":
         speed(a.games or 10, a.rounds, a.map)
     elif a.cmd == "tracecheck":

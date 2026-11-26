@@ -8,11 +8,12 @@
 
 **Record** (:func:`record`): one arena game (``league_lib.arena.play``); at the seat's first call at or after each
 decision point the observation and mask (``Env.obs`` / ``Env.mask``) of the state it decides on; every action it
-issues until the next point is mapped (``Env.move_of``): one row per distinct move (the same observation), "wait"
-when it issued none, the point dropped when it issued only unmapped ones (counted); a move the mask refuses is
-unmasked in its row (counted). ``a`` is today's bot (``arena.BOT``), or with ``shadow`` the network (spec kind
-``net``) while the bot thinks on the network's position at each point without acting (:class:`Shadow`): the
-rows' moves are the bot's. A game is stored as ``<dir>/g<g>.npz`` (``x`` float32, ``m`` bool, ``y`` int16, ``meta``
+issues until the next point is mapped (``Env.move_of``): one row per distinct move in the order made (the same
+observation; :func:`load` makes them one row per point, :func:`carry`), "wait" when it issued none, the point
+dropped when it issued only unmapped ones (counted); a move the mask refuses is unmasked in its row (counted).
+``a`` is today's bot (``arena.BOT``), or with ``weights`` the network (spec kind ``net``) while the bot thinks on
+the network's position, with the network's actions on their way, at each point before the network acts, without
+acting (:class:`Shadow`): the rows' moves are the bot's. A game is stored as ``<dir>/g<g>.npz`` (``x`` float32, ``m`` bool, ``y`` int16, ``meta``
 json): a file there is never played again.
 """
 
@@ -50,8 +51,10 @@ def schedule(g: int, maps: list[str], sc: list[dict]) -> tuple[dict, str, int]:
 
 class Shadow:
     """Today's bot thinking on another player's position: a ``PlanPlayer`` bound to the same view, called with the
-    same observations; what it returns is kept as its would-be move and never submitted. Its own pending actions
-    (``PlanPlayer._pending``) are cleared at each call, since none of them is ever played, so it decides afresh."""
+    same observations before the network acts; what it returns is kept as its would-be move and never submitted.
+    Its pending actions (``PlanPlayer._pending``) are, at each call, the network's actions still on their way
+    (``Env.flight``: the cash, queue room and powers the network's own decision counts), so it decides on the
+    position as it is."""
 
     def __init__(self, gd: Any, seed: int) -> None:
         from bloonsim.league import game as G
@@ -62,8 +65,9 @@ class Shadow:
         self.bot.bind_match(view, index)
         self.bot.reset(info)
 
-    def act(self, obs: Any) -> list[Any]:
-        self.bot._pending = []
+    def act(self, obs: Any, net: Any, st: Any, me: int) -> list[Any]:
+        t = int(obs.tick)
+        self.bot._pending = [(a, t, None, self.bot._mark(st, me, a)) for land, _c, a in net.env.flight if land >= t]
         return list(self.bot.act(obs) or ())
 
 
@@ -107,16 +111,18 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
         return seat_bind(self, view, index)
 
     def act(self: Any, obs: Any) -> Any:
-        out = seat_act(self, obs)
         if self.who != "a":
-            return out
+            return seat_act(self, obs)
         st, me, t = self.player.view.state, self.i, int(obs.tick)
         if t >= cur["next"]:
             close()
+            if shadow is not None:  # the network's actions on their way and its all-in count in the point
+                env.flight, env.rush = list(self.player.env.flight), self.player.env.rush
             cur.update(next=t - t % DECIDE_TICKS + DECIDE_TICKS, x=env.obs(st, me), m=env.mask(st, me), ys=[], bad=0)
             cnt["points"] += 1
-        acts = out if shadow is None else shadow.act(obs)
-        for x in acts or ():
+        acts = None if shadow is None else shadow.act(obs, self.player, st, me)
+        out = seat_act(self, obs)
+        for x in (out if shadow is None else acts) or ():
             k = env.move_of(st, me, x)
             if k is None:
                 continue
@@ -170,16 +176,45 @@ def run(games: range, part: int, of: int, minutes: float, out_dir: Path, weights
               flush=True)
 
 
+#: a move carried to a later decision (:func:`carry`) is dropped this many decisions after its own
+CARRY_POINTS = 3
+
+
+def carry(x: np.ndarray, m: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One row per decision point of a stored game (its rows of one point are consecutive with the same
+    observation): the moves of each point join a queue in the order made, and each point's label is the queue's
+    first move its mask takes ("wait" when none; a move waiting more than :data:`CARRY_POINTS` points is dropped):
+    the network makes one move per decision."""
+    if not len(y):
+        return x, m, y
+    start = np.ones(len(y), dtype=bool)
+    start[1:] = (x[1:] != x[:-1]).any(axis=1)
+    idx = np.flatnonzero(start)
+    q: list[tuple[int, int]] = []  # (move, its point)
+    out_y = np.zeros(len(idx), dtype=np.int16)
+    out_m = m[idx].copy()
+    for k, (a, b) in enumerate(zip(idx, list(idx[1:]) + [len(y)])):
+        q += [(int(v), k) for v in y[a:b] if v != 0]
+        q = [(v, p) for v, p in q if k - p <= CARRY_POINTS]
+        j = next((i for i, (v, p) in enumerate(q) if p == k or out_m[k, v]), None)  # its own point's: the bot made it
+        if j is not None:
+            out_y[k] = q.pop(j)[0]
+            out_m[k, out_y[k]] = True
+    return x[idx], out_m, out_y
+
+
 def load(dirs: list[Path]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict]]:
-    """(x, m, y, the game index of each row, the metas) of every stored game in ``dirs``."""
+    """(x, m, y, the game index of each row, the metas) of every stored game in ``dirs``, one row per decision
+    (:func:`carry`)."""
     xs, ms, ys, gs, metas = [], [], [], [], []
     for d in dirs:
         for f in sorted(Path(d).glob("g*[0-9].npz")):
             with np.load(f) as z:
-                xs.append(z["x"])
-                ms.append(z["m"])
-                ys.append(z["y"])
+                x, m, y = carry(z["x"], z["m"], z["y"])
                 meta = json.loads(str(z["meta"]))
+            xs.append(x)
+            ms.append(m)
+            ys.append(y)
             gs.append(np.full(len(ys[-1]), len(metas), dtype=np.int32))
             metas.append(meta)
     if not xs:
