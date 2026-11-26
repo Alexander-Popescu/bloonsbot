@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from bloonsim.match.config import MatchConfig
 
 #: ABI of bloonsim/cpp/full this Python code calls; a stale build is ignored
-ABI = 23  # [portP7] the tower modifier task's persists (NumPersists) in its pack
+ABI = 24  # the "transfer_game" live tuple and the TransferGame node (code 55)
 
 #: why ``lib`` is None ("" when the extension loaded)
 LOAD_ERROR = ""

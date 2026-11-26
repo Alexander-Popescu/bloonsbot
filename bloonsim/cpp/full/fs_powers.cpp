@@ -1538,7 +1538,8 @@ static const SmCache& sm_cache(const Data& d, SpawnModifier& m) {
     return *m.cache;
 }
 
-int pw_apply_at_spawn(Ctx& c, Side& side, int ti, bool sent, double* health, std::vector<StatusInst>* statuses) {
+int pw_apply_at_spawn(Ctx& c, Side& side, int ti, bool sent, double* health, std::vector<StatusInst>* statuses,
+                      bool rank_up) {
     const Data& d = c.d;
     int orig = ti, cur = ti;
     auto have = [&](u64 bit) {
@@ -1555,7 +1556,7 @@ int pw_apply_at_spawn(Ctx& c, Side& side, int ti, bool sent, double* health, std
             if (m.persists <= 0) continue;
             m.persists -= 1;
         }
-        if (cc.upgrade > 0) cur = rank_increase(d, cur, cc.upgrade, cc.upgrade_max);
+        if (cc.upgrade > 0 && rank_up) cur = rank_increase(d, cur, cc.upgrade, cc.upgrade_max);
         if (m.health_multiplier != 1.0) *health = f32(*health * f32(m.health_multiplier));
         i64 layers = m.affects_children ? -1 : 1;
         double rem = f32(m.remaining);

@@ -343,6 +343,22 @@ static void remove_mask(Ctx& c, Side& side, i64 row, u64 mask) {
     }
 }
 
+// [misdir] the TransferGame task's status steps (engine.tasks.special.transfer_game / live_transfer_game)
+void status_remove_mask(Ctx& c, Side& side, i64 row, u64 mask) { remove_mask(c, side, row, mask); }
+void status_set_flags(Bloons& b, i64 row, i64 on, i64 off) { set_bloon_flags(b, row, on, off); }
+// the Misdirection marker: StatusInstance(0x20000000, remaining -1, layers -1, permanent, duration -1, params {})
+void status_add_misdirection(Bloons& b, i64 row) {
+    static const std::shared_ptr<const StatusParams> empty = std::make_shared<StatusParams>();
+    StatusInst st;
+    st.bit = ST_MISDIRECTION;
+    st.remaining = -1.0;
+    st.layers_left = -1;
+    st.permanent = true;
+    st.duration = -1.0;
+    st.P = empty;
+    add_instance(b, row, std::move(st), false);
+}
+
 // CBloonLeftStoreEvent: every weapon bloon store drops the bloon
 static void bloon_left_store(Side& side, i64 bid) {
     static int k_store = intern("bloon_store");

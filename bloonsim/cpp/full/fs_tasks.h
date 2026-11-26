@@ -22,6 +22,7 @@ enum TaskType3 : int {
     TT_BLOON_ADJUSTMENT = 47,  // BloonAdjustment (flags["bloon_adjustment"] += 1: the opponent's natural spawns)
     TT_BOOST_REDUCER = 48,     // BoostReducer (flags["boost_reducer"] / ["bloon_round_reducer"]: power cooldowns, sends)
     TT_PLAYER_DAMAGE = 49,     // PlayerDamage (the lives / cash crate and the "player_damage" net message)
+    TT_TRANSFER_GAME = 55,     // TransferGame (50-53: fs_collectables.h) (Cobra x/4 Misdirection; live "transfer_game")
 };
 // live-task kinds besides TK_PROJECTILE (engine.tasks.LIVE_PROCESSORS)
 enum TaskKind3 : int {
@@ -32,6 +33,7 @@ enum TaskKind3 : int {
     TK_CHAIN,       // ChainState
     TK_SACRIFICE,   // SacrificeState (engine.tasks.special; no task reference)
     TK_SPAWN_EVENT, // SpawnEventState (engine.tasks.special, kind "bloon_spawned_event")
+    TK_TRANSFER,    // TransferState (engine.tasks.special, kind "transfer_game"; no task reference)
     // (RandomFireState: package 5's TK_RANDOMFIRE, fs_collectables.h)
 };
 
@@ -76,6 +78,8 @@ struct NodeExt3 {
     i64 br_kind = 0;
     double br_amount = 0.0;
     i64 pd_amount = 0, pd_min_health = 0;
+    // TransferGame: f32(CooldownTimes[type]) per type_idx, -1 = no key (static.py _c_transfer_game "tg_cd")
+    std::vector<double> tg_cd;
 };
 
 // ChainState.nodes entry {"timer" (numpy float32), "jumps", "x", "y", "lines"}
@@ -133,6 +137,11 @@ struct LiveTask {
     // SpawnEventState: remaining (f32), count (CBloonSpawnedEventWeaponTask +0x1f0, starts at -1); origin = ox / oy
     double remaining = 0.0;
     i64 count = -1;
+    // TransferState: the bloon (target_bloon) on field bside; pos (px, py), target (tpx, tpy), arrival (ox, oy):
+    // screen points; transferred (task +0x210)
+    i64 bside = 0;
+    double px = 0.0, py = 0.0;
+    bool transferred = false;
     // [package 8] `spec`: the embedded TaskSpec (TaskNode::obj) of a task fired without a reference (a power weapon
     // fired with task_ref ((), path)); NONE otherwise
     Val emb;

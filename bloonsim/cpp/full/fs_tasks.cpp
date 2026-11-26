@@ -1332,10 +1332,132 @@ static void do_player_damage(Ctx& c, const TaskNode& n, TCtx& t) {
     }
 }
 
+// ---- Cobra x/4 Misdirection (engine.tasks.special transfer_game / live_transfer_game; docs/simulator/ida/misdirection.md)
+static const u64 TRANSFER_STRIP = 0xFFFFFFFFFFFFF3FFull;  // RemoveStatusEffect(~0xc00): all but Regen / Camo
+
+static bool field_left(const Side& side) {
+    static const int k_left = intern("left");
+    return side.map_side == k_left;
+}
+// special._path_start: the first (screen) point of the field's natural path
+static void transfer_path_start(Side& side, double* x, double* y) {
+    const Route* r = side.ms->route(natural_spawn_node(side));
+    *x = (double)r->xs[0];
+    *y = (double)r->ys[0];
+}
+static void transfer_set_local(Side& side, i64 row, double wx, double wy) {  // special._set_local
+    float ox, oy;
+    field_origin(side, &ox, &oy);
+    side.bloons.x[row] = F(f32(wx - (double)ox));
+    side.bloons.y[row] = F(f32(wy - (double)oy));
+    grid_mark_moved(side.grid, row);
+}
+// special._transfer_step: d = q - p, dir = d / sqrtf(|d|^2) ((1, 1) at length 0), p + step * dir
+static void transfer_step(double px, double py, double qx, double qy, double step, double* nx, double* ny, double* ux,
+                          double* uy) {
+    const double dx = f32(qx - px), dy = f32(qy - py);
+    double ln = f32(std::sqrt(f32(f32(dx * dx) + f32(dy * dy))));
+    if (ln == 0.0) ln = 1.0;
+    *ux = f32(dx / ln);
+    *uy = f32(dy / ln);
+    *nx = f32(px + f32(step * *ux));
+    *ny = f32(py + f32(step * *uy));
+}
+
+// CTransferGameTask::FireAt @0x100615e38 (special.transfer_game)
+static void do_transfer_game(Ctx& c, const TaskNode& n, TCtx& t) {
+    if (!t.has_row) return;
+    Side& side = *t.side;
+    Bloons& b = side.bloons;
+    const i64 row = t.hit_row;
+    const i64 bid = b.id[row];
+    for (auto& a : side.towers)  // SPursuitInfo::HandleEvent(CBloonMisdirectedEvent) @0x1002b0804
+        if (a.kind == K2::k_aircraft && a.air.present && a.air.has_pursuit && a.air.pursuit == bid) a.air.has_pursuit = false;
+    Side& other = c.s.sides[(size_t)(1 - side.index)];
+    double sx, sy;
+    transfer_path_start(other, &sx, &sy);
+    float ox, oy;
+    field_origin(side, &ox, &oy);
+    const bool left = field_left(side);
+    const double x0 = (double)ox, edge = left ? f32(x0 + SIDE_W) : x0;
+    const double tx = left ? std::max(sx, edge) : std::min(sx, edge);
+    status_remove_mask(c, side, row, TRANSFER_STRIP);
+    b.freeplay[row] = 0;
+    status_add_misdirection(b, row);
+    Tower* tw = tctx_tower(t);
+    const i64 ti = b.type_idx[row];
+    if (tw && t.has_slot && t.weapon_slot >= 0 && t.weapon_slot < (i64)tw->weapons.size() &&
+        tw->weapons[(size_t)t.weapon_slot].present && ti < (i64)n.x.tg_cd.size() && n.x.tg_cd[(size_t)ti] >= 0.0) {
+        WeaponSt& ws = tw->weapons[(size_t)t.weapon_slot];
+        ws.has_cd_override = true;  // weapon +0x194 = CooldownTimes[type]
+        ws.cd_override = n.x.tg_cd[(size_t)ti];
+    }
+    status_set_flags(b, row, BF_INACTIVE | BF_NOMOVE, 0);
+    Task task;
+    task.kind = TK_TRANSFER;
+    task.l.make();
+    LiveTask& l = *task.l;
+    l.id = c.s.new_id();
+    l.owner_tower = tw ? tw->id : 0;
+    l.owner_player = t.owner_player;
+    l.has_target = true;
+    l.target_bloon = bid;
+    l.bside = side.index;
+    l.px = f32((double)b.x[row] + (double)ox);
+    l.py = f32((double)b.y[row] + (double)oy);
+    l.tpx = tx;
+    l.tpy = sy;
+    l.ox = sx;
+    l.oy = sy;
+    add_live_task(c, side, std::move(task));
+}
+
+// CTransferGameTask::Process @0x10061611a (special.live_transfer_game)
+static void live_transfer(Ctx& c, Side& side, Task& task) {
+    LiveTask& l = *task.l;
+    Side& bs = c.s.sides[(size_t)l.bside];
+    const i64 row = bs.bloons.row_of(l.target_bloon);
+    if (row < 0 || !bs.bloons.alive[row]) {
+        task.alive = false;
+        return;
+    }
+    const double step = f32(f32(DT) * 315.0);
+    double nx, ny, ux, uy;
+    if (!l.transferred) {
+        transfer_step(l.px, l.py, l.tpx, l.tpy, step, &nx, &ny, &ux, &uy);
+        l.px = nx;
+        l.py = ny;
+        transfer_set_local(bs, row, nx, ny);
+        float ox, oy;
+        field_origin(side, &ox, &oy);
+        const bool cross = field_left(side) ? nx >= f32((double)ox + SIDE_W) : nx <= (double)ox;
+        if (cross) {
+            Side& dst = c.s.sides[(size_t)(1 - side.index)];
+            l.target_bloon = transfer_bloon(c, bs, row, dst, l.px, l.py, &l.ox, &l.oy);
+            l.bside = dst.index;
+            l.transferred = true;
+        }
+        return;
+    }
+    transfer_step(l.px, l.py, l.ox, l.oy, step, &nx, &ny, &ux, &uy);
+    l.px = nx;
+    l.py = ny;
+    transfer_set_local(bs, row, nx, ny);
+    const double rx = f32(l.ox - nx), ry = f32(l.oy - ny);
+    if (f32(f32(rx * ux) + f32(uy * ry)) < 0.0) {
+        l.px = l.ox;
+        l.py = l.oy;
+        transfer_set_local(bs, row, l.ox, l.oy);
+        status_set_flags(bs.bloons, row, 0, BF_INACTIVE | BF_NOMOVE);
+        status_remove_mask(c, bs, row, TRANSFER_STRIP);
+        task.alive = false;
+    }
+}
+
 // engine.tasks.run_task: the fire-time registry. Every TaskType code here is compiled by bloonsim/fast/static.py
 // (_node); a type without a case is refused there (SpecUnsupported "task:<type>"), so the default is unreachable.
-// Still refused by static.py: LaunchAircraft (launched aircraft). TransferGame / RedeployTower (binary_only in the
-// reference) are TT_AIR_REPORT nodes (a report). [C8-5] ChangeSubtaskEnabled: TT_CHANGE_SUBTASK.
+// Still refused by static.py: LaunchAircraft (launched aircraft). RedeployTower (binary_only in the reference) is a
+// TT_AIR_REPORT node (a report). [C8-5] ChangeSubtaskEnabled: TT_CHANGE_SUBTASK.
 void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
     c.task_epoch++;  // [C4b] the TOWERS scan memo is stale once any task runs
     switch (node.type) {
@@ -1371,6 +1493,7 @@ void run_task(Ctx& c, const TaskNode& node, TCtx& t) {
         case TT_BLOON_ADJUSTMENT: do_bloon_adjustment(c, node, t); return;  // [sim-cobra]
         case TT_BOOST_REDUCER: do_boost_reducer(c, node, t); return;
         case TT_PLAYER_DAMAGE: do_player_damage(c, node, t); return;
+        case TT_TRANSFER_GAME: do_transfer_game(c, node, t); return;  // [misdir]
         default: return;  // unreachable: refused by the spec compiler
     }
 }
@@ -1489,6 +1612,7 @@ static void process_live(Ctx& c, Side& side, Task& task) {
         case TK_CHAIN: live_chain(c, side, task); return;
         case TK_SACRIFICE: live_sacrifice(c, side, task); return;
         case TK_SPAWN_EVENT: live_spawn_event(task); return;
+        case TK_TRANSFER: live_transfer(c, side, task); return;  // [misdir]
         case TK_COLLECTABLE: case TK_HOVER_COLLECT: case TK_RANDOMFIRE: col_process_live(c, side, task); return;
         case TK_PW_PROFILE: case TK_PW_IOT: case TK_PW_CPP: case TK_PW_CFL: case TK_PW_STATUS:
         case TK_PW_FOT: case TK_PW_WIPE:

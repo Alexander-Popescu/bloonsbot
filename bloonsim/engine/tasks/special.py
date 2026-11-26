@@ -627,7 +627,201 @@ def sacrifice_enable_weapons(tower: "TowerState", totals: list[int]) -> int:
     return bonus
 
 
-@register("TransferGame", "RedeployTower")
+@register("RedeployTower")
 def binary_only(task: "TaskSpec", tctx: TaskContext) -> None:
     """Behaviour coded in the binary; implement each only from research (else keep raising)."""
     tctx.ctx.report_unimplemented(task.type)
+
+
+# ---- Cobra x/4 Misdirection (docs/simulator/ida/misdirection.md) ----------------------------------------------------
+#: CBloon::RemoveStatusEffect(~0xc00) of FireAt / the arrival: every status but Regen (0x400) and Camo (0x800)
+TRANSFER_STRIP = 0xFFFFFFFFFFFFF3FF
+TRANSFER_SPEED = f32(315.0)  # f32(dt * 315) per tick (Process @0x10061611a)
+
+
+@dataclass(slots=True)
+class TransferState:
+    """Live ``CTransferGameTask`` (owner's field). ``bloon``: the bloon's id on field ``bloon_side`` (a new id once it
+    moved: the receiving table is in ascending-id order); ``pos`` / ``target`` / ``arrival``: screen (world) points,
+    float32 (task +0x1f8 / +0x200 / +0x208); ``transferred``: +0x210."""
+
+    id: int
+    owner_tower: int
+    owner_player: int
+    bloon: int
+    bloon_side: int
+    pos: tuple
+    target: tuple
+    arrival: tuple
+    transferred: bool = False
+    kind: str = "transfer_game"
+    alive: bool = True
+    remove_on_round_end: bool = False
+
+
+def _world(side: "SideState", x: float, y: float) -> tuple[float, float]:
+    from bloonsim.constants import FIELD_ORIGIN
+
+    ox, oy = FIELD_ORIGIN[side.map_side]
+    return f32(f32(x) + f32(ox)), f32(f32(y) + f32(oy))
+
+
+def _set_local(side: "SideState", row: int, wx: float, wy: float) -> None:
+    from bloonsim.constants import FIELD_ORIGIN
+
+    ox, oy = FIELD_ORIGIN[side.map_side]
+    side.bloons.x[row] = f32(wx - f32(ox))
+    side.bloons.y[row] = f32(wy - f32(oy))
+
+
+def _path_start(side: "SideState", gd: "GameData", ctx: "StepContext") -> tuple[float, float]:
+    """``CPath::GetStartPosition`` of the field's natural path (CBloonManager +0x30d8): its first world point."""
+    from bloonsim.engine.bloons import field_routes, natural_spawn_node
+
+    r = field_routes(side, gd, ctx)[natural_spawn_node(side, gd, ctx)]
+    wx, wy, _ox, _oy = r._world()
+    return float(wx[0]), float(wy[0])
+
+
+@register("TransferGame")
+def transfer_game(task: "TaskSpec", tctx: TaskContext) -> None:
+    """``CTransferGameTask::FireAt`` @0x100615e38 on the AoE's bloon (docs/simulator/ida/misdirection.md):
+    CBloonMisdirectedEvent (``SPursuitInfo::HandleEvent`` @0x1002b0804 drops the bloon as an aircraft's pursuit
+    target); target = arrival = the other field's natural path start, its x clamped to the owner's field edge (left
+    field: max(x, rect x1); right field: min(x, rect x0)); RemoveStatusEffect(~0xc00); the Misdirection marker
+    (CEffectStatusEffect 0x20000000, layers -1, duration -1: never expires); the weapon's CooldownTime +0x194 =
+    CooldownTimes[bloon type] when the type is a key; +0x2f9 = 0 (inactive), +0x2fa = 1 (no movement)."""
+    from bloonsim.constants import FIELD_ORIGIN, SIDE_WIDTH, STATUS_FLAGS
+    from bloonsim.engine import aircraft as air
+    from bloonsim.engine import status as S
+    from bloonsim.engine.tasks import add_live_task
+
+    side, gd, ctx, row = tctx.side, tctx.gd, tctx.ctx, tctx.hit_row
+    if row is None:
+        return
+    b = side.bloons
+    bid = int(b.id[row])
+    for t in side.towers.values():
+        if t.kind == "aircraft":
+            st = air.state(t)
+            if st is not None and st.pursuit == bid:
+                st.pursuit = None
+    other = ctx.ms.sides[1 - side.index]
+    sx, sy = _path_start(other, gd, ctx)
+    x0 = f32(FIELD_ORIGIN[side.map_side][0])
+    edge = f32(x0 + SIDE_WIDTH) if side.map_side == "left" else x0
+    tx = max(sx, edge) if side.map_side == "left" else min(sx, edge)
+    S._remove_mask(side, gd, ctx, row, TRANSFER_STRIP)
+    b.freeplay[row] = False  # the Freeplay status (0x400000) is among the stripped ones
+    sts = b.statuses.setdefault(bid, {})
+    bit = STATUS_FLAGS["Misdirection"]
+    if bit not in sts:
+        sts[bit] = S.StatusInstance(bit=bit, remaining=-1.0, layers_left=-1, permanent=True, duration=-1.0)
+    cd = (task.params.get("CooldownTimes") or {}).get(gd.bloon_order[int(b.type_idx[row])])
+    tw = tctx.tower
+    if cd is not None and tw is not None and tctx.weapon_slot is not None and tw.weapons[tctx.weapon_slot] is not None:
+        tw.weapons[tctx.weapon_slot].cooldown_override = f32(float(cd))
+    S.set_bloon_flags(side, bid, on=S.BF_INACTIVE | S.BF_NOMOVE)
+    add_live_task(side, ctx, TransferState(
+        id=ctx.new_id(), owner_tower=tw.id if tw is not None else 0, owner_player=tctx.owner_player, bloon=bid,
+        bloon_side=side.index, pos=_world(side, float(b.x[row]), float(b.y[row])), target=(tx, sy),
+        arrival=(sx, sy)))
+
+
+def _transfer_step(p: tuple, q: tuple, step: float) -> tuple[tuple[float, float], tuple[float, float]]:
+    """(new position, direction): ``d = q - p``, ``dir = d / sqrtf(|d|^2)`` ((1, 1) divisor at length 0),
+    ``p + step * dir`` (float32 lanes)."""
+    import math
+
+    dx, dy = f32(q[0] - p[0]), f32(q[1] - p[1])
+    ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+    if ln == 0.0:
+        ln = 1.0
+    ux, uy = f32(dx / ln), f32(dy / ln)
+    return (f32(p[0] + f32(step * ux)), f32(p[1] + f32(step * uy))), (ux, uy)
+
+
+def _transfer_bloon(ms, gd, ctx, task: TransferState, src: "SideState", row: int, dst: "SideState") -> None:  # noqa: ANN001
+    """``CTransferGameTask::TransferGame`` @0x1006164f4: off the owner's CBloonManager and its lists (the natural list
+    among them), ``Add(b, false, false)`` @0x100109612 on the other one (its natural spawn modifiers without the rank
+    increase, the Misdirection marker being present; its natural path at distance 0; the natural list; the
+    CBloonSpawnedEvent), the position kept; arrival = the start of that path."""
+    from bloonsim.engine import bloons as B
+    from bloonsim.engine.tasks.powers_bloon import apply_at_spawn
+
+    b, nb = src.bloons, dst.bloons
+    oid = int(b.id[row])
+    B.remove_bloon(src, row, counts_as_popped=True)
+    node = B.natural_spawn_node(dst, gd, ctx)
+    B._advance_pattern(dst, gd)
+    nid = ctx.new_id()
+    ti = int(b.type_idx[row])
+    health, mx = float(b.health[row]), float(b.max_health[row])
+    sts = b.statuses.pop(oid, {})
+    if dst.spawn_modifiers:
+        _t, h2, new, _up = apply_at_spawn(dst, gd, ctx, gd.bloon_order[ti], sent=False, health=mx,
+                                          round_index=dst.round.round, rank_up=False)
+        if h2 != mx:  # HealthMultiplier: health = max health = f32(HM * max health)
+            health = mx = h2
+        for k, v in new.items():
+            sts.setdefault(k, v)  # AddStatusEffect refresh 0: a present type keeps its status
+    r = B.field_routes(dst, gd, ctx)[node]
+    _x, _y, ug_here = r.point_at(0.0)
+    t = B.tables(gd)
+    nb.append(id=nid, alive=True, popped=False, type_idx=ti, spawned_type_idx=int(b.spawned_type_idx[row]),
+              health=health, max_health=mx, route=node, distance=0.0, x=0.0, y=0.0, camo=bool(b.camo[row]),
+              regrow=bool(b.regrow[row]), regrow_timer=float(b.regrow_timer[row]), sent=False, natural=True,
+              underground=bool(t.can_go_underground[ti]) and ug_here, spawn_round=int(b.spawn_round[row]),
+              freeplay=bool(b.freeplay[row]))
+    _set_local(dst, nb.n - 1, *task.pos)
+    if sts:
+        nb.statuses[nid] = sts
+    for name in ("hit_ring", "moab_ancestors", "overflow", "last_damage_type", "engine_flags", "regrow_history"):
+        d = getattr(b, name)
+        if oid in d:
+            getattr(nb, name)[nid] = d.pop(oid)
+    b.ug_hold.pop(oid, None)
+    dst.round.natural_alive += 1
+    if dst.tasks or dst.pending_tasks:
+        on_bloon_spawned(dst, gd, ctx, nid)
+    wx, wy, _ox, _oy = r._world()
+    task.bloon, task.bloon_side, task.transferred = nid, dst.index, True
+    task.arrival = (float(wx[0]), float(wy[0]))
+
+
+@register_live("transfer_game")
+def live_transfer_game(side, gd, ctx, task) -> None:  # noqa: ANN001 - LiveProcessor signature
+    """``CTransferGameTask::Process`` @0x10061611a (docs/simulator/ida/misdirection.md): the bloon flies
+    ``f32(dt * 315)`` a tick toward the target; past the owner's field edge (left field: x >= rect x1, right field:
+    x <= rect x0) it moves to the other field (:func:`_transfer_bloon`), then flies to the start of its new path; when
+    the step passes it (``(arrival - p) . dir < 0``) it is put there, made active and movable again, its statuses but
+    Regen / Camo removed (the Misdirection marker with them), and the task ends."""
+    from bloonsim.constants import FIELD_ORIGIN, SIDE_WIDTH
+    from bloonsim.engine import status as S
+    from bloonsim.engine.targeting import row_of
+
+    ms = ctx.ms
+    bs = ms.sides[task.bloon_side]
+    row = row_of(bs, task.bloon)
+    if row is None or not bool(bs.bloons.alive[row]):
+        task.alive = False
+        return
+    step = f32(f32(ctx.dt) * TRANSFER_SPEED)
+    if not task.transferred:
+        p, _u = _transfer_step(task.pos, task.target, step)
+        task.pos = p
+        _set_local(bs, row, *p)
+        x0 = f32(FIELD_ORIGIN[side.map_side][0])
+        if (p[0] >= f32(x0 + SIDE_WIDTH)) if side.map_side == "left" else (p[0] <= x0):
+            _transfer_bloon(ms, gd, ctx, task, bs, row, ms.sides[1 - side.index])
+        return
+    p, (ux, uy) = _transfer_step(task.pos, task.arrival, step)
+    task.pos = p
+    _set_local(bs, row, *p)
+    rx, ry = f32(task.arrival[0] - p[0]), f32(task.arrival[1] - p[1])
+    if f32(f32(rx * ux) + f32(uy * ry)) < 0.0:
+        task.pos = task.arrival
+        _set_local(bs, row, *task.arrival)
+        S.set_bloon_flags(bs, task.bloon, off=S.BF_INACTIVE | S.BF_NOMOVE)
+        S._remove_mask(bs, gd, ctx, row, TRANSFER_STRIP)
+        task.alive = False

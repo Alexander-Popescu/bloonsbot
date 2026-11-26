@@ -1007,6 +1007,24 @@ static bool shadow_guards(const State& s, int S, bool st) {
             return true;
         }))
         return shadow_refuse("COBRA", "an attacker tree with PlayerDamage / BloonAdjustment / BoostReducer");
+    // a Misdirection (TransferGame) of either field moves bloons between the fields: the frozen field would give or
+    // receive one
+    for (int f = 0; f < 2; f++) {
+        if (!s_trees_all(s, f, [](const TaskNode& n) {
+                std::vector<const TaskNode*> st2{&n};
+                while (!st2.empty()) {
+                    const TaskNode* x = st2.back();
+                    st2.pop_back();
+                    if (x->type == TT_TRANSFER_GAME) return false;
+                    for (auto& ch : x->children) st2.push_back(&ch);
+                }
+                return true;
+            }))
+            return shadow_refuse("COBRA", "a tree with TransferGame");
+        for (const std::deque<Task>* q : {&s.sides[(size_t)f].tasks, &s.sides[(size_t)f].pending_tasks})
+            for (auto& k : *q)
+                if (k.kind == TK_TRANSFER) return shadow_refuse("COBRA", "a live TransferGame");
+    }
     // S's send_unlock_reducers (a removed BoostReducer tower gives one back) and owns_monkey_town (do_send's eco)
     // follow S's tower set: frozen in shadow
     if (!st) {
@@ -1558,6 +1576,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // ignore the runtime set), node code 46 (ChangeSubtaskEnabled) with x3 "to_enable" / "to_disable"
     // 21: [pwf] the spawner pack carries the self queue (4 items); [ug-hold] the bloons pack carries ug_hold (28 items)
     // 23: [portP7] the tower modifier task pack carries persists (32 items), TowerModifier nodes "persists"
-    PyModule_AddIntConstant(m, "ABI", 23);
+    // 24: the "transfer_game" live tuple (TransferState) and node code 55 (TransferGame, "tg_cd") run natively
+    PyModule_AddIntConstant(m, "ABI", 24);
     return m;
 }
