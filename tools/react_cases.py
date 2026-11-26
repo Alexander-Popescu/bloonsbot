@@ -44,7 +44,17 @@ def main() -> int:
     ap.add_argument("--plan", default=None, help="play this plan file's side (decision_core/plans format)")
     ap.add_argument("--recorded", action="store_true", help="per round one budget: the recorded median of the "
                     "sender-rounds of $1,000 or more of sends (pressure_facts.refs), in place of --budgets")
+    ap.add_argument("--trace", action="store_true", help="every think: his sends made / queued / unsent, the "
+                    "taken answer's fork (lost, ticks) and the same fork with his unsent sends, the real lives lost "
+                    "by that fork's end and to the case's end; per case the thinks that waited for cash")
+    ap.add_argument("--split", action="store_true", help="with --trace, at every think that buys: the real line "
+                    "from there (thinks on) without his unsent sends, to the case's end")
+    ap.add_argument("--out", default=None, help="also write the output to game_data/league/smoke/OUT")
     a = ap.parse_args()
+    if a.out:
+        out = HERE.parent / "game_data" / "league" / "smoke" / a.out
+        out.parent.mkdir(parents=True, exist_ok=True)
+        sys.stdout = _Tee(sys.stdout, out.open("w", encoding="utf-8"))
     g = S.Game(a.map, a.side, 1, LadderParams())
     gd, me, him = g.gd, S.ME, S.HIM
     if a.recorded:
@@ -63,6 +73,9 @@ def main() -> int:
         plan = P.load(a.map, a.side)
     defend = R.defend
     log: list = []
+    sums: dict = {}  # the cases' totals
+    case: dict = {}  # --trace: the case's sends, the real lives after every chunk, the thinks
+    total = {"cases": 0, "waits": 0, "wait_lost": 0, "buys": 0, "under_fork": 0, "under_end": 0}
 
     def probe(state, me_, gd_, towers, steps, sold, rows, *args, **kw):
         n = len(rows)
@@ -78,6 +91,8 @@ def main() -> int:
                     left.append(label)
         log.append((int(state.tick), int(state.players[me_].lives), float(state.players[me_].cash), rows[n:],
                     None if ans is None else ans.label, left))
+        if a.trace:
+            case["thinks"].append(_think(state, me_, gd_, steps, sold, ans, rows[n:], case))
         if a.rows:  # every think: the track, what is pending, every row as the fork wrote it
             from bloonsim.decision_core.danger import bloon_rbe
             from bloonsim.match.observation import _bloon_views
@@ -92,6 +107,21 @@ def main() -> int:
                   f"{None if ans is None else ans.label}", flush=True)
             for x in rows[n:]:
                 print(f"      {x}", flush=True)
+            # the answers ``defend`` left unforked (a power, a farm sale, a short purchase), forked as it forks one
+            done = {(x["what"], tuple(x.get("sells", ()))) for x in rows[n:] if "lost" in x}
+            for b in R.answers(state, me_, gd_, towers, steps, sold, BOT_POWERS):
+                if (b.label, tuple(b.sells)) in done:
+                    continue
+                if b.short:
+                    print(f"      unforked {b.label} ${b.cost:,.0f}: short (cash and every farm sale do not pay)",
+                          flush=True)
+                    continue
+                pl = steps
+                for y in b.actions:
+                    pl = P.claim(pl, state, me_, y, sold)[0]
+                got = R.run(state, me_, gd_, ours=b.actions, steps=pl, sold=sold, issued=pend, money=False, sent=True)
+                print(f"      unforked {b.label} ${b.cost:,.0f}" + (f", sells {', '.join(b.sells)}" if b.sells else "")
+                      + f": {got[0]} lost", flush=True)
             # the chained purchase: the cash answers (no power, no sale) by the lives their fork lost, then their
             # order; the first, it and the next, ... up to 4, while the cash pays them, each forked as ``defend`` does
             # but RUSH_TICKS long
@@ -133,13 +163,16 @@ def main() -> int:
           + ", ".join(f"{s.name} {unlock_round(gd, s)}" for s in gd.sends
                       if any(k in str(s.bloon).lower() for k in ("lead", "ceramic")) or s.name.startswith("Pink")
                       or is_moab_class(gd, s.bloon)), flush=True)
-    r, at = g.root.clone(), {}
-    for k in sorted(a.rounds):
-        r = g.go(r, k, dict(steps=plan))
-        at[k] = r.clone()
+    # round by round from the root with the game's line carried (``search.Game.fwd``): a round's start does not
+    # depend on which other rounds are in --rounds
+    r, at, line = g.root.clone(), {}, {"dropped": set(), "hush": -1}
+    for k in range(1, max(a.rounds) + 1):
+        r = g.go(r, k, dict(steps=plan, line=line))
+        if k in a.rounds:
+            at[k] = r.clone(), set(line["dropped"]), int(line["hush"])
     R.defend = probe
     for k in sorted(at):
-        st0 = at[k].state
+        st0, sold0, hush0 = at[k][0].state, at[k][1], at[k][2]
         board = ", ".join(_tower(t) for t in R._defence(st0, me))
         print(f"== round {k} start t{int(st0.tick)}: lives {int(st0.players[me].lives)} cash "
               f"{float(st0.players[me].cash):.0f}; our defence: {board}", flush=True)
@@ -156,21 +189,40 @@ def main() -> int:
             ms = clone_state(st0)
             ms.players[him].cash = 1e9
             log.clear()
-            lost, _h, ticks, rr, _at = R.run(ms, me, gd, stream=[SendBloons(name, camo=camo, regrow=regrow)] * n,
-                                             by=him, towers=BOT_TOWERS, steps=plan, ticks=R.RUSH_TICKS)
+            one = SendBloons(name, camo=camo, regrow=regrow)
+            case.clear()
+            case.update(send=one, n=n, cost=cost, n0=len(ms.action_results), him=int(him), lives=[], thinks=[],
+                        split=a.split, defend=defend, t0=int(ms.tick))
+            lost, _h, ticks, rr, _at = R.run(ms, me, gd, stream=[one] * n, by=him, towers=BOT_TOWERS, steps=plan,
+                                             sold=sold0, hush=hush0, ticks=R.RUSH_TICKS,
+                                             answer=lambda r, _t: case["lives"].append((int(r.tick), int(r.lives(me)))))
             end = R._defence(rr.state, me)
             print(f"  {kind} ${budget:.0f}: {n}x {name}{' camo' * camo}{' regrow' * regrow} (${n * cost:,.0f}): "
                   f"{lost} lives lost in {ticks} ticks; our defence at the end: "
                   + ", ".join(_tower(t) + (" camo" if gd.resolved(t.type_name, tuple(t.upgrade_seq)).can_target_camo
                                            else "") for t in end), flush=True)
-            kinds = {int(i): t.type_name for i, t in rr.state.sides[me].towers.items()}
-            spent = {}
+            kinds = {int(i): t.type_name for s in (ms, rr.state) for i, t in s.sides[me].towers.items()}
+            spent, used, sales = {}, [], []
             for x in rr.state.action_results[len(ms.action_results):]:
-                if int(x.player) == me and x.accepted and type(x.action).__name__ in ("PlaceTower", "UpgradeTower"):
+                kind_ = type(x.action).__name__
+                if int(x.player) != me or not x.accepted:
+                    continue
+                if kind_ in ("PlaceTower", "UpgradeTower"):
                     typ = getattr(x.action, "tower", None) or kinds.get(int(getattr(x.action, "tower_id", -1)), "?")
                     key = "farms" if typ == "BananaFarm" else "defence"
                     spent[key] = spent.get(key, 0.0) + float((x.info or {}).get("cost", 0))
+                elif kind_ == "ActivatePower":
+                    used.append(P.NAMES.get(x.action.power, x.action.power))
+                elif kind_ == "SellTower" and kinds.get(int(x.action.tower_id)) == "BananaFarm":
+                    sales.append(float((x.info or {}).get("value", 0)))
             print(f"    spent: defence ${spent.get('defence', 0):,.0f}, farms ${spent.get('farms', 0):,.0f}", flush=True)
+            eco = R.economy_of(rr.state, me, gd)
+            print(f"    CASE r{k} {a.map} {a.side}: lost {lost}; powers {used or 'none'}; farms sold {len(sales)} "
+                  f"(${sum(sales):,.0f}); defence ${spent.get('defence', 0):,.0f}; economy at the end {eco:,.0f}",
+                  flush=True)
+            for key, v in (("lost", lost), ("powers", len(used)), ("farms", len(sales)), ("farm$", sum(sales)),
+                           ("defence", spent.get("defence", 0.0)), ("economy", eco), ("cases", 1)):
+                sums[key] = sums.get(key, 0) + v
             print(f"    cash {float(ms.players[me].cash):.0f} -> {float(rr.state.players[me].cash):.0f}; ours: "
                   + ", ".join(f"t{int(x.tick)} {type(x.action).__name__} " + str(
                       next((getattr(x.action, k) for k in ("tower", "tower_id", "power", "bloonset")
@@ -182,8 +234,103 @@ def main() -> int:
                     continue
                 print(f"    t{tick} lives {lives} cash {cash:.0f}: " + " | ".join(R.row_words(x) for x in rows)
                       + f" => {taken}" + (f"; not offered: {', '.join(left)}" if left else ""), flush=True)
+            if a.trace:
+                _table(case, total)
     R.defend = defend
+    print(f"TOTAL {a.map} {a.side}: " + ", ".join(f"{k} {v:,.0f}" for k, v in sums.items()), flush=True)
+    if a.trace:
+        print(f"over {total['cases']} cases: {total['waits']} thinks waited for cash, {total['wait_lost']} lives "
+              f"lost while waiting; {total['buys']} buys, of which the real loss was more than 5 above the "
+              f"forecast by the fork's end {total['under_fork']}, by the case's end {total['under_end']}", flush=True)
     return 0
+
+
+class _Tee:
+    """stdout and a file."""
+
+    def __init__(self, *outs):
+        self.outs = outs
+
+    def write(self, s):
+        for o in self.outs:
+            o.write(s)
+        return len(s)
+
+    def flush(self):
+        for o in self.outs:
+            o.flush()
+
+
+def _think(state, me, gd, steps, sold, ans, rows, case) -> dict:
+    """--trace: one think of the case: his sends, the taken answer's fork (the base when none) as ``react.defend``
+    forks it, the same fork with his unsent sends streamed in."""
+    from bloonsim.decision_core import plan as P
+    from bloonsim.decision_core import react as R
+    from bloonsim.match import network
+
+    him = case["him"]
+    made = sum(1 for x in state.action_results[case["n0"]:]
+               if int(x.player) == him and x.accepted and type(x.action).__name__ == "SendBloons")
+    b = state.sides[me].bloons
+    k = int(b.n)
+    acts = () if ans is None else tuple(ans.actions)
+    pl = steps
+    for x in acts:
+        pl = P.claim(pl, state, me, x, sold)[0]
+    unsent = case["n"] - made
+    f = R.run(state, me, gd, ours=acts, steps=pl, sold=sold, money=False, sent=True)
+    g = R.run(state, me, gd, ours=acts, steps=pl, sold=sold, money=False, sent=True,
+              stream=[case["send"]] * unsent, by=him) if unsent else f
+    alone = None
+    if case.get("split") and ans is not None:  # the real line from here (thinks on) without his unsent sends
+        from bloonsim.league.game import BOT_TOWERS
+
+        probe, R.defend = R.defend, case["defend"]
+        alone = R.run(state, me, gd, ours=acts, steps=pl, sold=sold, towers=BOT_TOWERS,
+                      ticks=case["t0"] + R.RUSH_TICKS - int(state.tick))[0]
+        R.defend = probe
+    wait = next((x for x in rows if str(x.get("what", "")).startswith("wait for the cash")), None)
+    taken = next((x["what"] for x in reversed(rows) if x.get("state") == "taken"), None)
+    fc = rows[0]["lost"] if taken is None else next(x["lost"] for x in rows if x["what"] == taken and "lost" in x)
+    return dict(tick=int(state.tick), lives=int(state.players[me].lives), cash=float(state.players[me].cash),
+                made=made, queue=len(state.sides[me].spawner.send_queue),
+                flight=len(network.in_flight(state, "sent_wave", him)),
+                track=int((b.sent[:k] & b.alive[:k]).sum()), unsent=unsent, base=rows[0]["lost"], taken=taken,
+                forecast=fc, ticks=f[2], check=f[0], all=g[0], all_ticks=g[2], alone=alone,
+                wait=None if wait is None or taken is not None or not wait.get("keep") else wait)
+
+
+def _table(case, total) -> None:
+    """--trace: the case's thinks with the real lives lost by each fork's end and to the case's end; the totals."""
+    lives = case["lives"]
+    end = lives[-1][1] if lives else None
+
+    def at(t):
+        return next((v for tk, v in reversed(lives) if tk <= t), lives[0][1] if lives else None)
+
+    th = case["thinks"]
+    total["cases"] += 1
+    print(f"    trace (sends {case['n']} x ${case['cost']:,.0f}):", flush=True)
+    for i, x in enumerate(th):
+        by_fork, by_end = x["lives"] - at(x["tick"] + x["ticks"]), x["lives"] - end
+        w = x["wait"]
+        print(f"      t{x['tick']} lives {x['lives']} cash {x['cash']:.0f}: his sends made {x['made']} (queue "
+              f"{x['queue']}, in flight {x['flight']}, his bloons on track {x['track']}), unsent {x['unsent']} "
+              f"(${x['unsent'] * case['cost']:,.0f}); base {x['base']}; taken {x['taken']}: forecast {x['forecast']}"
+              f" (re-fork {x['check']} in {x['ticks']} ticks{', capped' if x['ticks'] >= 3600 else ''}); with his "
+              f"unsent sends {x['all']} in {x['all_ticks']} ticks; real lost by the fork's end {by_fork}, to the "
+              f"case's end {by_end}" + ("" if x["alone"] is None else
+                                        f"; thinks on, no unsent sends: {x['alone']} to the case's end")
+              + (f"; WAITS: {w['what']} ${w.get('cost', 0):,.0f} forecast {w['lost']}"
+                                        if w else ""), flush=True)
+        if w:
+            nxt = th[i + 1]["lives"] if i + 1 < len(th) else end
+            total["waits"] += 1
+            total["wait_lost"] += x["lives"] - nxt
+        if x["taken"] is not None:
+            total["buys"] += 1
+            total["under_fork"] += by_fork > x["forecast"] + 5
+            total["under_end"] += by_end > x["forecast"] + 5
 
 
 def _legal(gd, typ):
