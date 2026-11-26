@@ -780,17 +780,19 @@ class MemCheck:
         return out
 
 
-#: [send-verify] a landed send's wave is in the first snapshot captured after its send-cell click (tools/
-#: probe_send_verify.py over the recorded arena sessions: 0 ticks in every landed send); a send order whose last
-#: input is this long before the newest snapshot, with no wave of its set assigned, did not go out
-SEND_LAND_S = 0.5
+#: [send-verify] a send order whose last input is this long before the newest snapshot, with no wave of its set
+#: assigned, did not go out; until then it is open (its order is on its way, never decided again). In the recorded
+#: arena sessions a landed send's wave was in the first snapshot after its send-cell click (tools/
+#: probe_send_verify.py: 0 ticks); the live frame-to-effect delay of orders is p90 2-3 s, rare 4-9 s, so a wave up to
+#: 9 s after the click is still its click's
+SEND_LAND_S = 9.0
 #: the loop clock (input times) against the snapshots' source time (``feed.snap_log``): at most this apart (s)
 SEND_CLOCK_TOL_S = 0.005
-#: the verification bound of a send (``verify_bounds["SendBloons"]``, capture time from the click): the executor
-#: judges a send only on a published frame captured inside it (the file channel publishes about once a second: the
-#: verifying frames of the recorded sessions were captured up to 1.99 s after the click, the old bound 2.0); the
-#: ledger decides which wave is the send's, so a longer window no longer lets a send take another send's wave
-SEND_VERIFY_BOUND_S = 3.0
+#: the verification bound of a send (``verify_bounds["SendBloons"]``, capture time from the click): the ledger's
+#: window plus a frame (the file channel publishes about once a second), so a send is never failed while its ledger
+#: verdict is open; the ledger decides which wave is the send's, so a long window does not let a send take another
+#: send's wave
+SEND_VERIFY_BOUND_S = SEND_LAND_S + 1.0
 #: the game's queue of our sends on his field (``constants.SEND_QUEUE_SIZE``: ``IsBloonSendQueueFull``): a click
 #: while it is full buys nothing
 SEND_QUEUE_FULL = "send queue full"

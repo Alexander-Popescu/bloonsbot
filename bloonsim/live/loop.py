@@ -622,14 +622,16 @@ def make_search_player(gd: Any, index: int, info: Any, *, preset_name: str = "de
                        clock: Callable[[], float] = time.monotonic, overrides: dict[str, Any] | None = None,
                        decider: Any = None, log_sink: Any = None, match_id: str | None = None,
                        seed: int | None = None, think_mode: str | None = None,
-                       echo: Callable[[str], None] | None = print, spot_margin: float = 0.0) -> LivePlayer:
+                       echo: Callable[[str], None] | None = print, spot_margin: float = 0.0,
+                       net: str | None = None) -> LivePlayer:
     """The loop's player: ``decision_core.player.make_plan_player`` (the plan bot; it forks in the decider's
-    thread), ``log_sink`` getting its ``plan/1`` records, reset with ``info`` (``match.match.match_info`` of the
-    importer's state). ``preset_name`` / ``workers`` / ``clock`` / ``overrides`` / ``decider`` / ``think_mode`` /
-    ``spot_margin`` are ignored (kept so ``live.run`` and the trace replays call it unchanged)."""
+    thread; ``net``: the network's player on that weights file instead), ``log_sink`` getting its ``plan/1`` records,
+    reset with ``info`` (``match.match.match_info`` of the importer's state). ``preset_name`` / ``workers`` /
+    ``clock`` / ``overrides`` / ``decider`` / ``think_mode`` / ``spot_margin`` are ignored (kept so ``live.run`` and
+    the trace replays call it unchanged)."""
     from bloonsim.decision_core.player import make_plan_player
 
-    return make_plan_player(gd, index, info, log_sink=log_sink, match_id=match_id, seed=seed, echo=echo)
+    return make_plan_player(gd, index, info, log_sink=log_sink, match_id=match_id, seed=seed, echo=echo, net=net)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -1639,10 +1641,10 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
               skip_ticks: int = 0, period_ticks: int | None = None, event_deadline_s: float = 0.4,
               decision_log: str | None = None, decider: Any = None,
               think_mode: str | None = "deferred", spot_margin: float | None = None,
-              from_log: str | None = None) -> dict[str, Any]:
+              from_log: str | None = None, net: str | None = None) -> dict[str, Any]:
     """One pass of the loop over a recorded trace with a dry-run actuator: the summary (latencies, counts) plus the
     trace's identity and the machine's load. ``decision_log``: the player's ``plan/1`` records (``declog.FileSink``,
-    ``.jsonl`` or ``.jsonl.gz``). ``preset_name`` / ``overrides`` /
+    ``.jsonl`` or ``.jsonl.gz``); ``net``: the network's player (:func:`make_search_player`). ``preset_name`` / ``overrides`` /
     ``decider`` / ``think_mode`` / ``spot_margin`` / ``from_log`` are accepted and ignored."""
     import os
 
@@ -1660,7 +1662,7 @@ def run_trace(path: str, *, workers: int = 2, speed: float = 1.0, fast: bool = F
         sink = FileSink(decision_log)
     lp = make_search_player(gd, slot, match_info(feed.importer.ms, gd, slot), preset_name=preset_name,
                             workers=workers, clock=clock, overrides=ov, decider=decider, log_sink=sink,
-                            match_id=os.path.basename(str(path)), think_mode=think_mode, spot_margin=margin)
+                            match_id=os.path.basename(str(path)), think_mode=think_mode, spot_margin=margin, net=net)
     load0 = os.getloadavg()
     # the fork base of a Battles TV (both fields mirrors), Sandbox or guest (local_slot) trace runs as a plain match
     # (LiveLoop does it: fork_base); reported

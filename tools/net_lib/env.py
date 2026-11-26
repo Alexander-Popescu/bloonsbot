@@ -19,7 +19,8 @@ of the track within its range from the spot its placement would take now.
 least total cost) of each type; sell the cheapest farm (``react._farm_sales``' first); send each set of the menu
 (plain); all-in plain / camo / regrow (``league.script.all_in``: the whole cash, continued at every decision until the
 budget pays no set); each ``BOT_POWERS`` power (a track power at ``opponent.instant.track_point``). A move the engine
-would refuse now (cash, tier, cooldown, no spot, set not on sale, queue full, an all-in under way) is masked.
+would refuse now (cash, tier, cooldown, no spot, set not on sale, queue full, an all-in under way; a power while
+another of ours is on its way, under a ruleset with a global power cooldown) is masked.
 
 **NetPlayer**: the ``Player`` protocol (``bind_match``, ``reset``, ``act``) for ``league.game.make_player``'s spec
 ``{"kind": "net", "name", "weights": path | null}``: a decision every :data:`DECIDE_TICKS` picks moves one after
@@ -338,6 +339,9 @@ class Env:
                 base.append((c, a))
             self._mbase = ((id(st), int(st.tick)), base)
         cash, room, used = self._free(st, me)
+        # a power on its way sets the game's global power lock where it lands (match.powers: PowerGlobalCooldown,
+        # 0 in Boosts Only): every other power is refused while it runs; the state's lock is power_refused_now's
+        lock = bool(used) and float(self.gd.rules.power_global_cooldown) > 0.0
         fl = [a for _t, _c, a in self.flight]
         sold = {int(a.tower_id) for a in fl if type(a).__name__ == "SellTower"}
         m = np.zeros(len(self.moves), dtype=bool)
@@ -361,7 +365,7 @@ class Env:
             elif k in ("send", "all_in"):
                 ok = ok and room > 0 and (k == "send" or self.rush is None)
             elif k == "power":
-                ok = ok and mv[1] not in used
+                ok = ok and mv[1] not in used and not lock
             m[i] = ok
         self.t["mask"] += time.perf_counter() - t0
         return m

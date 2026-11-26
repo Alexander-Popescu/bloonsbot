@@ -364,6 +364,35 @@ class PlanPlayer:
         if st is None or bool(getattr(obs, "match_over", False)):
             return out
         tick, me = int(obs.tick), int(getattr(obs, "player", self.index or 0))
+        self._begin(obs, st, tick, me)
+        lives = int(st.players[me].lives)
+        leak, self._lives = self._lives is not None and lives < self._lives, lives
+        if urgent or in_danger(obs_deep_rbe(obs, self.pr.REACT_PROGRESS), leak, self.pr.REACT_PROGRESS_RBE):
+            self._think_at = min(self._think_at, self._last_think + self.pr.URGENT_TICKS)
+        acts: list[Any] = []
+        self._of = {}
+        self._answer = []
+        nx = P.next(self.steps, st, me, self.gd, self.dropped)
+        # a due defence step the cash covers is played before any think (with an action on its way it waits)
+        thought = tick >= self._think_at and (nx is None or nx[0] < len(self.steps.economy) or bool(self._pending))
+        # nothing the last think depends on changed and PERIOD_TICKS have not passed: its verdict and rows stand
+        fresh = thought and not (tick - self._last_think < self.pr.THINK_TICKS and self._key(st, me) == self._kept)
+        if fresh:
+            acts = self._think(st, me, tick)
+        if not self._pending:  # a kill under way: no plan step is played with its cash
+            acts = acts or self._send(st, me) or ([] if self._stream else self._step(st, me, tick, thought, nx)) \
+                or ([] if self._stream or nx is not None or not self._past_plan(st, me)
+                    else self._more(st, me, tick, thought))
+        self._issue(st, me, tick, acts)
+        if fresh:
+            self._kept = self._key(st, me)
+        self._show(st, me, tick, acts)
+        return out + acts
+
+    def _begin(self, obs: Any, st: Any, tick: int, me: int) -> None:
+        """Every call's bookkeeping before a decision: the round's opening lives, the plan loaded (first call), the
+        results of our actions (:meth:`enact_results`), the plan following the board (:meth:`_follow`,
+        :meth:`_fit`), the actions on their way whose effect is seen dropped (a sale: the round is hushed)."""
         self._at = tick
         self.opening = R.round_lives(self._round, st)
         if self.steps is None:
@@ -387,24 +416,10 @@ class PlanPlayer:
         self._pending = [x for x in self._pending if tick - self._final.get(id(x[0]), tick) <= self.pr.RETRY_TICKS
                          and not any(x is y for y in landed)]
         self._final = {k: v for k, v in self._final.items() if any(id(x[0]) == k for x in self._pending)}
-        lives = int(st.players[me].lives)
-        leak, self._lives = self._lives is not None and lives < self._lives, lives
-        if urgent or in_danger(obs_deep_rbe(obs, self.pr.REACT_PROGRESS), leak, self.pr.REACT_PROGRESS_RBE):
-            self._think_at = min(self._think_at, self._last_think + self.pr.URGENT_TICKS)
-        acts: list[Any] = []
-        self._of = {}
-        self._answer = []
-        nx = P.next(self.steps, st, me, self.gd, self.dropped)
-        # a due defence step the cash covers is played before any think (with an action on its way it waits)
-        thought = tick >= self._think_at and (nx is None or nx[0] < len(self.steps.economy) or bool(self._pending))
-        # nothing the last think depends on changed and PERIOD_TICKS have not passed: its verdict and rows stand
-        fresh = thought and not (tick - self._last_think < self.pr.THINK_TICKS and self._key(st, me) == self._kept)
-        if fresh:
-            acts = self._think(st, me, tick)
-        if not self._pending:  # a kill under way: no plan step is played with its cash
-            acts = acts or self._send(st, me) or ([] if self._stream else self._step(st, me, tick, thought, nx)) \
-                or ([] if self._stream or nx is not None or not self._past_plan(st, me)
-                    else self._more(st, me, tick, thought))
+
+    def _issue(self, st: Any, me: int, tick: int, acts: Sequence[Any]) -> None:
+        """``acts`` issued now: stamped for the loop's guard, on their way (:attr:`_pending`, each with its mark and
+        plan step); a reaction answer among them cancels a running plan transaction (``tx_cancel``)."""
         if acts:
             token = f"plan{me}@{tick}"  # the side in it: two players in one process keep their own stamps
             clear_tokens(keep=token)
@@ -418,10 +433,6 @@ class PlanPlayer:
                     self._placing[(a.tower, float(a.x), float(a.y))] = self._of[id(a)]
             if any(a is b for a in acts for b in self._answer):  # live: it cancels a running plan transaction
                 self.tx_cancel = "reaction answer"
-        if fresh:
-            self._kept = self._key(st, me)
-        self._show(st, me, tick, acts)
-        return out + acts
 
     def urgency_of(self, action: Any) -> dict[str, Any] | None:
         """The live loop's urgency tag of an action of the last call (``live.loop.LivePlayer.urgency_of``): urgent
@@ -931,12 +942,19 @@ class PlanPlayer:
 
 def make_plan_player(gd: Any, index: int, info: Any, *, log_sink: Any = None, match_id: str | None = None,
                      seed: int | None = None, echo: Callable[[str], None] | None = print,
-                     params: P.Params | None = None) -> Any:
+                     params: P.Params | None = None, net: str | None = None) -> Any:
     """The live loop's player: a :class:`PlanPlayer` (``params``: its parameters, None: the defaults) in a
-    ``live.loop.LivePlayer``, reset with ``info``."""
+    ``live.loop.LivePlayer``, reset with ``info``. ``net``: a network's weights file (``random``: random moves) played
+    by ``net_player.NetLivePlayer`` instead."""
     from bloonsim.live.loop import LivePlayer
 
-    p = PlanPlayer(gd, log_sink=log_sink, seed=int(seed or 1), echo=echo, own_schedule=False, params=params)
+    kw = dict(log_sink=log_sink, seed=int(seed or 1), echo=echo, own_schedule=False, params=params)
+    if net is None:
+        p = PlanPlayer(gd, **kw)
+    else:
+        from bloonsim.decision_core.net_player import NetLivePlayer
+
+        p = NetLivePlayer(gd, weights=None if net == "random" else net, **kw)
     p.kill_job, p.defend_s = KillJob(), 1.0
     p.log_match_id = match_id
     lp = LivePlayer(p, index)
