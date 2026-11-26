@@ -194,3 +194,31 @@ Decompiles: `tools/ida_run.py --db portQ0 decomp <addr>` (`game_data/ida/out_por
   changed: `bloonsim/players/pro.py` `_replay_collects` gives up at `round > r + 2` (both the tower and the orphan
   case).
 - ForceCleanTargets @0x100171620: only caller CSandboxHud::ClearBloons. not reachable in arena.
+
+### CTargetingFilter, CTowerManager
+
+- CTargetingFilter ctor @0x100160882 (two empty term lists, reserve 5), Reset @0x100160a50 (both lists emptied),
+  AddFilterTerm @0x100160b24 (append to list 0 or 1), RemoveFilterTerm @0x100160a66 (erase the first equal term
+  {type, flags, mode}): container operations; the sim's filters are the parsed dicts. equal.
+- CTowerManager ctor @0x10016c5a0 / @0x10016c90c: empty tower lists, a tower filter, +0xb8 = -1, the SKU setting
+  `settings.network.manual_targeting_sync_interval` (default 0.2) at +0xcc (network). No game rule. equal.
+  _HitTestTower @0x10016cce2: a point on a tower (circle footprint radius `a * r + b`, or the placement rect and
+  four LineCircleIntersection); callers HitTestTouch, Input, SetManualTargetPositions (HitTestTower has no caller).
+  Input selection: not-gameplay.
+
+### Copies and small helpers
+
+- SGameRulesInfo copy ctor @0x10008a6bc: member-wise (bytes +0x0..+0x10, +0x10, the string +0x18, memcpy
+  +0x30..+0x104, three string vectors, a byte vector, two maps, +0x198..+0x1fb, the string +0x200, +0x218); the gaps
+  are padding. No field dropped. equal.
+- SWeaponInfo::Clone @0x1000bc6de: weapon (vfunc +0x30), task hierarchy SNode::Clone, filter terms, the 5x5 upgrade
+  node table, both JSON vectors. No field dropped. equal.
+- WeaponTaskHierarchy::SLocation ctor @0x1000bcda6, BoundingCircle2D ctor @0x1008c7a52 (x, y, r): equal.
+- PointWithinCircle @0x100852f97 (`r^2 > d^2`): callers CardHandHolder, BattleCardPlacementScreen,
+  CTowerManager::_HitTestTower, CTowerPlacementScreen::Input. not-gameplay. force_sell_tower_analytics @0x100157c4d:
+  DGAnalytics event. not-gameplay. CStateObject AddStateAfter @0x1008003b4 / AddStateBefore @0x1007ffff8: sprite
+  state lists (card screens, CEffectTask::FireAt's effect sprite). not-gameplay.
+- CObserver<T> Subscribe / Unsubscribe for CBloonEscapedEvent @0x100213cec / @0x100219e14, CBloonSpawnedEvent
+  @0x100395ad8 / @0x100397630, CRoundSetEvent @0x1002425ec / @0x100242cb0, CTowerRemovedEvent @0x10035a104 /
+  @0x100220158: one template (unsubscribe a previous manager, CEventManager::Subscribe by typeinfo, store the
+  manager; Unsubscribe asserts the same manager and clears it). equal (the sim's event dispatch).
