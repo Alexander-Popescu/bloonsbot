@@ -1,27 +1,38 @@
 """The arena: one engine game between two player specs, both thinking live, from tick 0.
 
-    tools/league.py game --a <spec.json | bot> --b <spec.json | bot> --map M --seed N [--max-round R]
-    tools/league.py speed --map M [--seed N]
+    tools/league.py game --a <spec.json | FILE#NAME | bot> --b <...> --map M --seed N [N ...] [--max-round R]
 
 A spec is a plain dict: ``{"kind": "bot", "name", "params": {}, "plan": None}`` (the league bot,
 ``league.game.make_player``: ``PlanPlayer`` on ``BOT_TOWERS`` / ``BOT_POWERS``; ``plan``: a plan file's content,
 ``{"left": {"economy": [...], "defence": [...]}, "right": {...}}``, None: the map's plan file; ``params`` go to
 ``PlanPlayer.params`` as they are) or ``{"kind": "script", ...}`` (``league.script``'s docstring has the schema).
-``bot`` on the command line is the bot spec with no params and the map's plan.
+``bot`` on the command line is the bot spec with no params and the map's plan. A spec's ``max_round`` is the
+command line's default ``--max-round`` (the lowest of the two; none: 30); :func:`play` takes it as an argument.
 
 :func:`play` is ``league.game``'s construction with a spec in place of a pro seat (``make_opponent`` of a fixture
 ``{"spec", "seed"}``) for both slots, played by the ladder's loop (``ladder_lib.game.Driver``: the league's
 ``_drive`` with an exact stop at a round start). The rules are the plan search's (``ladder_lib.search.arena``: the
 pool's first ladder seat's mode and ruleset), both seats on the league's slot settings (observed every
-``BOT_PERIOD_TICKS``, actions landing ``react.delay`` later), memory visibility, no lives offset. Slot 0 is ``a``: the
-left side for an even ``seed``, the right for an odd one; the engine's RNG seed is ``seed // 2``, so seeds 2k and
-2k + 1 are the same game with the sides swapped. The game ends at a death (``why`` ``death``), at the start of
-round ``max_round + 1`` (``cap``: more lives wins, then more cash plus tower sale values,
-``ladder_lib.game.snapshot``'s ``liquid``; an exact tie goes to ``b``), or when a player raises (``error``: that
-player loses; the error in ``errors``). Determinism: the seed is the only input that varies; the bot's live-only
-wall-clock limits are off (``PlanPlayer.defend_s`` None, no ``KillJob``: ``make_plan_player`` alone sets them, the
-result shows ``defend_s``); string hashes must be fixed (``league.game.hash_seed_problem``: :func:`play` refuses
-otherwise, and :func:`main` re-runs itself through ``version.game_cmd`` / ``game_env`` when they are not).
+``BOT_PERIOD_TICKS``, actions landing ``react.delay`` later), memory visibility, no lives offset. Each seat's fork
+base (:class:`_View`) is the game's state without the other seat's actions on their way (``pending_actions``): a
+submission changes nothing else before the next step, so both seats of a tick think on the same state whichever
+acts first. The process-global caches of the decision code are emptied at the start of each game (:func:`_fresh`).
+
+The seed places ``a``: its slot is ``seed % 2`` (slot 0 is the host, ``UnknownsConfig.host_slot``: its field's end
+schedules the next round, ``match.rounds.handle_round_end``; each slot has its own RNG streams,
+``side{slot}.*``), its side the left when ``(seed // 2) % 2`` is 0, else the right; the engine's RNG seed is
+``seed // 4``. Seeds 2k and 2k + 1 put ``a`` on the same side with the host swapped.
+
+The game ends at a death (``why`` ``death``: the living seat wins), at the start of round ``max_round + 1``
+(``cap``: the higher ``score`` wins; equal: ``winner`` None), or when a player raises in its own code (``error``:
+that player loses; the error in ``errors``); an exception of the harness or the engine propagates. ``score``: per
+seat ``plan.score`` of its end (``react.economy_of``, its lives, from the starting lives) with ``plan``'s
+constants: its economy while the lives lost are inside the spare, every life lost past it ranking before any
+economy, a dead seat below every living one. ``rounds``: ``[round, its start tick, lives a, lives b]`` at each round
+start. Determinism: the seed is the only input that varies; the bot's live-only wall-clock limits are off
+(``PlanPlayer.defend_s`` None, no ``KillJob``: ``make_plan_player`` alone sets them, the result shows
+``defend_s``); string hashes must be fixed (``league.game.hash_seed_problem``: :func:`play` refuses otherwise, and
+:func:`main` re-runs itself through ``version.game_cmd`` / ``game_env`` when they are not).
 """
 
 from __future__ import annotations
@@ -29,7 +40,6 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -45,21 +55,18 @@ class _Out(Exception):
 class _Seat:
     """A player whose calls are timed and whose exception names its seat (:class:`_Out`)."""
 
-    def __init__(self, player: Any, i: int, errors: list) -> None:
-        self.player, self.i, self.errors, self.s = player, int(i), errors, 0.0
+    def __init__(self, player: Any, i: int, errors: list, who: str) -> None:
+        self.player, self.i, self.errors, self.who, self.s = player, int(i), errors, who, 0.0
 
     def __getattr__(self, k: str) -> Any:
         return getattr(self.player, k)
 
     def _call(self, name: str, *a: Any) -> Any:
-        from ladder_lib.game import crash_text
-
         t = time.perf_counter()
         try:
             return getattr(self.player, name)(*a)
         except Exception as e:  # noqa: BLE001 - the seat loses
-            self.errors.append(f"seat {self.i} {name}: {crash_text(e)}")
-            raise _Out(self.i) from e
+            raise _lost(self.errors, self.who, self.i, name, e) from e
         finally:
             self.s += time.perf_counter() - t
 
@@ -71,6 +78,29 @@ class _Seat:
 
     def act(self, obs: Any) -> Any:
         return self._call("act", obs)
+
+
+def _lost(errors: list, who: str, slot: int, what: str, e: BaseException) -> _Out:
+    from ladder_lib.game import crash_text
+
+    errors.append(f"{who} (slot {slot}) {what}: {crash_text(e)}")
+    return _Out(slot)
+
+
+class _View:
+    """Seat ``i``'s fork base (``bind_match``): the game's state without the other seat's ``pending_actions``."""
+
+    def __init__(self, r: Any, i: int) -> None:
+        self.r, self.i = r, int(i)
+
+    @property
+    def state(self) -> Any:
+        import copy
+
+        ms = self.r.state
+        v = copy.copy(ms)
+        v.pending_actions = [x for x in ms.pending_actions if int(x.player) == self.i]
+        return v
 
 
 class _Timed:
@@ -97,6 +127,19 @@ class _Timed:
             self.observe_s += time.perf_counter() - t
 
 
+def _fresh() -> None:
+    """The decision code's process-global caches emptied (``react._COUNTER``, ``plan._ECO``, ``plan._TICKS``, the
+    action stamps ``player._TOKENS``)."""
+    from bloonsim.decision_core import plan as P
+    from bloonsim.decision_core import player as PL
+    from bloonsim.decision_core import react as R
+
+    R._COUNTER.clear()
+    P._ECO.clear()
+    P._TICKS.clear()
+    PL.clear_tokens()
+
+
 def _loadout(spec: Mapping[str, Any], gd: Any) -> Any:
     from bloonsim.league import game as G
     from bloonsim.match.config import Loadout
@@ -108,10 +151,12 @@ def _loadout(spec: Mapping[str, Any], gd: Any) -> Any:
 
 
 def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 30) -> dict:
-    """One game of ``a`` (slot 0) against ``b`` (slot 1) on ``map_name`` (module docstring). ``{"winner": 0 | 1
-    (0: a), "why", "a_side", "tick", "round", "lives": [a, b], "money": [a, b], "seconds", "thinks": [a, b],
-    "errors", "defend_s": [a, b], "time": {...}}``; ``time``: seconds in each seat's calls (its thinks and forks),
-    in the main game's ``step`` and ``observe``, the slowest think per seat, the forks run."""
+    """One game of ``a`` against ``b`` on ``map_name`` (module docstring). ``{"winner": 0 (a) | 1 (b) | None,
+    "why", "a_side", "a_host", "tick", "round", "lives": [a, b], "money": [a, b], "score": [a, b], "seconds",
+    "thinks": [a, b], "errors", "defend_s": [a, b], "rounds", "time": {...}}``; ``money``: cash plus tower sale
+    values; ``time``: seconds in each seat's calls (its thinks and forks), in the main game's ``step`` and
+    ``observe``, the slowest think per seat, the forks run."""
+    from bloonsim.decision_core import plan as P
     from bloonsim.decision_core import react as R
     from bloonsim.fast import Rollout
     from bloonsim.league import game as G
@@ -119,94 +164,105 @@ def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 30) -> dic
     from bloonsim.match.match import new_state
     from bloonsim.match.runner import PlayerSlot, start_players
 
-    from ladder_lib.game import Driver, crash_text, snapshot
+    from ladder_lib.game import Driver, snapshot
     from ladder_lib.search import arena
 
     t0, seed = time.perf_counter(), int(seed)
     hs = G.hash_seed_problem()
     if hs is not None:
         raise RuntimeError(hs)
+    _fresh()
     gd, mode, ruleset = arena()
-    a_side = "left" if seed % 2 == 0 else "right"
-    cfg = MatchConfig(map_name=str(map_name), loadouts=(_loadout(a, gd), _loadout(b, gd)), seed=seed // 2,
-                      map_sides=(a_side, "right" if a_side == "left" else "left"), mode=mode, ruleset=ruleset,
-                      visibility=visibility_preset("memory"), core="cpp_full", round_complete_transit_ticks=G.rc_transit())
+    sa, a_side = seed % 2, ("left", "right")[(seed // 2) % 2]  # a's slot and side
+    other = "right" if a_side == "left" else "left"
+    specs, sides = ((a, b), (a_side, other)) if sa == 0 else ((b, a), (other, a_side))  # by slot
+    ab = lambda xs: [xs[sa], xs[1 - sa]]  # noqa: E731 - by slot -> [a, b]
     errors: list[str] = []
-    r = _Timed(Rollout(new_state(cfg, gd), gd, copy=False, require_native=False))
-    seats: list[Any] = []
-    f0, why, loser = R.FORKS[0], None, None
+    seats: list[Any] = [None, None]
+    f0, why, loser, rounds = R.FORKS[0], None, None, []
+    r = None
     try:
-        for i, spec in enumerate((a, b)):
+        los = []
+        for i, spec in enumerate(specs):
             try:
-                seats.append(_Seat(G.make_opponent({"spec": spec, "seed": seed}, gd, i), i, errors))
-            except Exception as e:  # noqa: BLE001
-                errors.append(f"seat {i} make: {crash_text(e)}")
-                raise _Out(i) from e
+                los.append(_loadout(spec, gd))
+                seats[i] = _Seat(G.make_opponent({"spec": spec, "seed": seed}, gd, i), i, errors, "ab"[i != sa])
+            except Exception as e:  # noqa: BLE001 - a spec that cannot be made: its seat loses
+                raise _lost(errors, "ab"[i != sa], i, "make", e) from e
+        cfg = MatchConfig(map_name=str(map_name), loadouts=(los[0], los[1]), seed=seed // 4, map_sides=sides,
+                          mode=mode, ruleset=ruleset, visibility=visibility_preset("memory"), core="cpp_full",
+                          round_complete_transit_ticks=G.rc_transit())
+        r = _Timed(Rollout(new_state(cfg, gd), gd, copy=False, require_native=False))
         slots = [PlayerSlot(s, decision_period_ticks=G.BOT_PERIOD_TICKS, reaction_delay_ticks=G.REACTION_DELAY_TICKS)
                  for s in seats]
         for i, s in enumerate(seats):
-            s.bind_match(r.r, i)
+            s.bind_match(_View(r.r, i), i)
         start_players(r.r, (slots[0], slots[1]))
-        Driver(r, slots, -1, [], [], None, 20_000 * (int(max_round) + 2)).to_round(int(max_round) + 1)
+        drv = Driver(r, slots, -1, [], [], None, 20_000 * (int(max_round) + 2))
+        for m in range(2, int(max_round) + 2):
+            if not drv.to_round(m):
+                break
+            rounds.append([m, int(r.r.tick)] + ab([int(r.r.lives(0)), int(r.r.lives(1))]))
     except _Out as e:
         why, loser = "error", int(e.args[0])
-    except Exception as e:  # noqa: BLE001 - not a player's: recorded, the game judged as it stands
-        errors.append(f"game: {crash_text(e)}")
-        why = "error"
+    out = {"why": why, "a_side": a_side, "a_host": sa == 0, "errors": errors, "rounds": rounds,
+           "thinks": ab([getattr(getattr(s, "player", None), "n_thinks", 0) for s in seats]),
+           "defend_s": ab([getattr(getattr(s, "player", None), "defend_s", None) for s in seats])}
+    if r is None:  # a spec could not be made
+        return {**out, "winner": 0 if loser != sa else 1, "seconds": round(time.perf_counter() - t0, 2)}
     ms = r.r.state
+    start = int(new_state(cfg, gd).players[0].lives)
     snaps = [snapshot(ms, p, gd) for p in (0, 1)]
+    score = [P.score(R.economy_of(ms, p, gd), snaps[p]["lives"], start, int(ms.tick)) for p in (0, 1)]
     res = ms.result
     if loser is not None:
-        winner = 1 - loser
+        win = 1 - loser
     elif res is not None and res.winner in (0, 1):
-        winner, why = int(res.winner), "death"
+        win, out["why"] = int(res.winner), "death"
     else:
-        key = [(s["lives"], s["liquid"]) for s in snaps]
-        winner, why = (0 if key[0] > key[1] else 1), why or "cap"
-    get = lambda k, d=None: [getattr(getattr(s, "player", None), k, d) for s in seats] + [d] * (2 - len(seats))  # noqa: E731
-    return {"winner": winner, "why": why, "a_side": a_side, "tick": int(ms.tick), "round": int(ms.round.current or 0),
-            "lives": [snaps[0]["lives"], snaps[1]["lives"]], "money": [snaps[0]["liquid"], snaps[1]["liquid"]],
-            "seconds": round(time.perf_counter() - t0, 2), "thinks": get("n_thinks", 0), "errors": errors,
-            "defend_s": get("defend_s"),
-            "time": {"seat_s": [round(s.s, 2) for s in seats], "step_s": round(r.step_s, 2),
-                     "observe_s": round(r.observe_s, 2), "slowest_think_s": get("slowest_think_s"),
-                     "forks": R.FORKS[0] - f0}}
+        win, out["why"] = (None if score[0] == score[1] else int(score[1] > score[0])), out["why"] or "cap"
+    return {**out, "winner": None if win is None else int(win != sa), "tick": int(ms.tick),
+            "round": int(ms.round.current or 0), "lives": ab([s["lives"] for s in snaps]),
+            "money": ab([s["liquid"] for s in snaps]), "score": ab([round(x, 1) for x in score]),
+            "seconds": round(time.perf_counter() - t0, 2),
+            "stats": ab([s.player.stats() if s is not None and hasattr(s.player, "stats") else None for s in seats]),
+            "time": {"seat_s": ab([round(s.s, 2) if s else 0.0 for s in seats]), "step_s": round(r.step_s, 2),
+                     "observe_s": round(r.observe_s, 2),
+                     "slowest_think_s": ab([getattr(getattr(s, "player", None), "slowest_think_s", None)
+                                            for s in seats]), "forks": R.FORKS[0] - f0}}
 
 
 def _spec(s: str) -> dict:
-    return dict(BOT) if s == "bot" else json.loads(Path(s).read_text(encoding="utf-8"))
+    """``bot``, a spec file, or ``FILE#NAME``: the player named NAME of a league file (``{"players": [spec]}``)."""
+    if s == "bot":
+        return dict(BOT)
+    f, _, name = s.partition("#")
+    d = json.loads(Path(f).read_text(encoding="utf-8"))
+    return next(p for p in d["players"] if p["name"] == name) if name else d
 
 
 def main(argv: Sequence[str]) -> int:
-    """``game`` / ``speed`` (module docstring): the result as one JSON line (``speed``: also its time in words).
-    Without fixed string hashes the command runs again in a game process (``version.game_cmd``, ``game_env``)."""
+    """``game`` (module docstring): one JSON line per seed, the seeds played in this one process. Without fixed
+    string hashes the command runs again in a game process (``version.game_cmd``, ``game_env``)."""
     from bloonsim.league import game as G
     from bloonsim.league import version as V
 
-    cmd, rest = argv[0], list(argv[1:])
-    ap = argparse.ArgumentParser(prog=f"tools/league.py {cmd}")
-    if cmd == "game":
-        ap.add_argument("--a", required=True)
-        ap.add_argument("--b", required=True)
-        ap.add_argument("--max-round", type=int, default=30)
+    ap = argparse.ArgumentParser(prog="tools/league.py game", allow_abbrev=False)
+    ap.add_argument("--a", required=True)
+    ap.add_argument("--b", required=True)
     ap.add_argument("--map", required=True)
-    ap.add_argument("--seed", type=int, default=0)
-    o = ap.parse_args(rest)
+    ap.add_argument("--seed", type=int, nargs="+", required=True)
+    ap.add_argument("--max-round", type=int, default=None)
+    o = ap.parse_args(list(argv[1:]))
     if G.hash_seed_problem() is not None:
-        p = subprocess.run(V.game_cmd(ROOT, "tools/league.py", cmd, *rest), capture_output=True, text=True,
+        p = subprocess.run(V.game_cmd(ROOT, "tools/league.py", *argv), capture_output=True, text=True,
                            env=V.game_env(), check=False)
         print((p.stdout + p.stderr).strip())
         return p.returncode
-    if cmd == "game":
-        res = play(_spec(o.a), _spec(o.b), o.map, o.seed, o.max_round)
-    else:
-        res = play(dict(BOT), dict(BOT), o.map, o.seed, 12)
-        t = res["time"]
-        print(f"speed {o.map} seed {o.seed} to round 12: {res['seconds']} s, {res['tick']} ticks, thinks "
-              f"{res['thinks']}, slowest think {t['slowest_think_s']} s, in the seats' calls {t['seat_s']} s "
-              f"(their forks: {t['forks']}), main game step {t['step_s']} s, observe {t['observe_s']} s, rest "
-              f"{res['seconds'] - sum(t['seat_s']) - t['step_s'] - t['observe_s']:.2f} s")
-    print(json.dumps(res, sort_keys=True))
+    a, b = _spec(o.a), _spec(o.b)
+    mr = o.max_round or min([int(s["max_round"]) for s in (a, b) if s.get("max_round")] or [30])
+    for seed in o.seed:
+        print(json.dumps(play(a, b, o.map, seed, mr), sort_keys=True), flush=True)
     return 0
 
 

@@ -4,7 +4,7 @@
 
 Subcommands: run, submit, status, report, reference, pool, game, throughput, takeover (``archive/docs/DESIGN.md``
 §1); losses and scorecard (M1, design §7 and §9); ledger (M1, the live ledger docs/RESULTS.md); repin, crown, validity-stub, rows, verdict (maintenance and checks). A subcommand whose module is not built yet
-prints "not built yet" and exits 3. ``game --a A --b B ...`` and ``speed`` are the arena's
+prints "not built yet" and exits 3. ``game --a A --b B ...`` (no ``--fid``) is the arena's
 (``tools/league_lib/arena.py``: two player specs in one game). Where two subcommands share
 one function (``run``, ``throughput``), that function gets the subcommand's name as its first argument.
 """
@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
         print(usage())
         return 0 if args else 2
     cmd, rest = args[0], args[1:]
-    if cmd == "speed" or (cmd == "game" and "--a" in rest):  # the arena (tools/league_lib/arena.py)
+    if cmd == "game" and "--a" in rest and "--fid" not in rest:  # the arena (tools/league_lib/arena.py)
         if str(ROOT / "tools") not in sys.path:
             sys.path.append(str(ROOT / "tools"))
         from league_lib.arena import main as arena_main
