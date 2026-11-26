@@ -24,10 +24,30 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from bloonsim.constants import BLOON_TYPE_FLAGS, DT, TARGET_MODE_FLAGS  # noqa: E402
+from bloonsim.constants import BLOON_TYPE_FLAGS, DT, STATUS_FLAGS, TARGET_MODE_FLAGS  # noqa: E402
 
 MARGIN = 10.0
+BL_AT = (1, 30, 60, 120, 170, 300)  # --farms: the bloons on the field compared at these ticks after the fork
 _BNAME = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
+_SNAME = {v: k for k, v in STATUS_FLAGS.items()}
+_HELD = {STATUS_FLAGS[k] for k in ("BloonChipperSuck", "ShredBloon", "MoveOnCurve")}
+
+
+def _fate(seq, ids):
+    """``seq``: [(tick, {id: (type, held statuses)})] from the fork tick on -> per id of ``ids`` its states at the
+    fork and every change after it ((tick, type, statuses) or (tick, 'gone'))."""
+    out = {}
+    for i in ids:
+        ev, last = [], None
+        for t, m in seq:
+            v = m.get(i, "gone")
+            if v != last:
+                ev.append((t, v) if v == "gone" else (t, *v))
+                last = v
+            if v == "gone":
+                break
+        out[i] = ev
+    return out
 _MNAME = {v: k for k, v in TARGET_MODE_FLAGS.items()}
 
 
@@ -69,6 +89,35 @@ def _fires(seq):
             if s == 1 and p is not None and (p[0] != 1 or tm < p[1]):
                 out[k].append(t)
         prev = ws
+    return out
+
+
+def _sim_weapons(side, inv):
+    """{(real tower id, slot): (phase, timer)} of the sim field (the input of :func:`_fires`)."""
+    return {(inv.get(t.id, -t.id), j): (int(w.phase), float(w.timer)) for t in side.towers.values()
+            for j, w in enumerate(t.weapons) if w is not None}
+
+
+def _statuses(fr, tr):
+    """The frame's status records other than Camo / Regen: (bloon, type, popped, health, distance, status, class,
+    duration, remaining, layers, expired)."""
+    return [(b["id"], _BNAME.get(b["type"]), b["flags"][4], round(float(b["health"]), 2), round(float(b["distance"]), 1),
+             _SNAME.get(int(s["type"]), hex(int(s["type"]))), tr.classes.get(s["vtable"], "?"),
+             round(float(s["duration"]), 4), round(float(s["remaining"]), 4), s["layers"], s["expired"])
+            for b in fr.bloons if not b["removed"] for s in b["statuses"]
+            if int(s["type"]) not in (STATUS_FLAGS["Camo"], STATUS_FLAGS["Regen"])]
+
+
+def _unmatched(a, b, tol=0.5):
+    """(type, distance) of ``a`` with no bloon of the same type within ``tol`` track distance in ``b`` (each ``b``
+    bloon pairs once; the ids of bloons spawned after a fork differ between the game and the sim)."""
+    left, out = sorted(b), []
+    for v in sorted(a):
+        j = next((k for k, w in enumerate(left) if w[0] == v[0] and abs(w[1] - v[1]) <= tol), None)
+        if j is None:
+            out.append(v)
+        else:
+            left.pop(j)
     return out
 
 
@@ -172,7 +221,7 @@ def farms(trace, slot, ats, n=600):
     tr, gd = tc.trace, tc.gd
     imp = Importer(LiveContext.from_trace_context(tc))
     forks, rws, rban, seen, rnd, starts, tiers, names = {}, [], defaultdict(list), set(), None, [], {}, {}
-    rflow, rend, rtl = [], {}, set()
+    rflow, rend, rtl, rbl, rhold = [], {}, set(), {}, {}
     end = max(ats) + n
     for snap in snapshots_of(tr.frames()):
         if snap.tick > end:
@@ -194,6 +243,13 @@ def farms(trace, slot, ats, n=600):
                     rflow.append((snap.tick, f"timer {x} elapsed "
                                   f"{[round(float(t['elapsed']), 3) for t in f0_.timers if int(t['round']) == x[0]]}"))
             rtl = set(tl)
+        if any(0 <= snap.tick - x <= n for x in ats):
+            rhold[snap.tick] = {b["id"]: (_BNAME.get(b["type"]), tuple(sorted(
+                _SNAME.get(int(s["type"]), "?") for s in b["statuses"] if int(s["type"]) in _HELD)))
+                for b in fr.bloons if not b["removed"] and not b["flags"][4]}
+        if any(snap.tick - x in BL_AT for x in ats):
+            rbl[snap.tick] ={b["id"]: (_BNAME.get(b["type"], b["type"]), round(float(b["distance"]), 1))
+                              for b in fr.bloons if not b["removed"] and not b["flags"][4]}
         r = int((fr.round or {}).get("round") or 0)
         if r != rnd:
             starts.append((r, snap.tick))
@@ -213,14 +269,32 @@ def farms(trace, slot, ats, n=600):
                     rban[t["owner_tower_id"]].append(snap.tick)
         seen = cur
         if snap.tick in ats:
+            print(f"fork at {snap.tick}: real statuses other than Camo / Regen (bloon, type, popped, health, distance, "
+                  f"status, class, duration, remaining, layers, expired):", _statuses(fr, tr))
             f = fork_base(imp)
             f.config = replace(f.config, core="cpp")
             forks[snap.tick] = (Match.from_state(f, gd), {e: g for g, e in imp.tower_ids[slot].items()})
     print("round starts (round, trace tick):", starts)
     rf = _fires(rws)
     for at, (m, inv) in sorted(forks.items()):
-        sws, sban, sval, ids = [], defaultdict(list), defaultdict(list), set()
         side = m.state.sides[slot]
+        b0 = side.bloons
+        print(f"fork at {at}: popped rows at the fork (id, type, health, statuses):",
+              [(int(b0.id[i]), gd.bloon_order[int(b0.type_idx[i])], float(b0.health[i]),
+                [_SNAME.get(k, k) for k in (b0.statuses.get(int(b0.id[i])) or {})]) for i in range(b0.n)
+               if b0.popped[i]])
+        sws, sban, sval, ids =[(at, _sim_weapons(side, inv))], defaultdict(list), defaultdict(list), set()
+
+        def shold():
+            b = side.bloons
+            return {int(b.id[i]): (gd.bloon_order[int(b.type_idx[i])], tuple(sorted(
+                _SNAME[k] for k in (b.statuses.get(int(b.id[i])) or {}) if k in _HELD)))
+                for i in range(b.n) if b.alive[i] and not b.popped[i]}
+        held = sorted(i for i, v in rhold.get(at, {}).items() if v[1])
+        print(f"fork at {at}: bloon stores at the fork (real tower: ids):",
+              {inv.get(t.id, t.id): w.private["bloon_store"] for t in side.towers.values() for w in t.weapons
+               if w is not None and "bloon_store" in w.private})
+        shs = [(at, shold())]
         rs_ = m.state.round
         sflow, sdone, stl = [], {0: m.state.sides[0].round.completed_at, 1: m.state.sides[1].round.completed_at}, set()
         print(f"fork at {at}: sim timers at the fork {[(t.round, round(float(t.threshold), 3), round(float(t.elapsed), 3), t.reason) for t in rs_.timers]} "
@@ -238,8 +312,19 @@ def farms(trace, slot, ats, n=600):
                 if x not in stl:
                     stl.add(x)
                     sflow.append((t_, f"timer {x}"))
-            sws.append((t_, {(inv.get(t.id, -t.id), j): (int(w.phase), float(w.timer)) for t in side.towers.values()
-                             for j, w in enumerate(t.weapons) if w is not None}))
+            sws.append((t_, _sim_weapons(side, inv)))
+            if held:
+                shs.append((t_, shold()))
+            if k + 1 in BL_AT:
+                b = side.bloons
+                sb = {int(b.id[i]): (gd.bloon_order[int(b.type_idx[i])], round(float(b.distance[i]), 1))
+                      for i in range(b.n) if b.alive[i] and not b.popped[i]}
+                rb = rbl.get(t_, {})
+                print(f"  bloons at +{k + 1}: real {dict(Counter(v[0] for v in rb.values()))} sim "
+                      f"{dict(Counter(v[0] for v in sb.values()))} | only real (type, distance) "
+                      f"{_unmatched(rb.values(), sb.values())[:8]} | only sim "
+                      f"{_unmatched(sb.values(), rb.values())[:8]} | sim natural list "
+                      f"{side.round.natural_alive} {[(int(b.id[i]), *sb[int(b.id[i])]) for i in range(b.n) if b.natural[i] and int(b.id[i]) in sb][:8]}")
             for c in side.tasks.values():
                 if getattr(c, "kind", None) == "collectable" and c.id not in ids:
                     ids.add(c.id)
@@ -248,13 +333,25 @@ def farms(trace, slot, ats, n=600):
                     sval[g].append(float(c.value) * float(c.money_multiplier))
         sf = _fires(sws)
         print(f"fork at {at} (round {max((r for r, t in starts if t <= at), default=0)}):")
+        rfa = _fate(sorted((t, v) for t, v in rhold.items() if at <= t <= at + n), held)
+        sfa = _fate(shs, held)
+        for i in held:
+            print(f"  held bloon {i}: real {rfa[i]} | sim {sfa[i]}")
+        fs = {}
+        for k in set(sf) | set(rf):
+            r1 = next((x for x in rf.get(k, []) if at < x <= at + n), None)
+            s1 = (sf.get(k) or [None])[0]
+            if r1 is not None or s1 is not None:
+                fs[f"{k[0]}/{k[1]} {names.get(k[0], ('?',))[0]}"] = (r1, s1) if r1 != s1 else r1
+        print("  first shot (tower/slot: real tick, or (real, sim) when they differ):", dict(sorted(fs.items())))
         print("  round flow real:", [x for x in rflow if at - 200 < x[0] <= at + n])
         print("  round flow sim :", sflow)
         for k in sorted(set(sf) | {kk for kk in rf if any(at < x <= at + n for x in rf[kk])}, key=str):
             re_ = [x for x in rf.get(k, []) if at < x <= at + n]
             if names.get(k[0], ("",))[0] != "BananaFarm":  # other towers: only a first-four mismatch > 2 ticks
                 s4 = sf.get(k, [])[:4]
-                if len(s4) != len(re_[:4]) or any(abs(x - y) > 2 for x, y in zip(re_[:4], s4)):
+                if (len(s4) != len(re_[:4]) or any(abs(x - y) > 2 for x, y in zip(re_[:4], s4))
+                        or names.get(k[0], ("",))[0] == "Bloonchipper"):
                     print(f"  tower {k} {names.get(k[0])}: next fires real {re_[:4]} sim {s4}")
                 continue
             v = sval.get(k[0]) or [0.0]
@@ -439,6 +536,9 @@ def main():
     ap.add_argument("--detail", type=int, help="a real tower id: its projectiles one by one")
     ap.add_argument("--power", nargs=2, help="NAME TICK: the sim activates this power so that it acts in trace tick "
                                              "TICK (a real cast inside the window)")
+    ap.add_argument("--bloon", type=int, help="with --scan: this bloon's records per frame")
+    ap.add_argument("--statuses", action="store_true",
+                    help="with --scan: per frame the status records other than Camo / Regen")
     ap.add_argument("--farms", help="AT,AT,...: the farms' next fires and bananas after a fork at each tick")
     ap.add_argument("--placements", action="store_true", help="per placement / upgrade: the delay to the first shot")
     ap.add_argument("--exits", action="store_true", help="the track distance of bloons in their last frame")
@@ -474,6 +574,14 @@ def main():
             if fr.tick > a.scan[1]:
                 break
             bl, pj, lives, tw = _real_tick(fr, tr)
+            if a.bloon is not None:
+                print(fr.tick, [b for b in fr.bloons if b["id"] == a.bloon or (a.bloon < 0 and b["flags"][4])])
+                continue
+            if a.statuses:
+                sts = _statuses(fr, tr)
+                if sts:
+                    print(fr.tick, sts)
+                continue
             newp = Counter(v[0] for i, v in pj.items() if i not in prev)
             prev = set(pj)
             print(fr.tick, "lives", lives, "bloons", len(bl), dict(Counter(v[0] for v in bl.values())), "new proj",
@@ -483,7 +591,6 @@ def main():
                   [{k: v for k, v in t.items() if k not in ("vtable", "pad")} for t in fr.tasks
                    if tr.classes.get(t["vtable"], "").endswith("RandomFireTask")])
         return
-    from bloonsim.constants import STATUS_FLAGS
     ctx = LiveContext.from_trace_context(tc)
     imp = Importer(ctx)
     real, towers, roots, shots0, rws, sws = [], {}, defaultdict(list), {}, [], []
@@ -551,8 +658,7 @@ def main():
         m.step(1)
         bl, pj, lives = _sim_tick(m.state, a.slot, gd, inv)
         sim.append((a.at + 1 + k, bl, pj, lives))
-        sws.append((a.at + 1 + k, {(inv.get(t.id, -t.id), j): (int(w.phase), float(w.timer))
-                                   for t in side.towers.values() for j, w in enumerate(t.weapons) if w is not None}))
+        sws.append((a.at + 1 + k, _sim_weapons(side, inv)))
     rf, sf = _fires(rws), _fires(sws)
     print("weapon fires (tower, slot): real n / sim n | real ticks | sim ticks")
     for k in sorted(set(rf) | set(sf), key=str):
