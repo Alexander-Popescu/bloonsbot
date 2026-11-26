@@ -3,7 +3,8 @@
 Share: the distinct class names of every `modelled-unverified` / `not-modelled` row of `ledger.tsv` (main at
 61284801), sorted, numbered from 0, number mod 4 == 1; rows of `(free functions)` by their function name the same
 way (numbered among the free-function names). 139 classes and 10 free-function names in the pool; this share:
-36 classes and 3 free functions, 160 rows, 37528 bytes.
+36 classes and 3 free functions, 160 rows, 37528 bytes. Done: 154 rows (verified, or not-gameplay with the
+reason); open: 6 (section Not done).
 
 Classes: CAbsoluteZeroStatusEffect, CAreaMapMaskModifier, CBaseFactory<SPowerInfo,SPowerInstance>,
 CBaseFactory<std::vector<SRoundInfo>,CRound>, CBloonChipperSuckStatusEffect, CBloonStore, CCamoStatusEffect,
@@ -66,13 +67,7 @@ the same game state for every value the 6.24 data holds.
   RemoveMaskModifier @0x10022825e: CMapMask add / remove.
 - IsBloonSendPathShared @0x100228f14: BloonSendPath (+0x48) is in the natural spawn node list (+0x30); its only
   caller is CCreateAtPathPointTask::FireAt: `powers_track.shield_points` (`shared`), equal.
-- CAreaMapMaskModifier: ctor @0x10022b4d8 (centre +0x8, flags +0x10, size +0x30), HitTest @0x10022b78e (circle vs rect:
-  PointWithinRect, else LineCircleIntersection with each of the 4 edges), HitTest @0x10022b69a (rect vs rect,
-  |dc| <= half sums), ContainTest @0x10022b5e8 / @0x10022b508. Created only by CAircraft::UpdateMotion mode 16
-  (RedeployTower, 0x10029ec8a: the Chinook reserves the drop area with a circle / rect modifier of the carried tower's
-  placement size, flags 1 = BLOCK, removed on the drop) and CChangeTerrainTask::ApplyModifier (no 6.24 file has a
-  `ChangeTerrain` task). The sim has no RedeployTower flight (`aircraft.py` reports it unimplemented, fs_aircraft.cpp
-  the same), so it has no reserved area. OPEN: ported together with the RedeployTower mode (CAircraft rows).
+- CAreaMapMaskModifier: see Not done.
 
 ## CCreateAtPathPointTask (Shield)
 
@@ -128,6 +123,95 @@ the same game state for every value the 6.24 data holds.
   @0x100158b36, FireSubTasks @0x100158c26, Clone @0x100158d24, ctors @0x1001580ca / @0x10015813e,
   force_sell_tower_analytics @0x100157c4d: not reachable in an arena match.
 
+## CPopManager: pop sprites
+
+- ctor forwarder @0x100137cc2, Process @0x100137d40 (bounty text fade: timer -= dt, alpha `1 - (t / 0.4)^2`),
+  CreatePop @0x100137e50 (the first free pop sprite at the point, life 0.1 s, rotation libc `rand() % 360`, with a
+  bounty the bounty texture and life 0.35 s), Reset @0x100137f88 (every pop inactive), SetBountyAmount @0x100138574
+  (min(n, 4) into two CCryptVar copies; shows / hides the bounty sprites; texture of level n), ChangeBountyAmount
+  @0x100138514 (Set(min(current + d, 4))). Nothing reads the amount for cash (the Bounty cash is
+  CGrantCashPerPopTask: `powers_economy.grant_cash_per_pop`); libc `rand()` is time-seeded and visual
+  (engine_semantics.md, RNG table). not-gameplay (drawing).
+
+## CGameRuleFactory
+
+- ctor @0x1000863e4 (+0x80 = 0, +0x88 word = 1, folder `Assets/JSON/GameModeDefinitions/`), forwarder @0x10008660a,
+  Instantiate @0x100089d72 (`new CGameRules(info)`), ApplyUpgrade @0x100086614 (+0x80 null -> 0; else the two flags
+  set around the vtable +0x28 re-read of +0x80): load-time; equal to `data.rules` loading the mode files.
+- GetInfo: see Not done.
+
+## CSparseGraph
+
+- ctor @0x100232f4e (empty node and link vectors). AddNode @0x100233364: the node's points and their cumulative
+  distances, d0 = 0, d(i+1) = f32(d(i) + sqrtf(f32(dx^2) + f32(dy^2))); an empty link list. AddLink @0x10023367e:
+  both indices in range (else a log line); an existing link from -> to only gets `flags | 1` (length kept); else a
+  new link (from, to, flags | 1, length = sqrtf of the distance from the last point of `from` to the first of
+  `to`, the 5th argument). GetNode @0x100232ff4 (null out of range), GetNodeLink @0x100233028, GetNodeLinkTo
+  @0x100233048 (first link to the node; none -> (-1, ..., 0 flags, +0x10 = 1)), GetNodeLinkCount @0x100233110,
+  HasLinkTo @0x100233294. Equal: `engine.paths.RuntimeRoute.from_def` builds the same float32 segment and link
+  lengths (`_seg_len`, the AddLink line it cites) and follows the single out link of each node (port_b.md § Paths).
+
+## Status effects
+
+Read again here; the same bodies and results as port_b.md § Port P2 / Status effects.
+
+- CStatusEffect ctor @0x1001f3268 (duration = remaining = 2.0, layers = layers left = the argument, filter terms
+  copied, expired 0), CalculateBloonSpeed @0x100090214 (empty: speed unchanged), IncreasePopCount @0x1001f3412 (the
+  user tower's pop counter, statistics: not-gameplay).
+- CIceStatusEffect: ctor @0x100397074 (layers, empty filter, duration = remaining = the argument, sprite), GetType
+  @0x1001dafee (1), Process @0x1001db28a (only while not expired: remaining -= dt, <= 0 -> RemoveIceShards and
+  expired; then the ice / regen sprite), RemoveIceShards @0x1001db4a4 (an IceShards 0x200 effect marked expired),
+  Remove @0x1001db20a (Piercing bit +0x2a0 bit 0 cleared unless +0x1b9; a ViralFrost 0x100 effect marked expired),
+  GetCopy @0x1001db57a (layers / layers left, remaining, +0x1b9 copied). Equal: `status.tick_statuses`,
+  `_run_remove`, `_copy_for_child`, `extra_immunity`; C++ `fs_status.cpp`. Not modelled in both engines (port_b.md):
+  the +0x1b9 case when Ice and AbsoluteZero overlap.
+- CAbsoluteZeroStatusEffect: GetCopy @0x1003971c4 (a new Ice(duration, layers) with the AbsoluteZero vtable, layers
+  and +0x1b9 copied, remaining not), GetType @0x10039723a (0x20000): equal (`_copy_for_child` remaining = duration).
+- CBloonChipperSuckStatusEffect: ctor forwarder @0x100187ea8, GetCopy @0x100187eb2 (layers = the parent's layers
+  left, user tower), GetType @0x100187efc (0x8000000), Apply @0x100187f08 / Remove @0x100187f0e / Process
+  @0x100187f14 (empty): equal.
+- CCamoStatusEffect: ctor @0x1001d0b84 (layers -1) / forwarder @0x1001d0c2c, Apply @0x1001d0c5c / Remove @0x1001d0cd0
+  (graphic flag bit 0 on / off), GetCopy @0x1001d0c7a (layers), GetType @0x1001d0cbe (0x800), Process @0x1001d0cca
+  (empty): equal (the `camo` column).
+- CDamageOverTimeStatusEffect: ctor @0x10008ff5c (layers, rate +0x74, timer +0x78 = 0, range +0x7c, +0x80
+  UseTowerRangeModifier) / forwarder @0x100090042, Apply @0x10009004c / Remove @0x1000901e8 (empty), GetType
+  @0x1000900ca (0x10000000): equal (`status._process_one` DoT branch).
+- CDiminishingReturnsStatusEffect: ctor @0x100677e0e (layers 1, both maps empty, duration = remaining) / forwarder
+  @0x100677ef4, GetCopy @0x100677efe (layers, remaining, both maps), GetNumApplications @0x1006781b6 (the count of the
+  type or 0), GetType @0x100677f8a (0x40000000), Apply @0x100677f96 / Remove @0x100677f9c (empty): equal
+  (`_diminishing_returns`, `_dr_process`).
+- CMoveOnCurveStatusEffect: forwarder @0x1001860a0, GetType @0x1001864f4 (0x1000000). CTempestTornadoStatusEffect:
+  ctor @0x10012a9aa (the MoveToPath ctor, Tornado vtable), GetType @0x10012a9fa (0x20), GetCopy @0x10012aa06 (the
+  MoveToPath copy fields +0x68, +0x74..+0x8c, +0x8c byte, +0x98, user tower): equal (`STATUS_FLAGS`, `_mtp_copy`).
+- CRegenStatusEffect: forwarder @0x1001ea9ce; Remove @0x1001eac94 (graphic flag bit 1 off): drawing.
+  The GetType values are `constants.STATUS_FLAGS` (TempestTornado 0x20, Camo 0x800, AbsoluteZero 0x20000,
+  MoveOnCurve 0x1000000, BloonChipperSuck 0x8000000, DamageOverTime 0x10000000, DiminishingReturns 0x40000000).
+
+## CBloonStore, CRestoreAmmoTask, ObjectManager<CWeaponTask *>, CTowerStatModifier::operator=
+
+- CBloonStore: ctor forwarder @0x100355862; SetUserTower @0x100355a8e (with the flag: subscribes RoundStarted,
+  RoundEnded, TowerSpawned when +0xf9, BloonEscaped, BloonPopped, BloonLeftStore; +0x58 = tower, +0xf8 = 0); Fire
+  @0x100356238 (CWeapon::Fire); ClearBloonReferences @0x100356242 (the held bloon list emptied). Equal: the store is
+  the Bloonchipper weapon's `bloon_store` (`status._bloon_left_store`, `fs_projectiles.cpp store_can_fire`).
+- CRestoreAmmoTask ctor @0x1004839b0 (Proxied +0x1d8 = 0, Amount +0x1dc = 0, RoundRobin +0x1e0 = 0, has-SlotIndex
+  +0x1e1 = 0, SlotIndex +0x1e4 = 2), Clone @0x100483a60 (the 16 bytes +0x1d8..+0x1e7 copied): equal to
+  `special.restore_ammo` (Amount 0 -> nothing, SlotIndex only when present).
+- ObjectManager<CWeaponTask *>: Add @0x1001712ea (append), Remove @0x10017153a (erase the first match, order kept),
+  Clear @0x100170e7e (delete each): the task manager's list; the sim's task list appends and erases in place:
+  equal.
+- CTowerStatModifier::operator= @0x10016dc10: every scalar field, the ActiveWeapon vector +0xe8 and both subtask
+  attribute vectors copied; nothing dropped. Equal (the sim copies a modifier's dict whole).
+
+## Factories, CompoundTask
+
+- CUpgradeFactory ctor @0x10003b2d2 (folder `Assets/JSON/UpgradeDefinitions/`), GetUpgrade @0x1000a5044 (the file's
+  map, then the upgrade by name), Instantiate @0x1000aa618; CBaseFactory<SPowerInfo,SPowerInstance> ctor @0x10003adb8,
+  GetCacheContents @0x10012cec6 (the (name, info) list of the cache); CBaseFactory<vector<SRoundInfo>,CRound> ctor
+  @0x100093522, Construct @0x100157214 (GetInfo then Instantiate): load-time; equal to `data.towers` / `data.powers` /
+  `data.rounds`.
+- CompoundTask Queue @0x100112476, Start @0x100112484, StartNextAvailableTask @0x1001124b4, Update @0x1001124e4: a
+  queue of TaskBase objects; every Queue caller is a leaderboard / guild / main-menu task (xrefs): not gameplay.
+
 ## Free functions, CGlobalVariables, WeaponTaskHierarchy::SLocation
 
 - GetAngleFromVector2 @0x1008d7138: `f32(f32(atan2f(y, x)) * 180.0) / 3.1415927f`: `projectiles.spawn_projectile`
@@ -138,3 +222,28 @@ the same game state for every value the 6.24 data holds.
   render layer: 512 x 384 recorded), +0x24 = 7.0, +0x2c / +0x30 = 1.0: equal (`data/units.py`, `constants.py`).
 - WeaponTaskHierarchy::SLocation::SLocation @0x1000bcda6 (index, path vector reserving 5): the location of the
   EnabledSubtasks attribute: not reachable (port_p7.md).
+
+## Not done
+
+No simulator code changed in this pass: every function read is equal to both engines, drawing / UI / load-time, or
+not reachable, except these two (6 rows):
+
+- CAreaMapMaskModifier: ctor @0x10022b4d8 (centre +0x8, flags +0x10, size +0x30), HitTest @0x10022b78e (circle vs
+  rect: PointWithinRect, else LineCircleIntersection with each of the 4 edges), HitTest @0x10022b69a (rect vs rect,
+  |dc| <= half sums), ContainTest @0x10022b5e8 / @0x10022b508. Created only by CAircraft::UpdateMotion mode 16
+  (RedeployTower; the drop at 0x10029e8f9, the modifier ctor call at 0x10029ec8a: within 20 px of the carried tower, CanPlaceTower of the tower moved to the
+  drop point +0x38c; placeable -> a CCircleMapMaskModifier (radius tower +0x218) or CAreaMapMaskModifier
+  (CalculatePlacementWidth of tower +0x21c / +0x220) at the drop point with flags 1 (BLOCK) added to the map, the
+  tower's +0x120 = 0; not placeable -> the mode before (+0x344) and the tower deselected; within 20 px of the drop
+  point: the modifier removed and deleted, the tower moved there, +0x120 = 1, CTowerMovedEvent sent) and by
+  CChangeTerrainTask::ApplyModifier (no 6.24 file has a `ChangeTerrain` task). CMapMask::HitTest @0x10022ab68 /
+  @0x10022a95e consult CMapMask::HitTestModifiers first: a modifier hit -> true, a modifier that covers the area
+  without the bits -> false, no modifier -> the pixels. The sim has no RedeployTower flight (`aircraft.py`,
+  `fs_aircraft.cpp` report it unimplemented; the replay maps message 29 to `TowerCommand("redeploy")`), so it has no
+  reserved area. Reachable in an arena match (HeliPilot Support Chinook). Needs the RedeployTower mode of
+  CAircraft and CRedeployTowerTask (other shares' rows) in both engines first; this modifier goes in with them.
+- CGameRuleFactory::GetInfo @0x100086656: the name without its folder and `.mode`; a name in the map at
+  `(game system pointers +0x168) + 0xa0` -> CBaseFactory<SGameRulesInfo>::GetInfo with that map's JSON object; else
+  the file. Caller CGame::LoadRules @0x100214cda (every name of the packet's mode list, then Construct of the last;
+  the packet's AdditionalRules object when present). The sim reads only the files (`data.rules`). What fills the
+  map at +0x168 + 0xa0 is not traced.
