@@ -16,8 +16,7 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then
      on his side with the round's own bloons, against the board he has after spending all he has on defence and
      against his own strongest rush at us, with a margin (:func:`~.react.kill`). Live (:func:`make_plan_player`)
      this search runs as a :class:`KillJob` beside the decider on a copy of the think's state, one at a time; the
-     think that finds it finished takes its kill only when it is at most :data:`KILL_STALE_TICKS` old and
-     ``react.kill_holds`` passes it on the state then (:meth:`PlanPlayer._kill_live`). Elsewhere it runs in the think;
+     think that finds it finished takes its kill only when ``react.kill_holds`` passes it on the state then (:meth:`PlanPlayer._kill_live`). Elsewhere it runs in the think;
    A trigger's reaction: the first of the plan's own defence steps that holds; else of the answers that hold,
    the one with fewest lives past ``plan.past``'s bar, then back on the plan soonest (:func:`~.react.defend`); or
    the kill's sales and sends;
@@ -53,9 +52,6 @@ URGENT_TICKS = R.DELAY_TICKS + 6
 #: the verification bound; ``tools/live_measure.py late``: every live placement and upgrade landed before its last
 #: input was done) is decided again at the next decision
 RETRY_TICKS = 240
-#: live: a kill found by a :class:`KillJob` started more than this many ticks before the think that takes it is
-#: dropped unchecked
-KILL_STALE_TICKS = 240
 #: the kinds whose effect :meth:`PlanPlayer._landed` reads on the board: accepted / ok, they stay pending until it
 #: does or :data:`RETRY_TICKS` pass after that result
 LANDED_KINDS = ("PlaceTower", "UpgradeTower", "SellTower", "ActivatePower")
@@ -148,7 +144,7 @@ class KillJob:
     (``cpp/full/fullsim.cpp`` ``g_engine_mx``, taken per chunk of at most 4096 ticks with the GIL released), so
     the job starts a fork only while :attr:`free` is set (``PlanPlayer.act`` clears it while it runs:
     ``react.run`` waits on it on the job's thread): a decision waits at most for the job's fork in flight. Counts:
-    jobs started, finished, kills dropped as stale, kills re-checked and passed / failed."""
+    jobs started, finished, kills re-checked and passed / failed, jobs failed."""
 
     def __init__(self) -> None:
         import threading
@@ -156,8 +152,8 @@ class KillJob:
         self.free = threading.Event()
         self.free.set()
         self.thread: Any = None
-        self.out: tuple | None = None  # the finished job's (start tick, ``_kill``'s result, its rows), taken once
-        self.started = self.finished = self.stale = self.passed = self.failed = self.errors = 0
+        self.out: tuple | None = None  # the finished job's (``_kill``'s result, its rows), taken once
+        self.started = self.finished = self.passed = self.failed = self.errors = 0
 
     def busy(self) -> bool:
         return self.thread is not None and self.thread.is_alive()
@@ -182,8 +178,8 @@ class KillJob:
         self.thread.start()
 
     def report(self) -> dict[str, int]:
-        return {"started": self.started, "finished": self.finished, "stale": self.stale, "passed": self.passed,
-                "failed": self.failed, "errors": self.errors}
+        return {"started": self.started, "finished": self.finished, "passed": self.passed, "failed": self.failed,
+                "errors": self.errors}
 
 
 class PlanPlayer:
@@ -715,26 +711,24 @@ class PlanPlayer:
 
     def _kill_live(self, st: Any, me: int, tick: int) -> tuple | None:
         """Live, the kill check of this think without its search: the result of the finished :class:`KillJob`
-        (its rows shown) is taken; a kill older than :data:`KILL_STALE_TICKS` is dropped, a younger one is started
-        only when ``react.kill_holds`` passes it on this state. Then, with no job running and no kill taken, a job
-        is started on a copy of this state (:meth:`_kill`, its own rows)."""
+        (its rows shown) is taken; its kill is started only when ``react.kill_holds`` passes it on this state. Then,
+        with no job running and no kill taken, a job is started on a copy of this state (:meth:`_kill`, its own
+        rows)."""
         from bloonsim.match.snapshot import clone_state
 
         j, k = self.kill_job, None
         out = None if j.busy() else j.take()
         if out is not None:
-            t0, r, self._kill_rows = out
-            if r is not None and tick - t0 > KILL_STALE_TICKS:
-                j.stale += 1
-            elif r is not None and R.kill_holds(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), r[0],
-                                                r[1], self.his_extra_lives):
+            r, self._kill_rows = out
+            if r is not None and R.kill_holds(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), r[0], r[1],
+                                              self.his_extra_lives):
                 j.passed += 1
                 k = r
             elif r is not None:
                 j.failed += 1
         if k is None and not j.busy():
             snap, rows = clone_state(st), []
-            j.start(lambda: (tick, self._kill(snap, me, tick, rows), rows))
+            j.start(lambda: (self._kill(snap, me, tick, rows), rows))
         return k
 
     def _send(self, st: Any, me: int) -> list[Any]:
