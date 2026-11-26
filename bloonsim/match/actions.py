@@ -290,6 +290,7 @@ class RejectReason(enum.Enum):
     UNSUPPORTED = "unsupported"  # recognized but not implemented yet
     UNKNOWN_SEND = "unknown_send"  # bloonset name not in GameData.sends  # [WS5]
     INVALID_ARGUMENT = "invalid_argument"  # malformed action (path index, past tick, ...)  # [WS5]
+    LIMITED_TOWER = "limited_tower"  # [limited] no placement of a LimitedAmount tower left (PlayerState.limited)
 
 
 @dataclass(frozen=True, slots=True)

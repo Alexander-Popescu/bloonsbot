@@ -1240,6 +1240,7 @@ static u64 side_fingerprint(const State& s, int slot) {
     hf(H, p.global_power_lock); H.u((u64)p.send_unlock_reducers); H.u(p.game_over); hf(H, p.net_tick_timer);
     H.u(p.has_cursor); hf(H, p.cursor_x); hf(H, p.cursor_y);
     for (i64 f : p.mirror_lag) H.u((u64)f);  // [send-mirror]
+    for (auto& e : p.limited) { H.u((u64)e.first); H.u((u64)e.second); }  // [limited]
     H.tag('G');
     const RoundState& g = s.round;
     H.u((u64)g.current); H.u((u64)g.round_seed); H.u((u64)g.round_rng); H.u(g.has_host_completed);
@@ -1581,6 +1582,7 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // 23: [portP7] the tower modifier task pack carries persists (32 items), TowerModifier nodes "persists"
     // 24: [redeploy] the side pack's mask modifiers, the AirState pack's redeploy tuple
     // 25: the "transfer_game" live tuple (TransferState) and node code 55 (TransferGame, "tg_cd") run natively
-    PyModule_AddIntConstant(m, "ABI", 25);
+    // 26: [limited] the player pack carries PlayerState.limited (20 items), PlayerView.limited_towers
+    PyModule_AddIntConstant(m, "ABI", 26);
     return m;
 }

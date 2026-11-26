@@ -1767,9 +1767,19 @@ static PyObject* side_to(const Data& d, const Side& sd, bool light) {
 
 static bool player_from(const Data& d, PyObject* o, Player& p) {
     Seq t(o);
-    if (!t.ok() || (t.size() != 18 && t.size() != 19)) { PyErr_SetString(PyExc_ValueError, "player tuple"); return false; }
+    if (!t.ok() || t.size() < 18 || t.size() > 20) { PyErr_SetString(PyExc_ValueError, "player tuple"); return false; }
     if (!as_i64(t[0], &p.index)) return false;
-    if (t.size() == 19) {  // [send-mirror] PlayerState.mirror_lag
+    if (t.size() == 20) {  // [limited] PlayerState.limited ((name, left), ...)
+        Seq lt(t[19]);
+        if (!lt.ok()) return false;
+        for (Py_ssize_t i = 0; i < lt.size(); i++) {
+            Seq e(lt[i]);
+            i64 n;
+            if (!e.ok() || e.size() != 2 || !as_i64(e[1], &n)) return false;
+            p.limited.push_back({intern(e[0]), n});
+        }
+    }
+    if (t.size() >= 19) {  // [send-mirror] PlayerState.mirror_lag
         Seq mf(t[18]);
         if (!mf.ok()) return false;
         for (Py_ssize_t i = 0; i < mf.size(); i++) {
@@ -1817,11 +1827,14 @@ static PyObject* player_to(const Player& p) {
     else { cur = Py_None; Py_INCREF(cur); }
     PyObject* mf = PyList_New((Py_ssize_t)p.mirror_lag.size());  // [send-mirror]
     for (size_t i = 0; i < p.mirror_lag.size(); i++) PyList_SET_ITEM(mf, i, PyLong_FromLongLong(p.mirror_lag[i]));
-    return Py_BuildValue("(LOddLdddNdLONNNdNNN)", p.index, p.loadout, p.cash, p.income, p.lives, p.income_timer,
+    PyObject* lt = PyTuple_New((Py_ssize_t)p.limited.size());  // [limited]
+    for (size_t i = 0; i < p.limited.size(); i++)
+        PyTuple_SET_ITEM(lt, i, Py_BuildValue("(OL)", pystr(p.limited[i].first), p.limited[i].second));
+    return Py_BuildValue("(LOddLdddNdLONNNdNNNN)", p.index, p.loadout, p.cash, p.income, p.lives, p.income_timer,
                          p.income_multiplier, p.game_time, pw, p.global_power_lock, p.send_unlock_reducers,
                          p.game_over ? Py_True : Py_False, opt_float_py(p.has_sync_cash, p.synced_cash),
                          opt_float_py(p.has_sync_income, p.synced_income), stats_to(p.stats), p.net_tick_timer,
-                         opt_int_py(p.has_sync_lives, p.synced_lives), cur, mf);
+                         opt_int_py(p.has_sync_lives, p.synced_lives), cur, mf, lt);
 }
 
 static bool pending_from(PyObject* o, PendingAction* a) {

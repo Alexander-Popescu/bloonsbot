@@ -126,6 +126,9 @@ class PlayerView:
     lives: int | None
     powers: tuple[PowerView, ...] | None
     loadout_towers: tuple[str, ...] | None
+    #: [limited] (tower, placements left) per LimitedAmount loadout tower (PlayerState.limited; the count the tower
+    #: button shows, CTowerSelectionButtons::Process @0x100310e28); the opponent's under ``opponent_loadout``
+    limited_towers: tuple[tuple[str, int], ...] | None = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,14 +185,16 @@ def build_observation(ms: "MatchState", gd: "GameData", player: int, visibility:
         return exact
 
     me = PlayerView(index=player, cash=me_p.cash, income=me_p.income, lives=me_p.lives,
-                    powers=_power_views(ms, gd, player), loadout_towers=tuple(me_p.loadout.towers))
+                    powers=_power_views(ms, gd, player), loadout_towers=tuple(me_p.loadout.towers),
+                    limited_towers=tuple(me_p.limited.items()))
     opponent = PlayerView(
         index=opp,
         cash=gate(visibility.opponent_cash, op_p.cash, me_p.synced_opponent_cash),  # type: ignore[arg-type]
         income=gate(visibility.opponent_income, op_p.income, me_p.synced_opponent_income),  # type: ignore[arg-type]
         lives=gate(visibility.opponent_lives, op_p.lives, me_p.synced_opponent_lives),  # type: ignore[arg-type]
         powers=gate(visibility.opponent_power_state, _power_views(ms, gd, opp)),  # type: ignore[arg-type]
-        loadout_towers=gate(visibility.opponent_loadout, tuple(op_p.loadout.towers)))  # type: ignore[arg-type]
+        loadout_towers=gate(visibility.opponent_loadout, tuple(op_p.loadout.towers)),  # type: ignore[arg-type]
+        limited_towers=gate(visibility.opponent_loadout, tuple(op_p.limited.items())))  # type: ignore[arg-type]
 
     show_health = visibility.bloon_health is not Visibility.HIDDEN
     my_board = BoardView(
