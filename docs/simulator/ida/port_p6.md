@@ -164,9 +164,11 @@ produces the same game state for every value the 6.24 data holds.
   claimed no reader of +0x4c; corrected.
 - MoneyModifier / StartRound: LoadSetup writes SGameSetup +0x4 = screen packet +0x3a8 (float) and SGameSetup +0xc
   (StartRound) = packet +0x398 (int); +0x8 stays the setup file's; +0x0 = packet +0x11c in a tournament, else 1 when
-  CGame+0xe30 +0x3b4 is set. `port_p4.md` names +0x4 MoneyModifier, `rounds.md` 2 reads StartGame's cash as the product
-  of +0x4 and +0x8: which of the two is Money was not re-read here. The packet's writer (the lobby) is not traced:
-  open.
+  CGame+0xe30 +0x3b4 is set. CGameProfile::StartGame @0x10024e100 (re-read): cash +0xe0 = `(double)f32(setup+0x4 *
+  setup+0x8)`, round +0x148 = setup+0xc, the inventory map +0x158 from setup+0x28, the limited map +0x170 from
+  setup+0x40, the lottery list +0x1b8 from setup+0x58. So one factor of the start cash and the start round are the
+  screen packet's, not the mode file's; the sim takes both from the rules (`RulesInfo.initial_cash`). Which key the
+  packet's +0x3a8 / +0x398 carry and who writes them (the lobby) is not traced: open.
 - GetIncomeChangeUseTime @0x10024f1f8: callers CIncomeBoostButton::Draw 0x100349a0b and IsReady 0x100349c7f
   (CIncomeBoostButton::Process, CIncomeBoostScreen::ButtonPressed 0x10057e79a): a separate income-boost screen; whether
   an arena match reaches it is not traced: open.
