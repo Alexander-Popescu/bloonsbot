@@ -613,7 +613,7 @@ def show(res: dict[str, Any]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from ladder_lib.game import survival_fids
+    from ladder_lib.game import plans_id, plans_words, survival_fids
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("scenarios", nargs="+", choices=list(SCENARIOS))
@@ -622,6 +622,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="the first survival seat of each map, its plan plan_vs_pros.py's shape S1 ('all': every map "
                          "with a seat; maps without a calibration file are listed, not played)")
     a = ap.parse_args(argv)
+    print(f"live_sim: {plans_words(plans_id())}", flush=True)
     runs = [(a.fid or survival_fids(["snowy_castle"])[0], False)]
     if a.maps is not None:
         from bloonsim.league import pool as PO

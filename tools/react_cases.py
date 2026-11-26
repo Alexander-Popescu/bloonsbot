@@ -41,10 +41,21 @@ def main() -> int:
                     help="of plain camo regrow lead ceramic moab")
     ap.add_argument("--set", default=None, help="send this bloon set (plain) instead of --kinds")
     ap.add_argument("--shape", action="store_true", help="play plan_vs_pros' S1 shape (round: the first of --rounds)")
+    ap.add_argument("--plan", default=None, help="play this plan file's side (decision_core/plans format)")
+    ap.add_argument("--recorded", action="store_true", help="per round one budget: the recorded median of the "
+                    "sender-rounds of $1,000 or more of sends (pressure_facts.refs), in place of --budgets")
     a = ap.parse_args()
     g = S.Game(a.map, a.side, 1, LadderParams())
     gd, me, him = g.gd, S.ME, S.HIM
-    if a.shape:
+    if a.recorded:
+        import pressure_facts as PF
+
+        refs = PF.refs()
+    if a.plan:
+        import json
+
+        plan = S.plan_of(json.loads(Path(a.plan).read_text(encoding="utf-8"))[a.side])
+    elif a.shape:
         import plan_vs_pros as PVP
 
         plan = PVP.shape(a.map, a.side, min(a.rounds), "measured", {})
@@ -132,7 +143,8 @@ def main() -> int:
         board = ", ".join(_tower(t) for t in R._defence(st0, me))
         print(f"== round {k} start t{int(st0.tick)}: lives {int(st0.players[me].lives)} cash "
               f"{float(st0.players[me].cash):.0f}; our defence: {board}", flush=True)
-        for kind, budget in [(x, b) for x in ([a.set] if a.set else a.kinds) for b in a.budgets]:
+        budgets = [float(refs[k]["median"])] if a.recorded else a.budgets
+        for kind, budget in [(x, b) for x in ([a.set] if a.set else a.kinds) for b in budgets]:
             q0 = quote(st0, gd, int(him), kind, False, False) if a.set else None
             pick = (kind, False, False, float(q0.cost)) if q0 is not None and q0.unlocked else \
                 None if a.set else _pick(st0, gd, him, kind)
@@ -151,6 +163,14 @@ def main() -> int:
                   f"{lost} lives lost in {ticks} ticks; our defence at the end: "
                   + ", ".join(_tower(t) + (" camo" if gd.resolved(t.type_name, tuple(t.upgrade_seq)).can_target_camo
                                            else "") for t in end), flush=True)
+            kinds = {int(i): t.type_name for i, t in rr.state.sides[me].towers.items()}
+            spent = {}
+            for x in rr.state.action_results[len(ms.action_results):]:
+                if int(x.player) == me and x.accepted and type(x.action).__name__ in ("PlaceTower", "UpgradeTower"):
+                    typ = getattr(x.action, "tower", None) or kinds.get(int(getattr(x.action, "tower_id", -1)), "?")
+                    key = "farms" if typ == "BananaFarm" else "defence"
+                    spent[key] = spent.get(key, 0.0) + float((x.info or {}).get("cost", 0))
+            print(f"    spent: defence ${spent.get('defence', 0):,.0f}, farms ${spent.get('farms', 0):,.0f}", flush=True)
             print(f"    cash {float(ms.players[me].cash):.0f} -> {float(rr.state.players[me].cash):.0f}; ours: "
                   + ", ".join(f"t{int(x.tick)} {type(x.action).__name__} " + str(
                       next((getattr(x.action, k) for k in ("tower", "tower_id", "power", "bloonset")

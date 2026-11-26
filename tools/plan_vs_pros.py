@@ -340,6 +340,9 @@ def main(argv: list[str] | None = None) -> int:
         return farm_sales(a.sales, a.day or datetime.date.today().isoformat())
     if not a.rounds:
         ap.error("--rounds is required")
+    head = (f"plan_vs_pros: {LG.plans_words(LG.plans_id())} at the start (each plan played is saved there for its "
+            f"games, each game stores its plan_sha256; the files are put back at the end)")
+    print(head, flush=True)
     t0 = time.perf_counter()
     table, apps = named(), {}
     rounds = [int(x) for x in a.rounds.split(",")]
@@ -437,7 +440,7 @@ def main(argv: list[str] | None = None) -> int:
         summ.append(f"| {n} | " + " | ".join(
             f"{med([x[0] for x in meds.get((n, k), ())])} / {med([x[1] for x in meds.get((n, k), ())])} | "
             f"{med([x[2] for x in meds.get((n, k), ())])}" for k in rounds) + " |")
-    text = "\n".join(summary + summ + [""] + out + lines + [f"{len(maps)} maps, {time.perf_counter() - t0:.0f} s"])
+    text = "\n".join([head, ""] + summary + summ + [""] + out + lines + [f"{len(maps)} maps, {time.perf_counter() - t0:.0f} s"])
     print(text)
     if a.out:
         Path(a.out).write_text(text + "\n", encoding="utf-8")

@@ -127,7 +127,7 @@ def main() -> int:
             if not (on or way or sd.spawner.send_queue):
                 return ans
             lives = int(state.players[me_].lives)
-            bar = lambda lost: P.past(lost, lives) == 0  # noqa: E731
+            bar = lambda lost: P.past(lost, lives, int(gd.rules.start_lives)) == 0  # noqa: E731
 
             def base(st, extra=0):
                 lost = R.run(st, me, gd, steps=steps, sold=sold, ticks=R.HOLD_TICKS, issued=pending,
