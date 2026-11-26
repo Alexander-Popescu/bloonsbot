@@ -639,8 +639,10 @@ def survey_trace(path):
                                 or cur["tiers0"][s][own] != tw[1]):
                             continue  # placed, upgraded or sold inside the window: the sim, with no input, has not
                         r, x = R.get(own, {}), Sx.get(own, {})
-                        rows.append({"trace": Path(path).name, "slot": s, "at": cur["at"], "tower": own, "type": tw[0],
-                                     "tiers": list(tw[1]) if tw[1] else None,
+                        par = cur["towers"][s].get(int(tw[0].split()[-1])) if tw[1] is None else None
+                        rows.append({"trace": Path(path).name, "slot": s, "at": cur["at"], "tower": own,
+                                     "type": f"{par[0]} aircraft" if par else tw[0],  # an aircraft: its tower's
+                                     "tiers": list((par or tw)[1]) if (par or tw)[1] else None,
                                      "rshots": r.get("shots", 0), "sshots": x.get("shots", 0),
                                      "rpops": sum(k * v for k, v in r.get("pops_dist", {}).items()),
                                      "spops": sum(k * v for k, v in x.get("pops_dist", {}).items()), "field": fld,
@@ -701,7 +703,7 @@ def _off(r):
     return abs(b - a) >= 5 and abs(b - a) > 0.1 * max(a, b)
 
 
-def survey_table(spec):
+def survey_table(spec, table_out=None):
     """The rows of the ``+``-joined files (tower-forks with a shot or a banana) -> markdown, written to
     survey_table.md beside the first file: (2) the bot's types' rows, (1) every type and tier pair (forks, real / sim
     shots, real / sim pops (a farm: bananas and cash), sim / real, forks off (:func:`_off`), worst three by |sim -
@@ -742,8 +744,9 @@ def survey_table(spec):
         lines.append(f"- {t}: " + ("no fork with >= 5 pops" if not en else f"agrees on {ok} of {len(en)} forks"
                                    if ok >= 0.9 * len(en) else f"differs: sim pops {'more' if sp > rp else 'fewer'} "
                                    f"({sp} sim / {rp} real over {len(en)} forks, {ok} within 10 %)"))
-    dst = Path(spec.split("+")[0]).with_name("survey_table.md")
-    dst.write_text("\n".join(lines) + "\n")
+    dst = Path(table_out) if table_out else Path(spec.split("+")[0]).with_name("survey_table.md")
+    old = dst.read_text().split("## (2)")[0] if dst.exists() else ""  # a doc's own text above the tables is kept
+    dst.write_text(old + "\n".join(lines) + "\n")
     print(f"{len(rows)} rows, {len(out)} type / tier rows; written to {dst}")
 
 
@@ -770,9 +773,10 @@ def main():
     ap.add_argument("--survey", help="OUT: TRACE is a folder; the survey rows of every trace under it (survey_trace)")
     ap.add_argument("--part", help="with --survey: K/N, every N-th trace from the K-th")
     ap.add_argument("--survey-table", help="OUT[+OUT...]: the survey aggregate per tower type and tiers")
+    ap.add_argument("--table-out", help="with --survey-table: the markdown file (its text above '## (2)' is kept)")
     a = ap.parse_args()
     if a.survey_table:
-        survey_table(a.survey_table)
+        survey_table(a.survey_table, a.table_out)
         return
     if a.survey:
         survey(a.trace, a.survey, a.part)
