@@ -15,7 +15,9 @@ from bloonsim.league import pool as P  # noqa: E402
 from bloonsim.players.pro import load_records  # noqa: E402
 from ladder_lib.game import survival_fids  # noqa: E402
 
-THREE = {"TowerPower_Boost", "BloonPower_Boost", "TrackPower_RedHotSpikes"}
+from bloonsim.league.game import BOT_POWERS  # noqa: E402
+
+THREE = set(BOT_POWERS)
 
 
 def other(rec: dict, slot: int) -> tuple[list[str], list[str]]:

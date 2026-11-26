@@ -33,6 +33,8 @@ MAPS = ("snowy_castle", "battle_sands")
 
 
 def layout() -> None:
+    from bloonsim.league.game import BOT_POWERS
+
     from ladder_lib.search import arena
 
     from net_lib.env import Env
@@ -43,6 +45,13 @@ def layout() -> None:
         print(f"  [{a}:{b}) {name}")
     print(f"moves: {len(env.moves)}")
     print("  " + ", ".join("_".join(str(v) for v in m) for m in env.moves))
+    from power_use import support
+
+    for p in BOT_POWERS:
+        pd = env.gd.powers.get(p)
+        py, cpp = support(p)
+        print(f"power {p}: category {getattr(pd, 'category', None)}, placement {getattr(pd, 'placement_mode', None)}, "
+              f"python {py}, cpp {cpp}")
 
 
 def speed(games: int, rounds: int, map_name: str) -> None:
