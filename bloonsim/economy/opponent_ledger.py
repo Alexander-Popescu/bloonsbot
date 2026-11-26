@@ -56,25 +56,40 @@ def _farm_value_per_round(gd_id: int, gd: "GameData", type_name: str, p1: int, p
 def _farm_value_uncached(gd: "GameData", type_name: str, p1: int, p2: int) -> float:
     """Upper bound of a tower's collectable cash per round: sum over its weapons of MaxShots x money x multiplier
     (canonical purchase order: path 1 tiers first)."""
+    return sum(n * v for n, v in shot_values(gd, type_name, p1, p2).values())
+
+
+_SHOTS: dict[tuple, dict[int, tuple[int, float]]] = {}
+
+
+def shot_values(gd: "GameData", type_name: str, p1: int, p2: int) -> dict[int, tuple[int, float]]:
+    """Per weapon slot of a tower that drops collectables: (MaxShots (1 when unset), the cash of one shot: its
+    Collectables' MoneyRange mean x MoneyMultiplier) (canonical purchase order: path 1 tiers first; {}: an illegal
+    combination)."""
+    key = (id(gd), type_name, int(p1), int(p2))
+    if key in _SHOTS:
+        return _SHOTS[key]
+    out: dict[int, tuple[int, float]] = {}
     try:
         rt = gd.resolved(type_name, (0,) * p1 + (1,) * p2)
     except Exception:  # noqa: BLE001 - illegal/unknown combo: no farm income assumed
-        return 0.0
-    total = 0.0
-    for w in rt.weapons:
+        rt = None
+    for slot, w in enumerate(rt.weapons if rt is not None else ()):
         if w is None:
             continue
-        shots = w.params.get("MaxShots")
+        value = 0.0
         for t in w.walk():
             if t.type != "Collectable":
                 continue
             mr = t.params.get("MoneyRange") or [0, 0]
             try:
-                value = 0.5 * (float(mr[0]) + float(mr[-1])) * float(t.params.get("MoneyMultiplier", 1.0) or 1.0)
+                value += 0.5 * (float(mr[0]) + float(mr[-1])) * float(t.params.get("MoneyMultiplier", 1.0) or 1.0)
             except (TypeError, ValueError, IndexError):
-                value = 0.0
-            total += value * float(shots or 1)
-    return total
+                pass
+        if value:
+            out[slot] = (int(w.params.get("MaxShots") or 1), value)
+    _SHOTS[key] = out
+    return out
 
 
 @dataclass(slots=True)
