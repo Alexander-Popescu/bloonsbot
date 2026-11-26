@@ -401,7 +401,82 @@ def tower(name, seqs):
                 print(f"      {tk.type}", {k: v for k, v in tk.params.items() if k not in ("Tasks", "SpriteFile")})
 
 
+def trace_bloons(path, nshow=60):
+    """A live ``.btrace``: per field and bloon type, the track distance a bloon moves per tick between consecutive
+    frames (same id, same path, no status other than Camo / Regen, not popped), split by origin (sent: a new bloon at
+    distance < 5 in a tick the field's sent queue lost a bloon; round: other new bloons at distance < 5; child: first
+    seen further in), beside the sim's ``base_speed * speed_multiplier * DT``; the sent entries (tick, type,
+    distance) with their gaps, and the sent waves seen (type, count, interval)."""
+    import statistics as S
+    from collections import defaultdict
+    from bloonsim.constants import BLOON_TYPE_FLAGS, DT, STATUS_FLAGS
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.trace.reader import Trace
+    name = {v: k for k, v in BLOON_TYPE_FLAGS.items()}
+    keep = STATUS_FLAGS.get("Camo", 0) | STATUS_FLAGS.get("Regen", 0)
+    from bloonsim.engine.bloons import bloon_speed
+    from bloonsim.trace.setup import trace_setup
+    tr = Trace.open(path)
+    st = trace_setup(tr, load_game_data(), fit_map=False)
+    gd = load_game_data(None, st.mode, st.ruleset) if st.mode and st.ruleset else load_game_data()
+    print("setup", st.map_name, st.mode, st.ruleset, "rules speed_modifier", gd.rules.speed_modifier,
+          "difficulty ramp", gd.rules.difficulty_bloon_speed_round, gd.rules.difficulty_bloon_speed_increase_per_round)
+    rnd = defaultdict(set)
+    prev, origin, qprev = {}, {}, {}
+    sp = defaultdict(list)
+    entries = defaultdict(list)
+    waves = defaultdict(dict)
+    every = set()
+    for fr in tr.frames():
+        s = fr.slot
+        every.add(fr.frame.get("recorded_every"))
+        q = sum(int(w["count"]) for w in fr.waves if w["queue"] == 0)
+        for w in fr.waves:
+            if w["queue"] == 0:
+                waves[s].setdefault(w["id"], (fr.tick, name.get(w["bloon_type"], w["bloon_type"]), w["count"],
+                                              round(w["raw_interval"], 4), round(w["interval"], 4),
+                                              round(w["duration"], 4)))
+        sent_now = qprev.get(s) is not None and q < qprev[s]
+        qprev[s] = q
+        cur = {}
+        for b in fr.bloons:
+            if b["removed"]:
+                continue
+            bid, typ = b["id"], name.get(b["type"], b["type"])
+            cur[bid] = (fr.tick, float(b["distance"]), typ, b["path_index"], int(b["status_mask"]) & ~keep,
+                        bool(b["flags"][4]))
+            if (s, bid) not in origin:
+                o = ("sent" if sent_now else "round") if float(b["distance"]) < 5 else "child"
+                origin[(s, bid)] = o
+                if o == "sent":
+                    entries[s].append((fr.tick, typ, round(float(b["distance"]), 2)))
+            p = prev.get(s, {}).get(bid)
+            if p and fr.tick - p[0] == 1 and p[3] == b["path_index"] and not p[4] and not cur[bid][4] \
+                    and not p[5] and p[2] == typ:
+                sp[(typ, origin[(s, bid)])].append(float(b["distance"]) - p[1])
+                rnd[(typ, origin[(s, bid)])].add(int((fr.round or {}).get("round") or 0))
+        prev[s] = cur
+    print("recorded_every", every)
+    print("type origin | n  median  mean (track distance per tick) | data base*mult*DT | engine bloon_speed*DT "
+          "(round of the samples) | ratio real/engine")
+    for (typ, o), v in sorted(sp.items()):
+        bd = gd.bloons.get(typ)
+        raw = float(bd.base_speed) * float(bd.speed_multiplier) * DT if bd else float("nan")
+        rs = sorted(rnd[(typ, o)])
+        eng = float(bloon_speed(gd, typ, rs[len(rs) // 2])) * DT if bd and rs else float("nan")
+        med = S.median(v)
+        print(f"  {typ:8s} {o:6s} | {len(v):6d} {med:.4f} {S.mean(v):.4f} | {raw:.4f} | {eng:.4f} (r{rs[:1]}..{rs[-1:]})"
+              f" | {med / eng:.4f}")
+    for s in sorted(entries):
+        e = entries[s]
+        print(f"slot {s} sent entries: {len(e)}; first {nshow}:", e[:nshow])
+        print(f"   gaps:", [b[0] - a[0] for a, b in zip(e, e[1:])][:nshow])
+        print(f"   sent waves (first tick, type, count, raw_interval, interval, duration):",
+              list(waves[s].values())[:20])
+
+
 ap = argparse.ArgumentParser()
+ap.add_argument("--trace-bloons", help="a live .btrace: real bloon speeds by type and origin, sent spacing")
 ap.add_argument("--skip-power", help="POWER: the replayed seats' recorded inputs of this power are not played")
 ap.add_argument("--tower", nargs=2, help="NAME P1/P2,P1/P2: the sim's resolved weapons per tier")
 ap.add_argument("--rush", nargs=4, help="MID SLOT T0 T1: the sent bloons on the defender's track against the record")
@@ -423,7 +498,9 @@ if a.skip_power:
     P.ProReplayPlayer.reset = _reset
 if a.nobanks:
     P.ProReplayPlayer._set_banks = lambda self, t: None
-if a.tower:
+if a.trace_bloons:
+    trace_bloons(a.trace_bloons)
+elif a.tower:
     tower(*a.tower)
 elif a.rush:
     rush(a.rush[0], int(a.rush[1]), int(a.rush[2]), int(a.rush[3]))
