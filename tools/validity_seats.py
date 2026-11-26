@@ -329,7 +329,7 @@ def diverge(spec, only=None, ntop=10, tol=5):
     def at(tl, t):
         i = bisect_right([x for x, _ in tl], t)
         return tl[i - 1][1] if i else None
-    rows, npass = [], 0
+    rows, npass, dlost = [], 0, []
     for mid in sorted(A):
         g = A[mid]
         if g.get("crash") or "x_sim_lives" not in g:
@@ -359,6 +359,7 @@ def diverge(spec, only=None, ntop=10, tol=5):
                     continue
                 gap = max(gap, abs(a0 - b0))
                 ls, lr = a0 - a1, b0 - b1
+                dlost.append(abs(ls - lr))
                 if first is None and abs(ls - lr) > tol:
                     first = (r, s, t0, t1, ls, lr)
         if only is None:
@@ -371,8 +372,9 @@ def diverge(spec, only=None, ntop=10, tol=5):
             first += ((at(stl[s], t1) - at(rtl[s], t1)), (at(stl[s], t2) - at(rtl[s], t2)))
         rows.append((ok, gap, mid, g, rec, off, first))
     pick = [x for x in rows if not x[0]] + sorted((x for x in rows if x[0]), key=lambda x: -x[1])[:ntop]
+    print(f"pass {npass} of {len(rows)}; mean |lives lost sim - record| per seat and round "
+          f"{statistics.mean(dlost) if dlost else 0:.2f} over {len(dlost)}")
     if only is None:
-        print(f"pass {npass} of {len(rows)}")
         print("detailed:", " ".join(f"{x[2]}{'' if x[0] else '(fail)'}" for x in pick))
     for ok, gap, mid, g, rec, off, first in pick:
         if only is not None and mid not in only:
@@ -819,6 +821,23 @@ def window(mid, slot, t0, t1):
     print("   sim lives:", slv)
 
 
+def ping(mid, t0, t1):
+    """Per client of ``mid``'s replay file: its GT ``ping_ms`` (median, min, max over the match, and the values
+    whose stamp lies in [t0, t1]) and its relay - game offset there in ticks."""
+    from bloonsim.replay import format as F
+    from bloonsim.replay.parser import load_replay
+    rep = load_replay(paths.main_checkout() / "game_data" / "traces" / "replays" / f"{mid}.btdbreplay",
+                      with_actions=False)
+    for c in (0, 1):
+        gts = [m for m in rep.messages if m.kind == "net_tick" and m.net_tick is not None and m.client == c]
+        ps = [int(m.net_tick.ping_ms) for m in gts if m.net_tick.ping_ms is not None]
+        win = [(int(m.tick), m.net_tick.ping_ms, round((m.time - float(m.net_tick.game_time)) / F.DT, 1))
+               for m in gts if t0 <= int(m.tick) <= t1]
+        print(f"{mid} client {c}: GTs {len(gts)} ping_ms median {statistics.median(ps) if ps else None} min "
+              f"{min(ps, default=None)} max {max(ps, default=None)}; in t{t0}..t{t1} (stamp, ping, offset ticks): "
+              f"{win[:12]}")
+
+
 def commands(mid, slot):
     """The record's TowerCommand / SetTargeting inputs of seat ``slot`` (engine tick, payload), and per kind the count."""
     rec = P.load_records(str(paths.records_dataset(mid)))[mid]
@@ -932,6 +951,7 @@ ap.add_argument("--rush", nargs=4, help="MID SLOT T0 T1: the sent bloons on the 
 ap.add_argument("--towers", action="store_true", help="with --rush: per sim-leaked bloon also the ticks each "
                 "weapon had it as its target")
 ap.add_argument("--window", nargs=4, help="MID SLOT T0 T1: lives lost, stun ticks, pops per tower, chains (short)")
+ap.add_argument("--ping", nargs=3, help="MID T0 T1: each client's GT ping_ms over the match and in the window")
 ap.add_argument("--commands", nargs=2, help="MID SLOT: the record's TowerCommand / SetTargeting / PlaceTower inputs")
 ap.add_argument("--top", help="--run files: the five seats with the largest round-end lives difference in rounds 1-10")
 ap.add_argument("--first", nargs=3, help="MID SLOT ROUND: the first tick the seat's sim lives leave the record's")
@@ -966,6 +986,8 @@ elif a.rush:
     rush(a.rush[0], int(a.rush[1]), int(a.rush[2]), int(a.rush[3]), towers=a.towers)
 elif a.window:
     window(a.window[0], int(a.window[1]), int(a.window[2]), int(a.window[3]))
+elif a.ping:
+    ping(a.ping[0], int(a.ping[1]), int(a.ping[2]))
 elif a.commands:
     commands(a.commands[0], int(a.commands[1]))
 elif a.top:
