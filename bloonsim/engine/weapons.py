@@ -121,11 +121,18 @@ def weapon_mode(tower: "TowerState", spec: "WeaponSpec") -> str:
 def weapon_camo(gd: "GameData", tower: "TowerState", spec: "WeaponSpec") -> bool:
     if "CanSelfTargetCamo" in spec.params:
         return bool(spec.params["CanSelfTargetCamo"])
+    return tower_camo(gd, tower)
+
+
+def tower_camo(gd: "GameData", tower: "TowerState") -> bool:
+    """``CModifierStack::CalculateCanTargetCamo(tower+0x260)``."""
     from bloonsim.engine.towers import tower_field
 
     # [RE-AIR] CONFIRMED CLaunchAircraftTask::FireAt @0x1003e49d8: a launched plane gets +0x260 = 1 when its user
-    # tower detects camo (flags["can_target_camo"], engine.aircraft.launch)
-    base = bool(tower_field(gd, tower, "CanTargetCamo", False)) or bool(tower.flags.get("can_target_camo"))
+    # tower detects camo (flags["can_target_camo"], engine.aircraft.launch); flags["spot_camo"]: set while a weapon
+    # that found its target through a camo-detecting spotter runs (find_weapon_target)
+    base = (bool(tower_field(gd, tower, "CanTargetCamo", False)) or bool(tower.flags.get("can_target_camo"))
+            or bool(tower.flags.get("spot_camo")))
     return bool(modifiers.has_flag(tower, "CanTargetCamo", base))
 
 
@@ -180,33 +187,40 @@ def find_weapon_target(side: "SideState", gd: "GameData", ctx: "StepContext", to
     tgt = T.select_target(side, gd, ctx, px, py, r, camo_ok=camo, underground_ok=ug, targeting_filter=flt,
                           mode=mode, origin=(px, py), facing=facing, arc=arc)
     if tgt is None and spec.params.get("CanSpotFromOtherTowers"):
+        # CBaseTower::ProcessWeapon 0x1002b2fce-0x1002b31cb: the towers of the field's CTowerManager (towers and
+        # CreateTower sub-towers; aircraft live in CAircraftManager), nearest first; skipped: itself, not enabled
+        # (CalculateIsEnabled / IsFunctionallyEnabled), flagged for removal (+0x184), CanSpotForTowers (+0x147)
+        # false. A HeliPilot (type 0x40000) spots through its first +0x128 child (the helicopter). The search uses
+        # the spotter's position and GetDrawTargetRange, this weapon's mode and filter; when this weapon lacks camo
+        # detection and the spotter has it (CalculateCanTargetCamo), the camo exclusion is dropped for that search
+        # and a hit runs the weapon's Process with tower+0x260 (CanTargetCamo) set (0x1002b3227-0x1002b3242).
+        from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
+
         spotters = []
         for o in side.towers.values():
-            if o.id == tower.id or o.owner != tower.owner or o.kind != "tower":
+            if o.id == tower.id or o.owner != tower.owner or o.kind not in ("tower", "subtower"):
                 continue
-            if not tower_field(gd, o, "CanSpotForTowers", True):
+            if not o.enabled or o.flags.get("sold") or not tower_field(gd, o, "CanSpotForTowers", True):
                 continue
-            if o.modifiers:  # [pw-sabotage] ProcessWeapon 0x1002b309d: a disabled tower does not spot
-                from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
-
-                if not functionally_enabled(o):
-                    continue
+            if o.modifiers and not functionally_enabled(o):
+                continue
             d2 = (o.x - tower.x) ** 2 + (o.y - tower.y) ** 2
             spotters.append((d2, o.id, o))
         spotters.sort(key=lambda s: (s[0], s[1]))
         for _, _, o in spotters:
-            from bloonsim.engine.towers import spec as tower_spec
-
-            ows = tower_spec(gd, o, _policy(ctx)).weapons
-            w0 = next((w for w in ows if w is not None), None)
-            if w0 is None:
-                continue
-            tgt = T.select_target(side, gd, ctx, o.x, o.y, weapon_range(o, w0), camo_ok=camo, underground_ok=ug,
-                                  targeting_filter=flt, mode=mode, origin=(o.x, o.y), facing=facing, arc=arc)
+            sp = o
+            if o.type_name == "HeliPilot" and o.children and o.children[0] in side.towers:
+                sp = side.towers[o.children[0]]
+            sp_camo = not camo and tower_camo(gd, sp)
+            tgt = T.select_target(side, gd, ctx, sp.x, sp.y, draw_target_range(gd, ctx, sp),
+                                  camo_ok=camo or sp_camo, underground_ok=ug, targeting_filter=flt, mode=mode,
+                                  origin=(sp.x, sp.y), facing=facing, arc=arc)
             if tgt is not None:
                 # [WS9] CBaseTower::ProcessWeapon 0x1002b329d: tower+0x148 = the spotter (cleared after the weapon's
                 # Process, 0x1002b3280); read by CTargetMovement::OnWeaponFired (ActivateCutOffFromSpotter).
-                tower.flags["spotter"] = o.id
+                tower.flags["spotter"] = sp.id
+                if sp_camo:
+                    tower.flags["spot_camo"] = True
                 break
     return tgt
 
@@ -273,9 +287,12 @@ def begin_firing(side: "SideState", tower: "TowerState", ws: "WeaponState", spec
     p = spec.params
     ok = ws.target is not None or p.get("RequiresTargetToFire", True) is False or (
         bool(p.get("CanFireWithNoTargetsAndRoundInProgress")) and _round_active(side, sandbox))
-    if not ok:
-        return False
-    if ws.ammo is not None and ws.ammo <= 0:
+    empty = ws.ammo is not None and ws.ammo <= 0
+    if not ok or empty:
+        # 0x10036d2ee-0x10036d30c: a refused BeginFiring with ammo (+0x10c) 0 and DisableSlotWhenOutOfAmmo (+0x198)
+        # clears the slot's enable flag (slot+0x10)
+        if empty and p.get("DisableSlotWhenOutOfAmmo"):
+            ws.enabled = False
         return False
     # [tv-bucc] CONFIRMED CWeapon::BeginFiring @0x10036d284 has no MaxShots test: the cap is in CWeapon::Fire
     # (0x10036dbbc-0x10036dbe1), so a capped weapon keeps cycling wind-up / cooldown and only its Fire is refused
@@ -446,17 +463,19 @@ def enter_cooldown(ws: "WeaponState") -> None:
 
 
 def process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
-                   ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> None:
+                   ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> bool:
     """FindTarget (engine.targeting), then one step of the state machine; the spotter mark is cleared afterwards
-    (``CBaseTower::ProcessWeapon`` 0x1002b3280)."""
+    (``CBaseTower::ProcessWeapon`` 0x1002b3280). True when the wind-up fired (``CWeapon::Process`` returns 1 only
+    from the Fire branch, 0x10036d08f-0x10036d0a2, also when Fire itself is refused by MaxShots)."""
     try:
-        _process_weapon(side, gd, ctx, tower, ws, spec, global_range=global_range)
+        return _process_weapon(side, gd, ctx, tower, ws, spec, global_range=global_range)
     finally:
         tower.flags.pop("spotter", None)
+        tower.flags.pop("spot_camo", None)
 
 
 def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
-                    ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> None:
+                    ws: "WeaponState", spec: "WeaponSpec", *, global_range: float | None = None) -> bool:
     # [tv2-engineer] CONFIRMED CBaseTower::Process 0x1002b27bf-0x1002b27f0 calls ProcessWeapon for every slot whatever
     # its per-tick enabled flag (+0x48). CBaseTower::ProcessWeapon @0x1002b2d96 runs FindTarget (0x1002b2fb6) and
     # stores weapon+0xc8 (0x1002b3203), then calls the weapon's vtable+0x58 = CWeapon::Process @0x10036cfd8 (vtable
@@ -477,7 +496,7 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
     manual = bool(p.get("ManuallyFired"))
     sandbox = bool(getattr(getattr(getattr(ctx, "ms", None), "config", None), "sandbox", False))
     if (manual or p.get("StartsOnCooldown")) and not _round_active(side, sandbox):
-        return  # timers frozen between rounds (ES §6.1)
+        return False  # timers frozen between rounds (ES §6.1)
     dt = ctx.dt
     use_store = bool(p.get("UseBloonStore"))
     can_store = store_can_fire(side, gd, ctx, ws, spec) if use_store else True
@@ -502,7 +521,8 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
             enter_cooldown(ws)
             if manual:
                 tower.flags.pop("ability_target", None)  # an Overclock pick is used by this Fire only
-        return
+            return True
+        return False
     if ws.phase == WeaponPhase.COOLDOWN:
         ws.timer = f32(ws.timer + dt)
         if ws.private.get("target_screen") == "tap":
@@ -655,7 +675,7 @@ def with_fire_modifiers(snapshot: tuple[Any, ...], ws: "WeaponState") -> tuple[A
 def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState", ws: "WeaponState",
          spec: "WeaponSpec", *, count_shot: bool = True) -> None:
     """Run the weapon's task tree once (creating live tasks with a modifier snapshot). ``count_shot=False``: the
-    tasks run without CWeapon::Fire's shot / ammo / sequence bookkeeping (an Overclock pick, engine.abilities)."""
+    tasks run without CWeapon::Fire's shot / ammo bookkeeping (an Overclock pick, engine.abilities)."""
     from bloonsim.engine.tasks import TaskContext, run_task
     from bloonsim.engine.targeting import heading_to, row_of
     from bloonsim.engine.towers import tower_field, weapon_ref
@@ -770,9 +790,6 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     ws.shots_this_round += 1
     if ws.ammo is not None:
         ws.ammo -= 1
-    from bloonsim.engine.towers import advance_sequence
-
-    advance_sequence(tower, ws.slot)
 
 
 def fire_from_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState", slot: int,

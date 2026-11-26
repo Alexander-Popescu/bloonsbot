@@ -116,9 +116,10 @@ static void terminate(Ctx& c, Side& side, Projectile& p, Task& task, bool run_ta
         r = side.bloons.row_of(p.mv.carried);
         ok = r >= 0 && side.bloons.alive[(size_t)r];
     } else if (p.has_target) {
-        // [tv2-apprentice] CProjectile::Terminate @0x10041ad98: the terminate tasks fire at the live target (+0x2e8)
+        // [tv2-apprentice] CProjectile::Terminate @0x10041acea: the terminate tasks fire at the target (+0x2e8),
+        // [ida-proj] also one popped in this Process (cleared only at the start of Process @0x10041a738)
         r = side.bloons.row_of(p.target_bloon);
-        ok = r >= 0 && side.bloons.alive[(size_t)r] && !side.bloons.popped[(size_t)r];
+        ok = r >= 0 && side.bloons.alive[(size_t)r];
     }
     set_payload_fired(p);
     run_proj_children(c, side, p, n.on_term, ok, ok ? r : 0, p.x, p.y);
