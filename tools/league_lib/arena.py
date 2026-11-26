@@ -23,7 +23,8 @@ schedules the next round, ``match.rounds.handle_round_end``; each slot has its o
 ``side{slot}.*``), its side the left when ``(seed // 2) % 2`` is 0, else the right; the engine's RNG seed is
 ``seed // 4``. Seeds 2k and 2k + 1 put ``a`` on the same side with the host swapped.
 
-The game ends at a death (``why`` ``death``: the living seat wins), at the start of round ``max_round + 1``
+A spec's ``extra_lives`` (default 0) is added to its seat's lives at the start (``net_lib.data.PASSIVE``: an
+opponent nothing sent kills). The game ends at a death (``why`` ``death``: the living seat wins), at the start of round ``max_round + 1``
 (``cap``: the higher ``score`` wins; equal: ``winner`` None), or when a player raises in its own code (``error``:
 that player loses; the error in ``errors``); an exception of the harness or the engine propagates. ``score``: per
 seat ``plan.score`` of its end (``react.economy_of``, its lives, from the starting lives) with ``plan``'s
@@ -223,7 +224,10 @@ def play(a: dict, b: dict, map_name: str | None, seed: int, max_round: int | Non
         cfg = MatchConfig(map_name=str(map_name), loadouts=(los[0], los[1]), seed=eseed, map_sides=sides,
                           mode=mode, ruleset=ruleset, visibility=visibility_preset("memory"), core="cpp_full",
                           lottery_tower=lottery, round_complete_transit_ticks=G.rc_transit())
-        r = _Timed(Rollout(new_state(cfg, gd), gd, copy=False, require_native=False))
+        ms0 = new_state(cfg, gd)
+        for i, spec in enumerate(specs):  # a spec's "extra_lives": nothing sent ends its game (a passive opponent)
+            ms0.players[i].lives = int(ms0.players[i].lives) + int(spec.get("extra_lives") or 0)
+        r = _Timed(Rollout(ms0, gd, copy=False, require_native=False))
         rec = [s.get("kind") == "seat" for s in specs]  # a seat plays as the league's pro: every tick, no delay
         slots = [PlayerSlot(s, decision_period_ticks=1 if rec[i] else G.BOT_PERIOD_TICKS,
                             reaction_delay_ticks=0 if rec[i] else G.REACTION_DELAY_TICKS) for i, s in enumerate(seats)]

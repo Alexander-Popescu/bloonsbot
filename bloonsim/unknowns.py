@@ -204,8 +204,10 @@ class UnknownsConfig:
 
     # ---- powers (ES §9.4) ----
     #: Red Hot Spikes "LimitedAmount 3": None = no extra cap beyond Count (meaning UNKNOWN, ES UNKNOWN 11).
-    #: [RE-ECO] CONFIRMED None: LimitedAmount is stored at STowerInfo+0x4c/+0x54 (CTowerFactory::Create
-    #: 0x10009b37b-0x10009b3e3) and nothing else in __text reads those offsets (only the STowerInfo ctor 0x1000a6a11).
+    #: LimitedAmount is STowerInfo+0x4c ("TI_LA", ctor @0x1000a69ce; CTowerFactory::Create 0x10009b37b-0x10009b3e3).
+    #: CGame::LoadSetup @0x100215094 makes a tower of the setup list with LimitedAmount > 0 a limited tower;
+    #: tower_placement::can_place_another_tower @0x10053d410 refuses one with none left, buy_tower uses one. Red Hot
+    #: Spikes: LimitedAmount 3 = Count 3, so the use count already gives the same cap (docs/simulator/ida/port_p6.md).
     track_power_limited_amount_cap: int | None = None
     #: Whether the PlacementRadius 8 footprint is used for track-power placement (ES UNKNOWN 11).
     #: [RE-ECO] CONFIRMED True: the power tower is placed through CTowerPlacementScreen (BeginPlacingPowerTower

@@ -565,18 +565,35 @@ def _around(x: float, y: float) -> Iterable[tuple[float, tuple[float, float]]]:
             yield d, (px, py)
 
 
+#: the HUD's power buttons in field coordinates per map side, (x0, y0, x1, y1), each widened by HUD_MARGIN_PX: a
+#: placement click there lands on the button (``live.enact_ui`` ``_hud_cover`` refuses it). The live UI tree
+#: (arena_20261126e ``act.jsonl``): CPowerButton rects (x, y, w, h) in game coordinates Power_15 (206, 12.75, 36,
+#: 36.5) and Power_29 (270, 12.75, 36, 36.5), the three buttons x 206-306, y 12.75-49.25; our field is game x 16-256
+#: on the left side (field = game - 16) and 256-496 on the right (field = game - 256)
+HUD_MARGIN_PX = 5.0
+HUD_RECTS: dict[str, tuple[tuple[float, float, float, float], ...]] = {
+    "left": ((190.0 - HUD_MARGIN_PX, 12.75 - HUD_MARGIN_PX, 290.0 + HUD_MARGIN_PX, 49.25 + HUD_MARGIN_PX),),
+    "right": ((-50.0 - HUD_MARGIN_PX, 12.75 - HUD_MARGIN_PX, 50.0 + HUD_MARGIN_PX, 49.25 + HUD_MARGIN_PX),),
+}
+
+
+def under_hud(map_side: Any, x: float, y: float) -> bool:
+    """Whether field point ``(x, y)`` of ``map_side`` lies in one of :data:`HUD_RECTS`."""
+    return any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in HUD_RECTS.get(str(map_side), ()))
+
+
 def legal(side: Any, gd: "GameData", tower: str, x: float, y: float) -> bool:
     """Whether ``tower`` can be placed at ``(x, y)`` on ``side`` (a ``SideState``): ``engine.placement.can_place``
-    (mask, field bounds, the towers standing)."""
+    (mask, field bounds, the towers standing) and not under the HUD (:func:`under_hud`)."""
     from bloonsim.engine.placement import can_place as _cp
 
-    return bool(_cp(side, gd, str(side.map_name), tower, float(x), float(y)).ok)
+    return not under_hud(side.map_side, x, y) and bool(_cp(side, gd, str(side.map_name), tower, float(x), float(y)).ok)
 
 
 @lru_cache(maxsize=256)
 def _mask_spots(gd: "GameData", map_name: str, map_side: Any, tower: str, x: float, y: float) -> tuple:
     """The points the map side's mask allows ``tower`` on (the part of ``engine.placement.can_place`` that no
-    standing tower changes), in the order they are tried: ``(x, y)`` clamped into the field's bounds for the tower's
+    standing tower changes) outside the HUD (:func:`under_hud`), in the order they are tried: ``(x, y)`` clamped into the field's bounds for the tower's
     footprint and the :data:`FINE_STEP_PX` grid around it out to :data:`FINE_PX`, nearest first; then the
     :data:`LEGAL_STEP_PX` grid around ``(x, y)`` (:func:`_around`, nearest first)."""
     from bloonsim import constants as C
@@ -591,7 +608,8 @@ def _mask_spots(gd: "GameData", map_name: str, map_side: Any, tower: str, x: flo
     n = int(FINE_PX / FINE_STEP_PX)
     fine = sorted((math.hypot(i, j) * FINE_STEP_PX, (cx + i * FINE_STEP_PX, cy + j * FINE_STEP_PX))
                   for i in range(-n, n + 1) for j in range(-n, n + 1) if math.hypot(i, j) <= n)
-    return tuple(q for _d, q in fine + list(_around(x, y)) if mask_allows(mask, fp, *q, bounds))
+    return tuple(q for _d, q in fine + list(_around(x, y))
+                 if mask_allows(mask, fp, *q, bounds) and not under_hud(map_side, *q))
 
 
 def nearest_legal(side: Any, gd: "GameData", tower: str, x: float, y: float,

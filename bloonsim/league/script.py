@@ -129,8 +129,8 @@ class ScriptPlayer:
             if it.get("all_in"):
                 budget = max(0.0, cash) * float(it.get("share", 1.0))
                 self.rush = all_in(st, gd, me, budget, bool(it.get("camo")), bool(it.get("regrow")))
-                self.rush["boost"] = (ActivatePower(R.BLOON_BOOST) if power_refused_now(st, gd, me, R.BLOON_BOOST)
-                                      is None else None)
+                b = R.bloon_boost(st, gd, me)
+                self.rush["boost"] = ActivatePower(b) if b and power_refused_now(st, gd, me, b) is None else None
                 if not self.rush["order"]:
                     self.notes.append(f"r{rnd} all-in: no rush row for ${budget:.0f}")
             else:

@@ -175,21 +175,20 @@ def mapcheck(part: int, of: int, games: int) -> None:
     (OUT / f"mapcheck_{part}.json").write_text(json.dumps({"games": res, "counts": counts}, indent=1))
 
 
-def _collect_part(args: tuple) -> None:
-    from net_lib.data import run
-
-    games, part, of, minutes, out, weights = args
-    run(games, part, of, minutes, Path(out), weights)
-
-
-def collect(games: range, workers: int, minutes: float, out: Path, weights: str | None) -> None:
-    """``net_lib.data.run`` on ``workers`` processes (games ``g % workers == part``), then the store's totals."""
+def collect(games: range, workers: int, minutes: float, out: Path, weights: str | None, passive: bool) -> None:
+    """``net_lib.data.run_one`` for the games not stored yet (``passive``: only the passive ones) on ``workers``
+    processes, one shared queue, the passive games first; no game started after ``minutes``, no passive game within
+    ``PASSIVE_SECONDS`` of the 14 minutes of a ``bg.py`` run; then the store's totals."""
     import multiprocessing as mp
 
-    from net_lib.data import load
+    from net_lib.data import is_passive, load, run_one
 
+    t0 = time.time()
+    todo = sorted((g for g in games if not (out / f"g{g:05d}.npz").exists() and (is_passive(g) or not passive)),
+                  key=lambda g: (not is_passive(g), g))  # the long games first
     with mp.get_context("spawn").Pool(workers) as pool:
-        pool.map(_collect_part, [(games, k, workers, minutes, str(out), weights) for k in range(workers)])
+        for _ in pool.imap_unordered(run_one, [(g, str(out), weights, t0 + 60 * minutes, t0 + 830) for g in todo]):
+            pass
     x, _m, y, _g, metas = load([out])
     print(f"{out}: {len(metas)} games stored, {len(y)} rows; unmapped actions "
           f"{sum(sum(m['unmapped'].values()) for m in metas)}, label masked {sum(m['masked'] for m in metas)}, "
@@ -204,15 +203,17 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
 
     from ladder_lib.search import arena
 
-    from net_lib.data import load
+    from net_lib.data import PASSIVE_EVERY, load
     from net_lib.env import Env
     from net_lib.train import fit, missed, report, weights_of
 
     env = Env(arena()[0])
     x, m, y, gi, metas = load([OUT / d for d in dirs])
-    test = gi % 10 == 0
+    # by schedule number (stable): every tenth block of PASSIVE_EVERY games (each block holds one passive game)
+    test = np.array([int(meta["g"]) // PASSIVE_EVERY % 10 == 0 for meta in metas], dtype=bool)[gi]
     shadow = np.array([metas[g].get("weights") is not None for g in gi], dtype=bool)
-    print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out, every tenth game), wait weight {wait}")
+    passive = np.array([meta["opp"] == "passive30" for meta in metas], dtype=bool)[gi]
+    print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out), wait weight {wait}")
     yi = y.astype(np.int64)
     if epochs == 0:  # only the numbers of the network in ``out``
         from net_lib.mlp import MLP
@@ -223,7 +224,8 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
                   log=lambda s: None)
     names = [env.name(j) for j in range(len(env.moves))]
     report(net, x[~test], m[~test], yi[~test], names, "train")
-    for sel, what in ((test & ~shadow, "held out, the bot's games"), (test & shadow, "held out, correction games")):
+    for sel, what in ((test & ~shadow, "held out, the bot's games"), (test & shadow, "held out, correction games"),
+                      (test & passive & (x[:, 0] <= 4 / 30 + 1e-6), "held out, passive games, rounds 0-4")):
         report(net, x[sel], m[sel], yi[sel], names, what)
         if sel.any():
             missed(net, x[sel], m[sel], yi[sel], names)
@@ -247,65 +249,76 @@ def gate_maps(other: bool) -> list[str]:
     return rest[::max(1, len(rest) // GATE_MAPS)][:GATE_MAPS] if other else first
 
 
-def gate_game(g: int, weights: str | None, other: bool) -> dict:
-    """Gate game ``g``: map ``g % 10`` of :func:`gate_maps`, script ``(g // 10) % 9``, cell ``g // 90``; the arena's
-    result."""
-    from league_lib import arena as A
+#: the gate's folders: <GATE>_bot (today's bot), <GATE>_<weights name>; a new teacher gets a new prefix
+GATE = "gate3"
 
+
+def gate_games() -> int:
+    """The number of gate games: 10 against the passive opponent, then 9 scripts x 10 maps x 4 cells."""
     from net_lib.data import scripts
 
-    sc = scripts()
-    b, m, seed = sc[(g // GATE_MAPS) % len(sc)], gate_maps(other)[g % GATE_MAPS], g // (GATE_MAPS * len(sc))
+    return GATE_MAPS + GATE_MAPS * len(scripts()) * 4
+
+
+def gate_game(g: int, weights: str | None, other: bool) -> dict:
+    """Gate game ``g``: ``g < 10``: the passive opponent (``net_lib.data.PASSIVE``, the game to round 30) on map
+    ``g`` of :func:`gate_maps`, cell 0 (first: the longest games); else ``h = g - 10``: map ``h % 10``, script
+    ``(h // 10) % 9``, cell ``h // 90``; the arena's result."""
+    from league_lib import arena as A
+
+    from net_lib.data import PASSIVE, scripts
+
+    sc, h = scripts(), g - GATE_MAPS
+    b, m, seed = (PASSIVE, gate_maps(other)[g], 0) if h < 0 else \
+        (sc[(h // GATE_MAPS) % len(sc)], gate_maps(other)[h % GATE_MAPS], h // (GATE_MAPS * len(sc)))
     a = dict(A.BOT) if weights is None else {"kind": "net", "name": "net", "weights": weights}
     return {"g": g, "map": m, "opp": b["name"], "seed": seed, **A.play(a, b, m, seed, int(b.get("max_round") or 30))}
 
 
-def _gate_part(args: tuple) -> None:
-    """Games ``g % of == part`` of the gate (:func:`gate_game`) for ``weights`` (None: today's bot), each to
-    game_data/net/<tag>/g.json."""
-    from net_lib.data import scripts
-
-    part, of, weights, tag, minutes, other = args
-    end = time.time() + 60 * minutes
-    d = OUT / tag
-    d.mkdir(parents=True, exist_ok=True)
-    for g in range(part, GATE_MAPS * len(scripts()) * 4, of):
-        f = d / f"g{g:04d}.json"
-        if f.exists() or time.time() > end:
-            continue
-        res = gate_game(g, weights, other)
-        f.write_text(json.dumps({k: res.get(k) for k in ("g", "map", "opp", "seed", "winner", "why", "round", "lives",
-                                                         "errors", "rounds")}))
+def _gate_one(args: tuple) -> None:
+    """Gate game ``g`` (:func:`gate_game`) for ``weights`` (None: today's bot) to game_data/net/<tag>/g.json,
+    unless stored or past ``end``."""
+    g, weights, tag, end, other = args
+    f = OUT / tag / f"g{g:04d}.json"
+    if f.exists() or time.time() > end:
+        return
+    res = gate_game(g, weights, other)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({k: res.get(k) for k in ("g", "map", "opp", "seed", "winner", "why", "round", "lives",
+                                                     "errors", "rounds")}))
 
 
 def gate(weights: str | None, workers: int, minutes: float, other: bool = False) -> None:
-    """Both players' gate games (module docstring), then the table."""
+    """Both players' gate games (module docstring) on one shared queue (the passive games first), then the table."""
     import multiprocessing as mp
 
     sfx = "_other" if other else ""
-    # no weights: today's bot's gate games again with their round lives (gate_bot_r), for lives_table
-    runs = [(None, "gate_bot" + sfx), (weights, "gate_" + Path(str(weights)).stem + "_r" + sfx)] if weights else \
-        [(None, "gate_bot_r" + sfx)]
+    runs = [(None, f"{GATE}_bot{sfx}")] + ([(weights, f"{GATE}_{Path(str(weights)).stem}{sfx}")] if weights else [])
+    end = time.time() + 60 * minutes
+    jobs = sorted(((g, w, tag, end, other) for w, tag in runs for g in range(gate_games())), key=lambda j: j[0] >= GATE_MAPS)
     with mp.get_context("spawn").Pool(workers) as pool:
-        pool.map(_gate_part, [(k, workers, w, tag, minutes, other) for w, tag in runs for k in range(workers)])
-    if not weights:
+        for _ in pool.imap_unordered(_gate_one, jobs):
+            pass
+    if not weights:  # the bot's games only
         return lives_table([OUT / runs[0][1]])
     rows = {}
+    both = set.intersection(*({int(f.stem[1:]) for f in (OUT / tag).glob("g*.json")} for _w, tag in runs))
     for w, tag in runs:
-        rs = [json.loads(f.read_text()) for f in sorted((OUT / tag).glob("g*.json"))]
+        rs = [json.loads((OUT / tag / f"g{g:04d}.json").read_text()) for g in sorted(both)]  # the games both played
         n = len(rs)
         deaths = sum(r["why"] == "death" and r["winner"] == 1 for r in rs)
         kills = sum(r["why"] == "death" and r["winner"] == 0 for r in rs)
         errs = sum(r["why"] == "error" for r in rs)
         lives = sum(int((r["lives"] or [0])[0]) for r in rs) / max(1, n)
         rows[tag] = (n, deaths, kills, errs, lives)
-        print(f"{tag}: {n} games, deaths {deaths}, kills {kills}, errors {errs}, mean lives left {lives:.1f}")
+        print(f"{tag}: {n} games, deaths {deaths}, kills {kills}, errors {errs}, mean lives left {lives:.1f}" +
+              "".join(f"; game {r['g']}: {r['errors'][0][:300]}" for r in [r for r in rs if r["errors"]][:2]))
     lives_table([OUT / tag for _w, tag in runs])
     nb, db, _kb, _eb, lb = rows[runs[0][1]]
     nn, dn, _kn, _en, ln = rows[runs[1][1]]
-    ok = nb == nn and dn <= db and ln >= lb - 5
+    ok = nn == gate_games() and dn <= db and ln >= lb - 5
     print(f"gate: {'PASS' if ok else 'FAIL'} (the network dies {dn} times against {db}, mean lives {ln:.1f} against "
-          f"{lb:.1f}; games {nn} / {nb})")
+          f"{lb:.1f}; games both played {nn} of {gate_games()})")
 
 
 def lives_table(dirs: list[Path]) -> None:
@@ -330,8 +343,7 @@ def lives_table(dirs: list[Path]) -> None:
 def deaths(weights: str) -> None:
     """Each gate game the network died in, replayed: script, map, cell, lives at each round start (network, script)
     and the network's moves in its last two rounds (tick, round, move, cash)."""
-    d = OUT / ("gate_" + Path(weights).stem + "_r")
-    for f in sorted((d if d.is_dir() else OUT / ("gate_" + Path(weights).stem)).glob("g*.json")):
+    for f in sorted((OUT / f"{GATE}_{Path(weights).stem}").glob("g*.json")):
         r = json.loads(f.read_text())
         if not (r["why"] == "death" and r["winner"] == 1):
             continue
@@ -363,6 +375,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
                                     "deaths"))
     ap.add_argument("--other", action="store_true", help="gate: 10 other maps")
+    ap.add_argument("--passive", action="store_true", help="collect: only the passive games of the range")
     ap.add_argument("--start", type=int, default=0, help="collect: the first game of the schedule")
     ap.add_argument("trace", nargs="?", default=None)
     ap.add_argument("--games", type=int, default=None)
@@ -405,7 +418,7 @@ def main(argv: list[str]) -> int:
             p = subprocess.run(V.game_cmd(ROOT, "tools/net.py", *argv), env=V.game_env(), check=False)
             return p.returncode
         if a.cmd == "collect":
-            collect(range(a.start, a.games or 5000), a.workers, a.minutes, OUT / a.dir, a.weights)
+            collect(range(a.start, a.games or 5000), a.workers, a.minutes, OUT / a.dir, a.weights, a.passive)
         elif a.cmd == "gate":
             gate(a.weights, a.workers, a.minutes, a.other)
         elif a.cmd == "deaths":
