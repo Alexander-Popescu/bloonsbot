@@ -14,8 +14,7 @@ regrow, MOAB-class among them; room in our send queue (``plan._room`` / queue si
 of the track within its range from the spot its placement would take now.
 
 **Moves** (:meth:`Env.moves`, fixed by the game data): wait; place each ``BOT_TOWERS`` type at its next spot
-(``league.script.place_action``: an eco tower at the map plan's next spot of its type, else the book / coverage
-spot, the measured spot, the nearest legal); one tier on path 0 / 1 of the strongest and of the weakest (most /
+(:meth:`Env.spot`: the map plan's next spot of its type, else ``league.script.place_action``'s); one tier on path 0 / 1 of the strongest and of the weakest (most /
 least total cost) of each type; sell the cheapest farm (``react._farm_sales``' first); send each set of the menu
 (plain); all-in plain / camo / regrow (``league.script.all_in``: the whole cash, continued at every decision until the
 budget pays no set); each ``BOT_POWERS`` power (a track power at ``opponent.instant.track_point``). A move the engine
@@ -149,15 +148,20 @@ class Env:
         return self._cov[key]
 
     def spot(self, st: Any, me: int, t: str) -> Any:
-        """The ``PlaceTower`` of a new ``t`` now (``league.script.place_action``; None: no legal spot), kept while
-        our board's towers stay the same."""
+        """The ``PlaceTower`` of a new ``t`` now (None: no legal spot), kept while our board's towers stay the same:
+        with n of ``t`` standing, the map plan's (n+1)-th spot of ``t`` (where today's bot places it), past the
+        plan's spots ``league.script.place_action``'s."""
         from bloonsim.league.script import place_action
 
         sd = st.sides[me]
         key = (t, tuple((i, x.type_name, round(float(x.x)), round(float(x.y))) for i, x in sorted(sd.towers.items())))
         if key not in self._spot:
+            from bloonsim.decision_core import plan as P
+
+            spots = [s.spot for s in P.load(str(sd.map_name), str(sd.map_side)).all if s.kind == "buy" and s.tower == t]
+            n = sum(x.type_name == t for x in sd.towers.values())
             try:
-                self._spot[key] = place_action(st, self.gd, me, t)
+                self._spot[key] = place_action(st, self.gd, me, t, spots[n] if n < len(spots) else None)
             except ValueError:  # a map side with no measured spots
                 self._spot[key] = None
         return self._spot[key]
