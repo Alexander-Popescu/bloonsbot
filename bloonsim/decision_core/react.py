@@ -558,8 +558,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     weighed when the fork with no answer loses any) and the lives it loses to his bloons take at most what is left
     of the round's spare (``plan.past``: the lives above our lives at the round's start, ``opening``'s
     (:func:`round_lives`; None: our lives in ``state``), less ``plan.spare`` of them), counting
-    :data:`DEFEND_MARGIN` times those lives; ``zero``: only when the fork loses no lives (the plan search's test
-    opponent). Fork ends are ordered by ``plan.score`` of
+    :data:`DEFEND_MARGIN` times those lives; a line that loses lives and ends below ``plan.HALF_LIVES`` after the
+    margin never holds; ``zero``: only when the fork loses no lives (the plan search's test opponent). Fork ends are ordered by ``plan.score`` of
     the lives left after that margin (from the think's lives) and the economy. When it does not hold, the plan's open defence steps the cash covers (:func:`answers`
     group 0: one, then it and the next, ...) are forked first, each as the base fork with them bought now; the
     first that holds is taken. Else fork every other answer the cash pays in their order (upgrades of standing
@@ -598,8 +598,10 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     farm sale (:func:`run`): the checkpoint forks follow it.
 
     ``deadline`` (live: a ``time.perf_counter`` value; None: every fork runs): once it has passed, no fork after
-    the one with no answer is started, and the answer is chosen among the forks run. Then each stage's list (the
-    plan's steps; the other purchases from cash; the waits; the powers; the purchases paid by sales) starts at
+    the one with no answer is started, and the answer is chosen among the forks run; when it cut the forks of the
+    cash answers that set the natural bar, nothing holds and the best by rank of the fork with no answer and the
+    answers forked is returned. Then each stage's list (the cash answers of the natural bar; the plan's steps; the
+    other purchases from cash; the waits; the powers; the purchases paid by sales) starts at
     ``memo``'s index of that stage, where the deadline last cut it (wrapping); ``memo`` (the caller's, kept from
     think to think) is emptied when the fork with no answer holds or its lives lost move by more than 2 from those
     of the think that filled it, and when an answer is returned."""
@@ -609,7 +611,9 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     after = lambda lost: lives - math.ceil(lost * DEFEND_MARGIN) if lost < lives else 0  # noqa: E731
     nat0 = 0  # the fewest lives lost to the round's own bloons by a line the cash buys now (set below)
     # lost: the fork's lives lost, th: those lost to his sent bloons
-    holds = lambda lost, th: lost == 0 if zero else lost - th <= nat0 and P.past(th, lives, start) == 0  # noqa: E731
+    # a line that loses lives and ends below half after the margin never holds
+    holds = lambda lost, th: lost == 0 if zero else (lost == 0 or after(lost) >= P.HALF_LIVES) \
+        and lost - th <= nat0 and P.past(th, lives, start) == 0  # noqa: E731
     # the order of fork ends: ``plan.score`` of the lives left after the margin, from the round's start lives, and
     # the economy; dead, of the lives the fork's leak takes past zero, then the ticks to the death
     rank = lambda lost, r, n: P.score(economy_of(r.state, me, gd) if after(lost) > 0 else 0.0,  # noqa: E731
@@ -665,21 +669,31 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     # an answer whose actions are all on their way would fork as the base: it is not one
     todo = [a for a in answers(state, me, gd, towers, steps, sold, BOT_POWERS, spent) if new(a.actions)]
     base = fork()
+    if abs(base[2] - memo.get("lost", base[2])) > 2:
+        memo.clear()
     nat0 = base[2] - base[5]
     forked: dict[int, tuple] = {}  # id of an answer the cash pays -> its fork, when forked for ``nat0``
+    cash = [a for a in todo if a.group not in (2, 3) and not (a.sells or a.short)]
     if not zero and nat0 > 0:
-        for a in todo:
-            if a.group not in (2, 3) and not (a.sells or a.short):
-                if late("nat", 0):  # the deadline: ``nat0`` of the lines forked so far
-                    break
-                forked[id(a)] = f = fork(a.actions)
-                nat0 = nat0 if f[4] else min(nat0, f[2] - f[5])
-    row("attack", "what is on our side", base)
-    if holds(base[2], base[5]) or abs(base[2] - memo.get("lost", base[2])) > 2:
+        for key, i, a in turn("nat", cash):
+            if late(key, i):  # the deadline: this stage goes on from here at the next think
+                break
+            forked[id(a)] = f = fork(a.actions)
+            nat0 = nat0 if f[4] else min(nat0, f[2] - f[5])
+    row("attack", "what is on our side", base, "does not hold: the deadline cut the cash answers' forks"
+        if "nat" in cut else None)
+    if holds(base[2], base[5]) and "nat" not in cut:
         memo.clear()
-    if holds(base[2], base[5]):
         return None
     memo.setdefault("lost", base[2])
+    if "nat" in cut:  # the natural bar is not known: the best line forked so far by rank
+        got = [(f[1], a) for a in cash for f in [forked.get(id(a))] if f is not None and not f[4]]
+        for _w, a in got:
+            row("answer", a.label, forked[id(a)], "forked before the deadline", cost=a.cost, sells=[])
+        pick = max([(base[1], None), *got], key=lambda x: x[0])[1]
+        if pick is not None:
+            rows.append({"kind": "answer", "what": pick.label, "state": "taken"})
+        return pick
     held: list[Answer] = []
     good: list[tuple[float, Answer]] = []  # (the economy at its fork's end, a power or sale ending at or above half)
     # (rank, answer, lives lost) of the best line without a power, and of the best power that does not hold
