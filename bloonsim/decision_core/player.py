@@ -531,7 +531,7 @@ class PlanPlayer:
     def not_enacted(self, token: str, actions: Sequence[Any] | None = None) -> list[str]:
         """The live loop did not send our actions stamped ``token`` (``actions``: only these; the loop's transaction
         held behind a running one, or ended with them unsent): they are no longer pending, so the next call decides
-        again; a kill's sends go back to the front of its stream. Returns the actions undone (words)."""
+        again; the sends of the kill under way go back to the front of its stream (none once it has ended). Returns the actions undone (words)."""
         out = [x for x in self._pending if str(token).rsplit("@", 1)[-1] == str(x[1])
                and (actions is None or any(x[0] is a for a in actions))]
         self._pending = [x for x in self._pending if not any(x is y for y in out)]
@@ -748,6 +748,7 @@ class PlanPlayer:
         pend = [(x[0], x[1] + R.delay(x[0])) for x in self._pending]
         if self._stream and R._his(st, me, self.his_extra_lives) <= 0:
             self._stream, self._sales = [], []  # he is dead: the kill has succeeded
+            self._kill_sent.clear()  # its sends the loop did not send stay unsent (``not_enacted``)
             off = [{"kind": "answer", "what": "the kill has succeeded: his lives are 0", "state": "taken"}]
         if self._stream:  # the cash the kill's sends still take is not the defence's
             from bloonsim.match.snapshot import clone_state
@@ -771,6 +772,7 @@ class PlanPlayer:
         lost, lives = (rows[0]["lost"] if rows else 0), int(st.players[me].lives)
         if self._stream and lost >= lives:  # what is on our side kills us: the kill's cash goes to the answer
             self._stream, self._sales, self._off_round = [], [], P.clock(st)[0]  # no new kill this round
+            self._kill_sent.clear()  # its sends the loop did not send stay unsent (``not_enacted``)
             rows.clear()
             ans = defend(st)
             off = [{"kind": "answer", "what": f"the kill is called off: what is on our side takes {lost} of our "

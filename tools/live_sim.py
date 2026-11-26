@@ -738,7 +738,7 @@ def show(res: dict[str, Any]) -> None:
           f"{res.get('hush_log')}")
     for k, rec in enumerate(lp.player.log_sink.recs):
         sale = any("SellTower" in a for a in rec["acts"])  # an answer with a sale: always, all its rows
-        if k >= 12 and not sale:
+        if 12 <= k < len(lp.player.log_sink.recs) - 6 and not sale:  # the first 12 and the last 6
             continue
         st = rec["state"]["me"]
         print(f"     answer t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts']}")
