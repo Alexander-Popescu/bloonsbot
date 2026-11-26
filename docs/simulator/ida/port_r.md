@@ -114,3 +114,89 @@ cash factor / start round.
   `WeaponDefinitions/Power/Tax.weapon` (`data_keys.py . Type=IncomeTax`), and Tax.power is Category Card
   (`data_keys.py . Category=Card`: Bounty, ChainLightning, CleansingBomb, Juggerlanche, Kidnap, MonkeyChill,
   OrbitalStrike, Purge, Tax, TestPower): Battle Cards only, not reachable in an arena match.
+
+## Ice and AbsoluteZero (ported into both engines)
+
+- CIceStatusEffect::Apply @0x1001daffa (also AbsoluteZero's: port_b.md): `+0x1b9 = bloon+0x2a0 & 1` (the Piercing
+  bit of the bloon's damage immunity mask), then the bit set. Remove @0x1001db20a: the bit cleared unless +0x1b9;
+  a ViralFrost marked expired. So the bit is set while the Ice-class status that found it clear is on the bloon;
+  with Ice and AbsoluteZero overlapping, the first one applied owns it, and when the owner goes first the other one
+  leaves the bloon without Piercing immunity.
+- CProjectile::TaskCanDamageBloon @0x10041ab04 (read whole): flag 1 for type 0x100 (Lead), flag 2 for `bloon+0x290
+  & 1` (the status type mask: Ice = 1; AbsoluteZero's GetType is 0x20000), each with `damage type != 0x10` and
+  `type & +0x2a0`. So an AbsoluteZero-frozen bloon (no Ice) does not bounce a sharp projectile: the damage is refused
+  by the immunity, the pierce goes down by one.
+- Sim before: Piercing immunity while Ice or AbsoluteZero is present, and both counted as frozen for the bounce.
+  Now `engine/status.py` BF_PIERCE_ICE / BF_PIERCE_ABSZERO (engine flags 0x8 / 0x10: which status owns the bit),
+  set in `_run_apply` when neither is set, cleared by that status's `_run_remove`; `_ice_piercing` (the flag with its
+  status present) for `extra_immunity` and `tick_statuses`; `is_frozen` = Ice only. C++ `fs_decl.h` BF_PIERCE_*,
+  `fs_status.cpp run_apply` / `run_remove` / `tick_statuses`, `fs_tasks.cpp ice_piercing` / `is_frozen` /
+  `immunity_mask`. A pop or regrow copies the survivors to the child in ascending type with Apply on insertion
+  (`status.on_pop` / `on_regrow`), so a child with both gets the Ice as the owner, as the game.
+- `tests/conformance/test_engine_towers.py::test_frozen_bloon_gains_piercing_immunity` injected an Ice status
+  without its Apply; it now also sets the flag the Apply sets.
+
+## CreateTower lifetimes (ported into both engines)
+
+- CCreateTowerTask::Process @0x1003b8db4 counts TowerLifetime down whether its tower is enabled or not;
+  CBaseTower::Process @0x1002b2658 does nothing while the tower is disabled (port_q2.md, redeploy.md), and
+  CTowerManager::Process removes a flagged tower after its Process either way. Sim before: `process_tower` returned
+  before `tick_lifetime` for a disabled tower, so a sentry carried by a Chinook never expired while carried. Now
+  `engine/towers.py tick_round_lifetime` (called also for a disabled tower) and `fs_subtowers.cpp
+  sub_tick_round_lifetime` (`fs_towers.cpp process_tower`).
+- Left: the game sets +0x184 in the TASKS phase (the task), the sim in TOWERS; a task processed after the CreateTower
+  task in the same TASKS pass that tests a tower's +0x184 sees it one phase earlier in the game. No such reader was
+  traced (an xref search on a field offset is not available to `ida_run.py`).
+
+## The rest of the P-series items
+
+- CApplyTowerModifierTask copy ctor @0x10039a59e: verified by port_p7.md (NumPersists copied). CTowerManager::
+  _HitTestTower @0x10016cce2 and CGameProfile::GetIncomeChangeUseTime @0x10024f1f8: not-gameplay rows of port_q0.md
+  (a point on a tower for the UI; the income-boost screen).
+- CWeaponFactory::CreateFilterTerms @0x1000af424, terms StatusImmunity (4) / DamageImmunity (8): those keys appear in
+  6.24 data only as bloon-definition keys (`data_keys.py . StatusImmunity DamageImmunity`: BloonDefinitions only),
+  never inside a TargetingFilter; the StatusEffect term (Bloonchipper, GlueGunner, IceTower, ...) is the sim's
+  `_filter_ok`. Not reachable.
+- The upgrade screen and +0x146: CTowerUpgradeScreen_Tablet::ButtonPressed @0x1006cab1e, RefreshUpgradeButtons
+  @0x1006ca9dc and CheckUpgradeAvailability @0x1006cd994 (read whole) do not read +0x146 (they test +0x101, the path
+  levels, GetMaxTowerPathUpgrade, the unlocks and the cost). So a carried tower can be upgraded from the screen:
+  the sim's UpgradeTower (no +0x146 test) is equal.
+- WeaponTargetingArc in Arc mode: no 6.24 file sets `WeaponTargetingArc` (`data_keys.py . WeaponTargetingArc`: no
+  file); `TargetingArc` only in AcePlane/MonkeyAceStrafe.weapon (port_p7.md). Not reachable.
+- LimitedAmount (STowerInfo +0x4c): CGame::LoadSetup @0x100215094 walks the setup tower list +0x70, copied from
+  CGame+0xe40 +0x2d8 (the player packet's tower names), and makes every tower with LimitedAmount > 0 a limited tower.
+  6.24 values (`data_keys.py . LimitedAmount`): RoadSpikes 10 and the TrackPower_* towers. The track power towers
+  are not loadout towers; their limit comes from ResetGame's category-2 power entry (Count - remaining, port_p6.md),
+  the sim's use count. RoadSpikes is a loadout tower (`live/ui_tree.py` icon) and no recorded pro seat places one
+  (`tools/tower_use.py`, 35 records). Open: a RoadSpikes loadout is limited to 10 placements per game in the game
+  (`tower_placement::can_place_another_tower` @0x10053d410, UseLimitedTower on buy_tower and event 15); the sim has no
+  per-player limited-tower count. It needs a count in both engines' player state (and the bridge); not done in
+  this pass.
+
+## The start cash and start round (the lobby packet)
+
+- SGameScreenPacket ctor @0x1002192a0: +0x398 is CCryptVar<int> "SP_SR" = 1, +0x3a8 is CCryptVar<float> "SP_SM" =
+  650.0 (0x44228000). So +0x3a8 is the start money, and SGameSetup +0x8 (the mode file's MoneyModifier) is the
+  factor: CGameProfile::StartGame cash = f32(+0x4 * +0x8) (port_p6.md).
+- Written by CLobbyScreen::EnterGame @0x100554e82 (the online match; the other creators are the spectator, ghost and
+  local games): +0x398 / +0x3a0 = CLobbyRules +0x158 and +0x3a8 / +0x3b0 = CLobbyRules +0x168 (lobby screen +0x2c0).
+  CLobbyRules(SLobbyRulesInfo) @0x1003378fe copies them from SLobbyRulesInfo +0x150 / +0x160, which
+  CLobbyRuleFactory::Create @0x1001e3a42 reads from the mode JSON keys `StartingRound` (int) and `StartingMoney`
+  (float), with the defaults of SLobbyRulesInfo() @0x1001e7950: 1 and 650.0. CLobbyRuleFactory::GetInfo @0x1001e3440
+  reads `GameModeDefinitions/*.mode` (MapSkipTimeLimit, read in the same function, is a Default.mode / RandomTrio.mode
+  key) or, by name, the server's `settings.gameRules` entry (the same map as CGameRuleFactory::GetInfo, port_q1.md).
+- No 6.24 file sets `StartingRound` or `StartingMoney` (`data_keys.py . StartingRound StartingMoney`: no file). So an
+  arena match gets start money 650.0 and start round 1 (unless the server's gameRules replaces the mode; the same
+  open as CGameRuleFactory::GetInfo), and its cash is f32(650 * MoneyModifier): 650 (Default.mode MoneyModifier 1),
+  1300 in Bananza (MoneyModifier 2). The mode file's Setup.Money (650.0 in Default.mode, 9999999 in Sandbox.mode) and
+  Setup.StartRound (0) are overwritten by the packet. The sim's `RulesInfo.initial_cash` = f32(Setup.Money *
+  MoneyModifier) = the same 650 / 1300 for every mode but Sandbox (not an arena mode; the C++ bridge refuses a
+  Sandbox match), and its first round is 1: both follow.
+
+## Still open
+
+- CGameRuleFactory::GetInfo @0x100086656 (and CLobbyRuleFactory::GetInfo): the server's `settings.gameRules` can
+  replace a mode by name; the downloaded skusettings is outside the repository (port_q1.md). Open: not checkable
+  offline.
+- CTransferGameTask (6 rows): COBRA Misdirection, ported in `wt/misdir` by another agent.
+- The RoadSpikes LimitedAmount and the TASKS-phase residual of the CreateTower lifetime (above).
