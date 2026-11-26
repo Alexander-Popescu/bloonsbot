@@ -286,8 +286,12 @@ Every call (`act`, `player.py:275`), in order:
      beats the best valued before the layer by less than `MIN_GAIN`. Else the next beam: the layer's best `WIDTH`
      + the layer's best of each defence timing (the round of the first free defence item with a round; none) not
      among them.
-  6. The spot pass on the best of all valued (`:760-761`): its plan is the result, saved with `done` true by
-     `search-one` (`:938-939`).
+  6. The spot pass on the best of all valued (`:760-761`).
+  7. The last stage (`nudges`): the best `N_NOISE` (5) valued plans of the run (not the skipped children), each
+     also valued with its first free defence tower (none: its first free farm) moved by each of `NUDGES` (+2 and
+     -2 px in x and in y), its upgrades with it; the result is the plan with the best mean of `plan.score` over its
+     own value and its variants', saved with `done` true by `search-one`, with `noise` (per plan: words, own value,
+     variants, mean, range).
 - The result file (`save`, `:915-934`): `game_data/league/ladder/<version>/own/r<K>/search/<map>_<side>.json`:
   `schema` (`plan-search/3`), `map`, `side`, `k`, `towers`, `val`, `games` (the three games' ends), `prev` (`prev`'s
   value; null when not valued), `done`, `capped` (null, or the stage the time cap stopped), `fixed` (the fixed counts), `nodes` (plans valued), `width`, `steps` (per side), `early` (the best
@@ -396,7 +400,8 @@ own `EconomyPower_*` leaves the seat out of M5 only.
 | `SCHEMA` | `plan-search/3` | `search.py:70` |
 | `WIDTH`, `MAX_ITEMS`, `WORKERS` | 3, 16, 12 | `search.py:72` |
 | `ECO_STEPS`, `N_MOVES`, `N_SPOTS`, `N_TOP` | (10.0, 30.0, 60.0), 4, 5, 10 | `search.py:75` |
-| `MIN_GAIN` (`plan.score` units) | 20.0 | `search.py:77` |
+| `MIN_GAIN` (`plan.score` units) | 100.0 | `search.py:77` |
+| `N_NOISE`, `NUDGES` | 5, (+2, 0) (-2, 0) (0, +2) (0, -2) px | `search.py:79` |
 | `CHUNK` (ticks a game call) | 60 | `search.py:79` |
 | `N_COVER` (overrides `LadderParams.N_COVER`) | 12 | `search.py:81`, `:151` |
 | a `search-one` child's time limit | 7200 s | `search.py:976` |
