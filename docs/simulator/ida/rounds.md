@@ -82,7 +82,8 @@ ES = `docs/simulator/engine_semantics.md`.
   MaxCooldown +0x15c, elapsed = MaxCooldown * 0.5 when HasInitialCooldown (+0x17c) else MaxCooldown, 0, Count +0x14c)`.
   Same as ES §9.1 and the sim.
 - Tower Boost `CApplyTowerModifierTask::FireAt` @0x100399e68: with Stackable (+0x3ec) clear it terminates the other
-  live tasks of its type with the same PriorityLevel (+0xe0); Stackable is 1 here, so boosts stack. Towers from
+  live tasks of its type with the same `CWeaponTask` +0xe0 value (PriorityLevel itself is +0x390, read by
+  `ReadJSON` @0x1003984c2); Stackable is 1 here, so boosts stack. Towers from
   `GetTowersInRange`; each tower other than the user tower and each of its `+0x128` aircraft get the modifier; the loop
   stops after the first tower when `+0x244` is 0. Subscribes to tower-spawned / moved / upgraded events only with
   +0x249 / +0x24a / +0x259.
@@ -92,7 +93,33 @@ ES = `docs/simulator/engine_semantics.md`.
 - Bloon Boost `CApplyBloonSpawnModifierTask::Apply` @0x10018ebd8: builds `SBloonSpawnModifier` from the task's fields,
   id = `modifier_id + 1` (the global then advances by 2), `CBloonManager::AddBloonSpawnModifier` and
   `CRoundManager::ApplyModifierToWaves`. Same as ES §9.3 (the id is not gameplay).
-- Red Hot Spikes: not re-decompiled (ES §9.4 addresses and nine trace-verified uses).
+- Red Hot Spikes, power tower: `CPowerFactory::CreatePowerTowerInstance` @0x10012b470: a new `CBaseTower` (+0x330 = 1
+  from its constructor); seed 0 -> one MINSTD step (48271); the seed is then normalised (`seed mod (2^31 − 1)`, 0 -> 1)
+  into +0x330; position, type, target mode and +0x33c set. `FirePowerTasks` @0x10012b5aa calls it with the seed
+  argument. Same as ES §9.4 and the sim (spread seed 48271). Placement (`CMap::CanPlaceTower`) not re-read.
+- `CApplyTowerModifierTask` +0x244 is `NumPersists` (`ReadJSON` @0x1003984c2 line "NumPersists", constructor
+  @0x100397ec6 default −1; Tower Boost −1): `FireAt` stops after the first modified tower only when it is 0. Other
+  fields read there: +0x24c Range (+0x258 = 0) or Area (+0x250, +0x258 = 1), +0x390 PriorityLevel, +0x259
+  TerminateOnUserUpgrade, +0x25a TerminateOnUserTargetChange (the user tower's +0x244 target mode), +0x228 Duration
+  (the `Process` timer limit), +0x234 RoundDuration (`ATMT_EOR`, default −1); from their use in `FireAt` (offsets not matched to ReadJSON lines):
+  +0x248 ApplyToUserTower, +0x249 ModifyNewlySpawnedTowers, +0x24a
+  ModifyMovingTowers, +0x3eb ReplacesPriorityLevel, +0x3ec Stackable (default 1).
+- profile+0x220 (the byte that gates `CRoundManager::Process` and the round-end check): 0 in the `CGameProfile`
+  constructor @0x100247392 and at the start of `CGameProfile::Load` @0x1002481a8 (the saved-game load, "Game.save");
+  no write of another value was found in those two. Its setter is not identified. The sim has no such flag (it
+  holds 0 in a match as far as read).
+- Bloon Boost at spawn, `CBloonManager::Add` @0x100109612, per spawn modifier (+0x30 Affects): flag 4 for a sent
+  bloon or flag 2 for a natural one, and the modifier's filter (+0x38) passes; NumPersists (+0x0) −1 or > 0 (then
+  decremented); RankIncrease (+0x128 > 0, not when status 0x20000000 is present); HealthMultiplier (+0x118 ≠ 1: max and
+  current health × it); SpeedMultiplier (+0x108 ≠ 1): `CModifySpeedStatusEffect(0x100000, mult, RemainingTime +0x20,
+  layers = AffectsChildren(+0x34) ? −1 : 1)`, user tower = the manager's +0x3140; ParticleEffect (+0x148) /
+  CompoundEffect / BonusHealthEffect visuals. After the loop: the bloon is added and a sent MOAB-class bloon below
+  `CGameRules+0x3c` has its health halved, else `GetBloonInitialHealthModifier`. Sim
+  `engine.tasks.powers_bloon.apply_at_spawn`: same order and values.
+- `CRoundManager::ApplyModifierToWaves` @0x100156df2: walks only the first sent queue `rm+0x48` (+0x48..+0x50), and
+  copies `(IntervalMult +0xd8, RemainingTime +0x20, id +0x190)` into a wave when (wave sent and flag 4) or (wave not sent
+  and flag 2) and the filter passes. The send-to-self queue `rm+0x60` is not touched. Sim
+  `engine.spawning.apply_modifier_to_waves` (send_queue only, flag 4): same.
 
 ## 4. Banana Farm
 
