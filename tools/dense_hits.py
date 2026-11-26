@@ -5,7 +5,8 @@
 Real: the slot's frames AT+1..AT+N. Sim: the live loop's import of every frame up to AT (``live.importer.Importer``,
 then ``live.state.fork_base``), run N ticks with no input (``--power``: one power cast) on the Python core
 (``core="cpp"``); its own natural / sent spawns are cleared each tick and every bloon that enters the real track
-(distance < 5) is added at the same tick (``engine.bloons.add_bloon``), so both fields get the same inflow. The
+(distance < 5) is added after the sim's step of the tick it appears in, at that frame's distance and position
+(``engine.bloons.add_bloon``; first targetable in the next tick, as in the game), so both fields get the same inflow. The
 weapon fires per (tower, slot) are the ticks a weapon enters or restarts its cooldown (an aircraft's weapons under the
 aircraft's game id, ``Importer.aircraft_ids``; its position at +1 / +30 / +60 / +120 / +170). Both are read the
 same way per tick: per projectile (task record / sim projectile) its owner tower, pierce in its first frame, pierce
@@ -646,7 +647,8 @@ def main():
                 if b["id"] not in seen and not b["removed"] and float(b["distance"]) < 5:
                     m_ = int(b["status_mask"])
                     roots[snap.tick].append((_BNAME[b["type"]], sent_now, bool(m_ & STATUS_FLAGS["Camo"]),
-                                             bool(m_ & STATUS_FLAGS["Regen"])))
+                                             bool(m_ & STATUS_FLAGS["Regen"]), float(b["distance"]),
+                                             imp.ctx.xy(a.slot, float(b["x"]), float(b["y"]))))
         seen.update(b["id"] for b in fr.bloons)
         if snap.tick > a.at + a.n:
             break
@@ -688,10 +690,13 @@ def main():
     for k in range(a.n):
         sp = side.spawner  # the sim spawns nothing itself: the real entries are injected (same inflow)
         sp.natural_waves, sp.send_queue, sp.self_queue = [], [], []
-        for typ, sent, camo, regrow in roots.get(a.at + 1 + k, ()):
-            add_bloon(side, gd, StepContext(ms=m.state, gd=gd, tick=m.state.tick), typ, sent=sent, camo=camo,
-                      regrow=regrow)
         m.step(1)
+        for typ, sent, camo, regrow, dist, (x_, y_) in roots.get(a.at + 1 + k, ()):
+            # after the step, at the real frame's distance and position: first targetable next tick, as in the game
+            bid_ = add_bloon(side, gd, StepContext(ms=m.state, gd=gd, tick=m.state.tick), typ, sent=sent, camo=camo,
+                             regrow=regrow)
+            r_ = side.bloons.row_of(bid_)
+            side.bloons.distance[r_], side.bloons.x[r_], side.bloons.y[r_] = dist, x_, y_
         bl, pj, lives = _sim_tick(m.state, a.slot, gd, inv)
         sim.append((a.at + 1 + k, bl, pj, lives))
         sws.append((a.at + 1 + k, _sim_weapons(side, inv)))
