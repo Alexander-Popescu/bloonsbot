@@ -144,7 +144,7 @@ def _loadout(spec: Mapping[str, Any], gd: Any) -> Any:
     from bloonsim.league import game as G
     from bloonsim.match.config import Loadout
 
-    if spec.get("kind") == "bot":
+    if spec.get("kind") in ("bot", "net"):
         return Loadout(tuple(G.BOT_TOWERS), G.bot_powers_for(gd))
     pw = [p for p in spec.get("powers", G.BOT_POWERS) if p in gd.powers and p not in gd.rules.banned_powers]
     return Loadout(tuple(spec["loadout"]), tuple(pw))

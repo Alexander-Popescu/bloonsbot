@@ -245,8 +245,13 @@ def make_opponent(fixture: Mapping[str, Any], gd: Any, slot: int) -> Any:
 def make_player(spec: Mapping[str, Any], gd: Any, seed: int) -> Any:
     """The player of an arena spec: ``{"kind": "bot", "params", "plan"}`` the league bot (``bots.make_bot``: its
     params are the ``plan.Params`` names and values, an unknown name raises; the plan passed through; no decision
-    log); ``{"kind": "script", ...}`` ``league.script.ScriptPlayer``."""
+    log); ``{"kind": "script", ...}`` ``league.script.ScriptPlayer``; ``{"kind": "net", "name", "weights": path |
+    null}`` ``tools/net_lib/env.NetPlayer`` (``tools/`` on the import path, as the arena has it)."""
     kind = spec.get("kind")
+    if kind == "net":
+        from net_lib.env import NetPlayer
+
+        return NetPlayer(gd, dict(spec), seed)
     if kind == "bot":
         from bloonsim.league.bots import make_bot
 
@@ -256,7 +261,7 @@ def make_player(spec: Mapping[str, Any], gd: Any, seed: int) -> Any:
         from bloonsim.league.script import ScriptPlayer
 
         return ScriptPlayer(gd, spec)
-    raise ValueError(f"player kind {kind!r} is not 'bot' or 'script'")
+    raise ValueError(f"player kind {kind!r} is not 'bot', 'script' or 'net'")
 
 
 def rc_transit() -> int:
