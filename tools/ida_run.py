@@ -12,6 +12,13 @@ Commands:
   decomp <name|0xaddr> [--asm]   decompiled C (and disassembly) to game_data/ida/out/<name>.c, first 200 lines printed
   xrefs <name|0xaddr>   code and data references to the address
   vtable <class>        virtual functions of a class from its Itanium vtable (__ZTV symbol)
+  size <0xaddr|text>... start, size in bytes (all chunks) and name of the function holding each address, and of every
+                        function whose name (mangled or demangled) contains a text
+  callees <name|0xaddr|@file>... [--depth N]   functions called (direct calls, tail jumps, calls through a pointer in
+                        data) from the roots, breadth-first to depth N (default 1), each listed once as
+                        "depth address size name"; under each function walked, its direct callees as "-> <addr>",
+                        and its calls through [reg+disp] or a register as "virtual +0xNN at <addr>" (offset of the
+                        loaded slot) or "indirect <reg> at <addr>"
   cat-ida <relpath> [text]   print a file of the IDA installation (only lines containing text);  ls-ida <relpath>
 
 IDAPython is not configured in this IDA installation (Python3TargetDLL unset; setting it writes the user's IDA
@@ -43,6 +50,17 @@ static nm(ea) {
   return n;
 }
 static fnm(ea) { auto s = get_func_attr(ea, FUNCATTR_START); if (s == BADADDR) return "?"; return sprintf("%a ", s) + nm(s); }
+static cend(s, c) {  // end of the chunk at c of the function at s (get_fchunk_attr answers BADADDR in this build)
+  auto h = c, e;
+  if (c == s) return get_func_attr(s, FUNCATTR_END);
+  while (h != BADADDR && get_func_attr(h, FUNCATTR_START) == s) { e = get_item_end(h); h = next_head(h, BADADDR); }
+  return e;
+}
+static fsize(s) {
+  auto c, n = 0;
+  for (c = first_func_chunk(s); c != BADADDR; c = next_func_chunk(s, c)) n = n + cend(s, c) - c;
+  return n;
+}
 static ea_of(f, s) {
   auto ea, i, n, d, hit = BADADDR, cnt = 0;
   if (substr(s, 0, 2) == "0x") return xtol(substr(s, 2, -1));
@@ -96,6 +114,84 @@ IDC_JOBS = {
     for (x = get_first_cref_to(ea); x != BADADDR; x = get_next_cref_to(ea, x)) w(f, sprintf("code %a in ", x) + fnm(x));
     for (x = get_first_dref_to(ea); x != BADADDR; x = get_next_dref_to(ea, x)) w(f, sprintf("data %a in ", x) + fnm(x) + "  " + nm(get_item_head(x)));
   }''',
+    "size": r'''
+  auto t = create_array("st"), k = 0, rest = ARG, tok, i, j, n, d, s;
+  if (t == -1) { delete_array(get_array_id("st")); t = create_array("st"); }
+  while (rest != "") {
+    i = strstr(rest, ",");
+    if (i < 0) { tok = rest; rest = ""; } else { tok = substr(rest, 0, i); rest = substr(rest, i + 1, -1); }
+    if (substr(tok, 0, 2) != "0x") { set_array_string(t, k, tok); k++; continue; }
+    s = get_func_attr(xtol(substr(tok, 2, -1)), FUNCATTR_START);
+    if (s == BADADDR) w(f, "no function at " + tok);
+    else w(f, sprintf("0x%x %d ", s, fsize(s)) + nm(s));
+  }
+  if (k) for (i = get_next_func(0); i != BADADDR; i = get_next_func(i)) {
+    n = get_name(i); d = demangle_name(n, get_inf_attr(INF_SHORT_DEMNAMES)); if (!value_is_string(d)) d = "";
+    for (j = 0; j < k; j++) {
+      tok = get_array_element(AR_STR, t, j);
+      if (strstr(n, tok) >= 0 || strstr(d, tok) >= 0) { w(f, sprintf("0x%x %d ", i, fsize(i)) + nm(i)); break; }
+    }
+  }
+  delete_array(t);''',
+    "callees": r'''
+  auto q, dq, n = 0, k = 0, rest = ARG, tok, i, ea, s, dep, c, e, h, x, t, ts, m, o, p, j, virt;
+  q = get_array_id("cq"); if (q != -1) delete_array(q); q = create_array("cq");
+  dq = get_array_id("cd"); if (dq != -1) delete_array(dq); dq = create_array("cd");
+  while (rest != "") {
+    i = strstr(rest, ",");
+    if (i < 0) { tok = rest; rest = ""; } else { tok = substr(rest, 0, i); rest = substr(rest, i + 1, -1); }
+    ea = ea_of(f, tok);
+    if (ea == BADADDR) continue;
+    s = get_func_attr(ea, FUNCATTR_START);
+    if (s == BADADDR || get_hash_long(q, sprintf("%x", s)) == 1) continue;
+    set_hash_long(q, sprintf("%x", s), 1); set_array_long(q, n, s); set_array_long(dq, n, 0); n++;
+  }
+  while (k < n) {
+    s = get_array_element(AR_LONG, q, k); dep = get_array_element(AR_LONG, dq, k); k++;
+    w(f, sprintf("%d 0x%x %d ", dep, s, fsize(s)) + nm(s));
+    if (dep >= DEPTH) continue;
+    virt = "";
+    for (c = first_func_chunk(s); c != BADADDR; c = next_func_chunk(s, c)) {
+      e = cend(s, c);
+      for (h = c; h != BADADDR && h < e; h = next_head(h, e)) {
+        if (!is_code(get_full_flags(h))) continue;
+        j = 0;
+        for (x = get_first_fcref_from(h); x != BADADDR; x = get_next_fcref_from(h, x)) {
+          j = 1; ts = get_func_attr(x, FUNCATTR_START);
+          if (ts == BADADDR || ts == s) continue;
+          if (strstr(virt, sprintf("-> 0x%x\n", ts)) < 0) virt = virt + sprintf("    -> 0x%x\n", ts);
+          if (get_hash_long(q, sprintf("%x", ts)) == 1) continue;
+          set_hash_long(q, sprintf("%x", ts), 1); set_array_long(q, n, ts); set_array_long(dq, n, dep + 1); n++;
+        }
+        m = print_insn_mnem(h);
+        if (j || (m != "call" && m != "jmp")) continue;
+        o = get_operand_type(h, 0);
+        if (o == o_displ || o == o_phrase) virt = virt + sprintf("    virtual +0x%x at 0x%x\n", get_operand_value(h, 0), h);
+        else if (o == o_mem) {
+          t = get_qword(get_operand_value(h, 0)); ts = get_func_attr(t, FUNCATTR_START);
+          if (ts == BADADDR) virt = virt + sprintf("    indirect mem 0x%x at 0x%x\n", get_operand_value(h, 0), h);
+          else if (ts != s && strstr(virt, sprintf("-> 0x%x\n", ts)) < 0) virt = virt + sprintf("    -> 0x%x\n", ts);
+          if (ts != BADADDR && ts != s && get_hash_long(q, sprintf("%x", ts)) != 1) {
+            set_hash_long(q, sprintf("%x", ts), 1); set_array_long(q, n, ts); set_array_long(dq, n, dep + 1); n++;
+          }
+        } else if (o == o_reg) {
+          t = ""; p = prev_head(h, c); j = 0;
+          while (p != BADADDR && j < 8) {
+            if (print_operand(p, 0) == print_operand(h, 0)) {
+              if (print_insn_mnem(p) == "mov" && (get_operand_type(p, 1) == o_displ || get_operand_type(p, 1) == o_phrase))
+                t = sprintf("+0x%x", get_operand_value(p, 1));
+              break;
+            }
+            p = prev_head(p, c); j++;
+          }
+          if (t != "") virt = virt + "    virtual " + t + sprintf(" at 0x%x\n", h);
+          else virt = virt + "    indirect " + print_operand(h, 0) + sprintf(" at 0x%x\n", h);
+        }
+      }
+    }
+    if (virt != "") fprintf(f, "%s", virt);
+  }
+  delete_array(q); delete_array(dq);''',
     "vtable": r'''
   auto ea = get_name_ea_simple("__ZTV" + sprintf("%d", strlen(ARG)) + ARG), i, q;
   if (ea == BADADDR) w(f, "no __ZTV symbol for " + ARG);
@@ -131,11 +227,12 @@ def _idat(target: Path, extra: list[str], log: Path, script: Path | None, detach
         print("\n".join(log.read_text(errors="replace").splitlines()[-30:]) if log.exists() else "(no log)")
 
 
-def _job(name: str, arg: str, out: Path, asm: bool = False, target: Path | None = None, detach: bool = False) -> None:
+def _job(name: str, arg: str, out: Path, asm: bool = False, target: Path | None = None, detach: bool = False,
+         depth: int = 0) -> None:
     target = target or DB  # DB as set by --db at call time (a default argument would bind the shared database)
     script = OUT / "job.idc"
     script.write_text(IDC_LIB + "static main() {\n  auto f = fopen(" + _idc_str(str(out)) + ', "w");\n'
-                      f"  auto ARG = {_idc_str(arg)}, ASM = {int(asm)};\n  auto_wait();\n"
+                      f"  auto ARG = {_idc_str(arg)}, ASM = {int(asm)}, DEPTH = {depth};\n  auto_wait();\n"
                       + "  {" + IDC_JOBS[name] + "\n  }\n  fclose(f);\n  qexit(0);\n}\n")
     if out.exists():
         out.unlink()
@@ -187,6 +284,14 @@ def main() -> None:
     if not DB.exists():
         sys.exit(f"no database {DB}: run init")
     safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in args[0])[:120]
+    if cmd in ("callees", "size"):  # several arguments in one run; a long list can come from a file as @path (one per line)
+        depth = int(args[args.index("--depth") + 1]) if "--depth" in args else 1
+        roots = [s for i, s in enumerate(args) if s != "--depth" and (i == 0 or args[i - 1] != "--depth")]
+        roots = [r for s in roots for r in (Path(s[1:]).read_text().split() if s.startswith("@") else [s])]
+        out = OUT / f"{cmd}_{safe}.txt"
+        _job(cmd, ",".join(roots), out, depth=depth)
+        _show(out)
+        return
     if cmd != "decomp":
         out = OUT / f"{cmd}_{safe}.txt"
         _job(cmd, args[0], out)
