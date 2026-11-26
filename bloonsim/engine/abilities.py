@@ -98,13 +98,17 @@ def usable_ability_slots(side, gd: "GameData", tower: "TowerState") -> tuple[int
 
 
 def ability_cooldown(gd: "GameData", tower: "TowerState", slot: int) -> float:
-    """``Mod.AbilityCooldown(CooldownTime)`` of an ability slot (float32)."""
+    """``Mod.AbilityCooldown(CooldownTime)`` of an ability slot (float32); the weapon's runtime CooldownTime
+    (``WeaponState.cooldown_override``: Misdirection's CooldownTimes) when it has one."""
     from bloonsim.engine.modifiers import effective_value
     from bloonsim.engine.towers import spec
     from bloonsim.f32 import f32
 
     w = spec(gd, tower).weapons[slot]
     assert w is not None
+    ws = tower.weapons[slot] if slot < len(tower.weapons) else None
+    if ws is not None and ws.cooldown_override is not None:
+        return effective_value(tower, "AbilityCooldown", ws.cooldown_override)
     return effective_value(tower, "AbilityCooldown", f32(float(w.params.get("CooldownTime", 0.0))))
 
 

@@ -64,7 +64,8 @@ BFB 60}], then an Effect (sprite). The AoE (engine generic code) picks the one t
 - Leaks: the bloon belongs to the receiver from the transfer on; its leak costs the receiver's lives as a natural
   bloon's (EV_BLOON_LEAKED sent False).
 - The weapon's CooldownTime override is `WeaponState.cooldown_override` (the farm spread's field): the cooldown read
-  each tick (`weapons.base_cooldown`) uses it until the next fire sets it again.
+  each tick (`weapons.base_cooldown`) and the observation's ability time left (`abilities.ability_cooldown`,
+  `fs_obs.cpp`) use it until the next fire sets it again.
 - Shadow forks (`fullsim.cpp`): a TransferGame node in either field's trees, or a live transfer, refuses the shadow
   (COBRA): it moves bloons into or out of the frozen field.
 
@@ -84,8 +85,6 @@ Seat 1 (1 life from round 33) loses 0 in rounds 36-42 in the record and after. E
 
 ## Open
 
-- `abilities.ability_status` / `ability_cooldown` (observation, `fs_obs.cpp`) still report the data CooldownTime, not
-  the override.
 - A projectile or task of the owner's field that held the bloon as its target loses it at the transfer (a new id on
   the other table; CLEAN_TARGETS drops the old one). What the game's owner-field tasks do with that pointer
   (CWeaponTaskManager::CleanTargets on a bloon now in the other manager) was not read.

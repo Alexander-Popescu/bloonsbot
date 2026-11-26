@@ -230,7 +230,8 @@ PyObject* ability_ready(const State& s, const Tower& t, std::string* why) {
                 for (PyObject* o : out) Py_XDECREF(o);
                 return nullptr;
             }
-            double cd = mod_value(ut.mods, KM::AbilityCooldown, w->cooldown_time);
+            // abilities.ability_cooldown: the runtime CooldownTime (Misdirection's override) when there is one
+            double cd = mod_value(ut.mods, KM::AbilityCooldown, ws.has_cd_override ? ws.cd_override : w->cooldown_time);
             left = py_max0(f32(cd - ws.timer));
         }
         PyObject* pair = PyTuple_New(2);
