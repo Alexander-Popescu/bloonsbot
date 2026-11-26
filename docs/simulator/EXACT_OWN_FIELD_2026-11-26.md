@@ -59,7 +59,102 @@ Totals over these 20 traces: lives timeline reproduced exactly in 16 of 20. Mean
    `trace.diff`'s command line) for `dataset.replay`, `match_reading`'s sim view and the gate; before it the
    host client's `OpponentRoundComplete` inputs were refused ("needs a host client").
 
-## Open after the first pass
+## Second pass (branch `exact2`)
+
+Fixes:
+
+5. Bloonchipper release curve (class c, both engines; `engine/status.py _curve_apply / _curve_process`,
+   `cpp/full/fs_status.cpp curve_apply / curve_process`, `live/importer.py`). `CMoveOnCurveStatusEffect::Apply`
+   @0x10018610a reads the tower's game rotation (+0xbc, in [90, 450)), takes
+   `MATHS::DegToRad(f32(f32(f32(rot + 180) - 90) + a))` in float32 (`f32(f32(d * pi_f) / 180)`), `r1 = lerp(60, 100,
+   u1)`, `a = lerp(-40, 40, u2)` (`MATHS::lerp` @0x1007db145), and builds the control points in world coordinates
+   (tower world XY plus `cos * r`), the end point from `CPath::Move`'s world position. The sim used its heading-style
+   rotation, `math.radians` in double and field-local points. Now the same, the bloon's position converted back to
+   local (exact: world - origin 16). The "Wizard bolt direction" difference was the target bloon on such a curve: mine
+   035532 t12798-12806 is bit-exact (rotation, target position, bolt); in_ruins t13210 and swan_lake t26814 are gone,
+   and in_ruins t38409 (a Pink popped in the sim only) with them.
+6. Round-start messages handled during a held match (class a; `trace/inputs.py SpectatorMessageScan`, `HeldFrames`).
+   swan_lake 031458: during the hold t39724-t40055 the guest adds the timers (30, 0.0001) and (31, 56.80) with
+   elapsed 0 (no update runs), two in one frame. They were missed (the scan wanted elapsed == dt, one per frame), so
+   round 30 started one round late in the sim. Now every new (round, threshold) of a frame counts, and an input seen
+   in a held frame is stamped before the next step (`HeldFrames.stamp_lag`). swan_lake: lives reproduced.
+7. Banana collection (class a; `trace/inputs.py`, `match/actions.HoverCollect.claim`, `engine/collectables.py
+   hover_collect`, `fast/bridge.py`, `cpp/full/fs_actions.cpp`, `fs_collectables.cpp col_hover_collect`, `fs.h`).
+   Every claim of the game is a new `CCollectCollectableTask` in the frame (`CGameHudScreen::CollectableInput`
+   @0x10056b846 makes one per HUD tick). The derivation's pull-end cursor sample moved the cursor but also claimed
+   (bottomless_pit t10200). It is now `HoverCollect(claim=False)`: the running pulls follow the cursor, no new pull.
+   The ray sample of a pull's step keeps claiming: with `claim=False` too, e10_match14 145045 t32222 misses a pickup
+   6 px from the ray point that the game collects with no new pull listed (2767 frames -60), with a claim sprinkler
+   t12676 takes a banana one tick early (5 frames +60) and match14 t13144 one (282 frames +60) (open 1).
+   A tap (`FindTasksInRange` @0x1001716a6, radius 50) collects every pickup in range: the derivation put one
+   `CollectAt` at each vanished pickup, which also took a listed one within 50 of it (sprinkler t13382: three
+   pickups gone, a fourth 24.5 from one of them stays). `_tap_points` now places one tap that reaches exactly the
+   gone ones when a per-pickup tap would take a staying one. sprinkler t13382 and farmyard t12289 are gone.
+8. Knock Out target (class a; `trace/inputs.py`). A TargetTower power on the opponent shows on the target's field as a
+   new `CApplyTowerModifierTask` of an unlisted owner at the target tower's position (cards 185204: use t2459 field
+   0, task t2460 field 1 at the Ace). The use now names that tower (`opp_ordinal_ref`) and arrives in that frame;
+   the refusal `power_invalid_target` is gone.
+
+## Results, second pass
+
+| trace | lives timeline | first divergence on our field now |
+|---|---|---|
+| arena_20261126a glacier | reproduced | none |
+| arena_20261126b bottomless_pit | reproduced | t12253 r11 cash +60 for 15 frames (open 1) |
+| arena_20261126c in_ruins | reproduced | t10901 r9 cash +60 (run before fix 7); t48631 r33 a Green / Red pop order |
+| arena_20261126d swan_lake | reproduced (was: differs r32) | t10927 r10 cash +60 (run before fix 7); t39933 tower RNGs inside the hold (the sim applies the reseed at the hold's end; held frames only); t48958 r35 a bolt y 5e-4 |
+| arena_20261126e mine | differs t22724 r20 (unchanged) | t15325 r15 Apprentice target real 64 / sim 45 (open 2) |
+| arena_20261126f sprinkler | reproduced | t12676 r12 cash +60 for 5 frames (open 1) |
+| arena_20261126g shallow_river | reproduced | none |
+| practice_20261126a / b | reproduced | none |
+| arena_20261106T043203Z farmyard | reproduced | none (was t12289 cash) |
+| e10_match19_moab cards | differs t7923 r7 (unchanged) | t2460 r2 AcePlane weapon timer (open 3) |
+| arena_20261124_plan park | differs t12061 r10 (unchanged) | t11450 r10 (open 4) |
+| e10_match20_ceramic, 18_ceramic, 6, 21_ceramic, 11, 7c | reproduced 6 of 6 (109 rounds, mean 0.000) | |
+| arena_20261107T000608Z volcano, T014730Z sprinkler, T021257Z frozen_river, T053406Z frozen_river, T170852Z park | reproduced 5 of 5 | |
+| e10_match4 supermonkey | differs t31059 r24 (real 116 sim 114) | t19076 r18 a Ninja projectile x 3 px, the Ninja's RNG at t19080 (open 8) |
+| e10_match10 yellow_brick | not judged | the trace has no map and none fits (class d) |
+| e10_match10b yellow_brick, e10_match12 battle_sands | reproduced 2 of 2 | t15944 r16 cash for 1 frame (10b) |
+| e10_match13_ceramic swamp | differs t38383 r28 (real 130 sim 128) | (open 9) |
+| e10_match14_ceramic battle_sands | reproduced | t13144 r11 cash +60 for 282 frames (open 1) |
+| e10_match15_ceramic battle_sands | differs t23494 r19 (real 90 sim 95) | t19257 r17 an AcePlane projectile 0.25 px; t18423 r16 cash +60 (open 1, 10) |
+| e10_match5, e10_match9b, e10_match16_ceramic, e10_match17_ceramic | reproduced 4 of 4 | e10_match9b t29012 r23 an AcePlane projectile 0.25 px (lives reproduced) |
+
+Totals (2026-11-26 set, nine traces): lives reproduced in 8 of 9 (first pass 7 of 9: swan_lake fixed); mean |lives
+lost real - sim| per round 1.430 over 100 rounds for the seven-trace batch (mine only), in_ruins 0.000, swan_lake
+0.000 (was 2.057). November first-pass set (11 traces): 9 of 11, 2.527 over 91 rounds (park and cards unchanged).
+November traces judged now for the first time: 21 of 22 (e10_match10 has no map), lives reproduced in 18 of 21
+(e10_match4, e10_match13_ceramic, e10_match15_ceramic differ). The run used the ray-sample rule `claim=False` for
+the November-B and later runs before the final rule (claim) was set; e10_match14 / 15 were rerun with the final rule.
+
+## Open after the second pass
+
+1. Banana pulls (a): the cursor of a pull's Process between HUD samples is not recorded. bottomless_pit t12253 (the
+   first step is 17.5 px, no ray sample; the sim collects at once, 15 frames), sprinkler t12676 (5 frames),
+   e10_match14 t13144 (282 frames), e10_match15 t18423. A ray sample claims or not: either rule leaves cases.
+2. mine 035532 t15325 r15 (c): the Apprentice (First, windup) loses its target (Green 58 leaves range) and the game
+   picks Pink 5110 (distance 939.60, on a Bloonchipper release curve, 17 px from the tower) over Pink 5091 (945.03,
+   no status, 70.4 px, in range, same route 1, alone in its cell (8,10) of the 21x24 grid). Bloon positions,
+   distances and routes of the window's cells are equal in both; GetFirstBloon @0x10010781c with
+   `BloonCompare_DistanceThenStrength` @0x100109397 (`GetDistanceToPathEnd` = path length - +0x340) prefers 5091 on
+   these values. Not found: what hides 5091 in the game (its cell list at the rebuild, a grid not rebuilt in that
+   tick, or a child bloon's state: 5091-5094 are four Pinks with consecutive ids). Mine's lives differ from r20.
+3. cards 185204 (c): with the Knock Out now applied, the AcePlane weapon timer still runs one tick on in the sim at
+   t2460 (real 0.95, sim 0.9667): the sim's Knock Out does not stop the plane's weapons at the frame the game does.
+4. park 163103 t11450 r10 (c): White / Zebra order, a BloonSpeedBoostEffect on the sim's White.
+5. frozen_river 153445 t6377 (c): an Engineer sentry projectile (lives reproduced).
+6. mine 035532 t34040: our Monkey Glue use has no derived position (no pile task in the frames; the last round, the
+   sim is already dead).
+7. The sim's match does not end with the real one: the game sets `over2` from the opponent's message (bottomless_pit
+   t13045: the mirror's lives are still 5 at t13044). Frames after over2 are not judged; no input ends the sim's
+   match.
+8. e10_match4 163025 t19076 r18 (c): a NinjaMonkey projectile 3 px off, then the Ninja's RNG; lives differ r24.
+9. e10_match13_ceramic swamp: lives differ r28 (not read).
+10. e10_match15_ceramic t19257 r17 (c): an AcePlane projectile 0.25 px off; lives differ r19.
+11. Mirror `RemoveBloon` inputs refused ("no such bloon", e10_match15 8, e10_match5 72): the opponent's field, not
+    judged.
+
+## Open after the first pass (kept for the record; items 2-4 and 7 closed above)
 
 1. Banana pulls, the remaining cases (a): bottomless_pit t12253 (a banana claimed in its first frame while the cursor
    moves: the first step is 17.5 px, not a full 10 px step, so no ray sample); sprinkler t12676; farmyard t12289.

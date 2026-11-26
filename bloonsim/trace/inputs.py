@@ -757,10 +757,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             # the cursor of this tick's Process, which is not the sample that made the task and is not recorded
             # (session P 9355: the task's sample (428.95, 35.73), the step direction (0.994, -0.109); 9356: the cursor
             # moved on, direction (0.119, -0.993); collected at 9357). One more cursor sample on the step's ray, two
-            # steps out: the same step, not arrived. [exact] Every claim is a new CCollectCollectableTask of the frame
-            # (the sample above), so this one and the pull-end one below claim nothing (``claim=False``: sprinkler
-            # trace 042118 t12676, a claiming ray sample took a third banana; bottomless_pit 014307 t10200, a claiming
-            # pull-end sample a second one).
+            # steps out: the same step, not arrived. It claims like a HUD sample (e10_match14 145045 t32222: a pickup 6 px
+            # from the ray point is collected with no new pull listed); the pull-end sample below claims nothing
+            # (``claim=False``: bottomless_pit 014307 t10200, a claiming pull-end sample took a second banana).
             if cursor_pull:
                 full = hover_full_step
                 for ptr, (nx, ny) in cur_pos.items():
@@ -771,7 +770,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     ln = math.hypot(dx, dy)
                     if ln <= 0.0 or abs(ln - full) > 0.05:
                         continue
-                    add(t, s, A.HoverCollect(px0 + dx * 2.0, py0 + dy * 2.0, claim=False))
+                    add(t, s, A.HoverCollect(px0 + dx * 2.0, py0 + dy * 2.0))
             # A pull that ended this tick left its pickup at the cursor of that moment (MoveTarget 0x1003b7cda): one
             # more cursor sample there, so the running pull aims where the game's cursor was (it moves between the
             # HUD sample that made the task and the task's Process; trace 030424 t21163: 12.4 from the first sample,
