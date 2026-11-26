@@ -173,3 +173,24 @@ Decompiles: `tools/ida_run.py --db portQ0 decomp <addr>` (`game_data/ida/out_por
   chain. equal for 6.24 data.
 - GetIncludedNodes @0x100244078: the pattern rows flattened into one list (`MapSideDef.spawn_pattern` holds the
   rows). equal.
+
+### CWeaponBurstFireTask (Genetically Enhanced Crops)
+
+- ctor @0x1003b1c50 / @0x1003b1cd4 (MaxShotsMult +0x1d8 = 1.0, an empty tower filter +0x1e8), Clone @0x1003b22bc,
+  Process @0x1003b21ca (Terminate), FireAt @0x1003b1f8a (with a weapon: the tower manager's filter takes the task's
+  terms, GetTowersInRange(.., 10000), filter Reset; per tower, per slot with a weapon: saved = +0x140, n =
+  `(int)(MSM * (float)MaxShots)`, n times `+0x140 = 0; Fire()`, then +0x140 = saved). equal
+  (`powers_economy.weapon_burst_fire`, fs_powers.cpp `burst_fire`).
+
+### CWeaponTaskManager pending collectables (changed)
+
+- CNetworkGameController::HandleEvent<31> @0x10021dad2: per uid of the message, the mirror's collectable task with
+  that uid (+0x280) is collected when still uncollected (+0x274); a uid not found goes to AddPendingCollectable
+  @0x100171984. CCollectableTask::FireAt (ES §6) collects a new pickup whose uid RemovePendingCollectable
+  @0x100171a72 finds. PrunePendingCollectables @0x10017126e, called by every CWeaponTaskManager::Process, drops the
+  uids whose round (u16 at bits 16..31: `tower << 32 | round << 16 | index`, `replay.record.collect_events`) is below
+  profile round (+0x148) - 2. The sim keeps this list in `players.pro` (n) (`_replay_collects`: a listed pickup not
+  dropped yet is collected in the tick it appears); it gave up at `round > r + 1`, one round before the game.
+  changed: `bloonsim/players/pro.py` `_replay_collects` gives up at `round > r + 2` (both the tower and the orphan
+  case).
+- ForceCleanTargets @0x100171620: only caller CSandboxHud::ClearBloons. not reachable in arena.
