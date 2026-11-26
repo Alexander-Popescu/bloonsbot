@@ -121,9 +121,12 @@ and a MOAB spat out with distance + 0.75 * shred distance past the end leaks the
 - Lives: `CGame::HandleEvent(CBloonEscapedEvent)` @0x1002177d4 -> ApplyPlayerDamage(`CBloon::GetRBE` @0x100172990 =
   definition +0x34, the file RBE). Same.
 
+- `CBloon::GetBloonSpeed` @0x1001729ea: (`CGameRules::GetBloonSpeedModifier` @0x10029cd4c + def +0x44) * def +0x40,
+  with the modifier = max(1, (round - rules +0x34) * rules +0x40 + 1) * rules +0x8c. Same as `bloon_speed`.
+
 ## 4. Not read in this pass
 
-GetBloonSpeed's rule-set multiplier and round ramp (the sim's `bloon_speed`), Glue, Ice.
+Glue, Ice.
 
 ## Doubts
 
