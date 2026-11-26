@@ -647,12 +647,14 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
              tol: float = 0.0, ignore: Sequence[str] = (), sync_rng: bool = True, max_ticks: int | None = None,
              xform: Xform | None = None, notes: Sequence[str] = (),
              sim_xform: Xform | None = None, label_ignore: Sequence[tuple[str, str]] = (),
-             scan: bool = False, round_seed: int | None = None) -> DiffReport:
+             scan: bool = False, round_seed: int | None = None,
+             observe: Callable[[int, int, dict[str, Any], dict[str, Any]], None] | None = None) -> DiffReport:
     """Step the sim alongside ``frames`` and stop at the first frame with a difference. ``xform`` maps the real
     frame's coordinates, ``sim_xform`` the sim's (``main`` uses the latter: sim local -> game coordinates).
     ``label_ignore``: (label glob, generic path glob) pairs; a difference is dropped when both match (``--ignore-label``).
     ``scan``: keep comparing to the end and collect the first occurrence of every (slot, generic path, entity types)
-    difference in ``DiffReport.scan`` (``--scan``); the first divergence is still reported as usual."""
+    difference in ``DiffReport.scan`` (``--scan``); the first divergence is still reported as usual. ``observe``:
+    called with (trace tick, slot, real view, sim view) for every compared frame (``tools/exact_own_field.py``)."""
     from bloonsim.trace.sim_export import SimExporter, sim_frames
 
     from bloonsim.engine.phases import Phase
@@ -722,8 +724,9 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
         submit_due()
         match.step()
 
+    held = I.HeldFrames(config.local_slot)  # [held] frames the game recorded without stepping: the sim holds too
     for t, by_slot in group_ticks(frames):
-        target = t - offset + 1
+        target = t - offset + 1 - max(held.feed(fr) for fr in sorted(by_slot.values(), key=lambda f: f.slot))
         if target < 1:
             continue
         if max_ticks is not None and target > max_ticks:
@@ -750,6 +753,8 @@ def run_diff(frames: Iterable[Frame], names: Callable[[], Names], gd: "GameData"
             real_v = canonical(by_slot[s], nm, xform)
             sim_v = canonical(sims[s], simnames, sim_xform)
             rep.frames_compared += 1
+            if observe is not None:
+                observe(t, s, real_v, sim_v)
             if s not in slot_ignore:
                 slot_ignore[s] = ignore_for_slot(ignore, s)
             diffs = [d for d in compare(real_v, sim_v, tol=tol, ignore=slot_ignore[s])

@@ -632,8 +632,10 @@ def sim_view(ctx: Any, inputs_json: dict[str, Any], slot: int, max_ticks: int | 
     ign = list(ctx.ignore)
     if ctx.spectator:  # a mirror's cash is a lagging network copy (dataset.VALIDATE_IGNORE)
         ign += [p for p in ("player.cash", "player.income") if p not in ign]
-    rep = D.run_diff(tr.frames(), lambda: Names.of_trace(tr), ctx.gd, ctx.config, acts, tower_ref=I.REF_ORDINAL,
-                     offset=ctx.offset, tol=1e-5, ignore=ign, max_ticks=max_ticks, xform=None,
+    from bloonsim.trace.dataset import replay_config
+
+    rep = D.run_diff(tr.frames(), lambda: Names.of_trace(tr), ctx.gd, replay_config(ctx), acts,
+                     tower_ref=I.REF_ORDINAL, offset=ctx.offset, tol=1e-5, ignore=ign, max_ticks=max_ticks, xform=None,
                      sim_xform=D.rect_inverse_xform(tr.match) if ctx.xform else None, scan=True)
     first: dict[int, dict[str, Any]] = {}
     lives: dict[int, dict[str, Any]] = {}
