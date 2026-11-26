@@ -399,7 +399,9 @@ class PlanPlayer:
         if fresh:
             acts = self._think(st, me, tick)
         if not self._pending:  # a kill under way: no plan step is played with its cash
-            acts = acts or self._send(st, me) or ([] if self._stream else self._step(st, me, tick, thought, nx))
+            acts = acts or self._send(st, me) or ([] if self._stream else self._step(st, me, tick, thought, nx)) \
+                or ([] if self._stream or nx is not None or not self._past_plan(st, me)
+                    else self._more(st, me, tick, thought))
         if acts:
             token = f"plan{me}@{tick}"  # the side in it: two players in one process keep their own stamps
             clear_tokens(keep=token)
@@ -580,6 +582,36 @@ class PlanPlayer:
         self._of = {id(a): i for a in acts}
         return list(acts)
 
+    def _past_plan(self, st: Any, me: int) -> bool:
+        """Every economy step of the plan is done (the plan has economy steps)."""
+        return bool(self.steps.economy) and not P.open_steps(self.steps, st, me, self.dropped)
+
+    def _more(self, st: Any, me: int, tick: int, thought: bool) -> list[Any]:
+        """Past the plan's last economy step, its pattern goes on by the economy step's one rule
+        (``react.money_step``, ``react.licensed``): the cheapest of every farm's next tier on either path the
+        engine prices and a new farm of the plan's farm type at the legal spot nearest the plan's first farm spot;
+        played when the cash covers it."""
+        from bloonsim.economy.sells import ECO_TOWERS
+        from bloonsim.maps_ai.placement import nearest_legal
+        from bloonsim.match.actions import PlaceTower, UpgradeTower
+
+        buys = [s for s in self.steps.economy if s.kind == "buy" and s.tower in ECO_TOWERS]
+        if not buys:
+            return []
+        xs = [(UpgradeTower(int(t.id), p),) for t in st.sides[me].towers.values()
+              if t.type_name in ECO_TOWERS and getattr(t, "kind", "tower") == "tower" for p in (0, 1)]
+        q = nearest_legal(st.sides[me], self.gd, str(buys[0].tower), *buys[0].spot)
+        xs += [] if q is None else [(PlaceTower(str(buys[0].tower), float(q[0]), float(q[1])),)]
+        acts = min(xs, key=lambda a: P.cost(a, st, me, self.gd), default=None)
+        if acts is None or P.cost(acts, st, me, self.gd) > float(st.players[me].cash) + 1e-6:
+            return []
+        ans = R.money_step(thought, lambda: self._short or P.clock(st)[0] == self.hush,
+                           lambda: self._think(st, me, tick),
+                           lambda: R.licensed(st, me, self.gd, acts, self.steps, self.dropped,
+                                              [(x[0], x[1] + R.delay(x[0])) for x in self._pending],
+                                              hush=self.hush, opening=self.opening, pr=self.pr))
+        return list(acts) if ans is None else ans
+
     def _wait(self, k: Any, tick: int) -> bool:
         """Plan step / action ``k`` was refused twice or more in a row, the last less than :data:`RETRY_TICKS` ago."""
         n, t = self._refusals.get(k, (0, 0))
@@ -707,7 +739,10 @@ class PlanPlayer:
         self.thinks_pending += bool(self._pending)
         ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows, pending=pend, hush=self.hush,
                        memo=self._defend_memo, deadline=None if self.defend_s is None else t0 + self.defend_s,
-                       opening=self.opening, pr=self.pr)
+                       # past the plan's economy: the defence the round's bloons to the next round's end need, bought
+                       # before they come
+                       opening=self.opening, hold=R.next_end(st, gd, self.pr) if self._past_plan(st, me) else None,
+                       pr=self.pr)
         if why:
             self._stream, self._sales, self._off_round = [], [], P.clock(st)[0]  # no new kill this round
             off = [{"kind": "answer", "what": f"the kill is called off: {why}", "state": "taken"}]
