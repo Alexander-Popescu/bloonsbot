@@ -873,26 +873,29 @@ def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, his_t
            offset: int = 0, log: list | None = None, pending: Sequence[tuple[Any, int]] = (),
            sales: Sequence[Any] = (), pr: Params = DEFAULT) -> str | None:
     """Why the kill under way is called off, None while it stands: the sends it has still to make (``stream``, out
-    from now) forked on the real position by the two forks :func:`kill` started it on; ``his0``: his lives when it
-    started. "his answer outgrew it": he spends all he has on defence from now (:func:`_answer`) and the damage done
-    since (``his0`` less his lives now) plus the fork's falls short of ``his0`` times :data:`KILL_MARGIN`. "we would
-    be dead before he is": the race (:func:`_race`) without the start's margins: the lives we lose there reach our
-    lives, or he loses fewer than his lives now. Both forks have ours ``pending`` on their way (the kill's sends and
-    sales issued and not seen landed). ``sales``: the kill's sales not issued yet, made now in both forks. ``log``:
-    a line of what was computed is appended."""
+    from now) forked on the real position by the two forks :func:`kill` started it on, without the start's margins;
+    ``his0``: his lives when it started (the words' damage done: ``his0`` less his lives now). Our bloons already
+    sent are in the position (on his track, in his queue, on their way), ours ``pending`` on their way are in both
+    forks (the kill's sends and sales issued and not seen landed). "his answer outgrew it": he spends all he has on
+    defence from now (:func:`_answer`) and loses fewer than his lives now. "we would be dead before he is": the race
+    (:func:`_race`): the lives we lose there reach our lives, or he loses fewer than his lives now. ``sales``: the
+    kill's sales not issued yet, made now in both forks. ``log``: a line of what was computed is appended. The words
+    carry the tick of ``state`` (live, the re-check runs on a copy of an earlier think's state)."""
     lives = _his(state, me, offset)
-    done = his0 - lives
-    need = his0 * pr.KILL_MARGIN - done
-    f = run(state, me, gd, ours=sales, stream=stream, by=int(me), need=need, ticks=pr.RUSH_TICKS, foe=True,
+    done, at = his0 - lives, int(state.tick)
+    f = run(state, me, gd, ours=sales, stream=stream, by=int(me), need=lives, ticks=pr.RUSH_TICKS, foe=True,
             issued=pending, answer=_answer(1 - int(me), gd, his_towers, 0, pr)[0], pr=pr)
     hurt = f[1]
     lost, hit, race = _race(state, me, gd, stream, lives, 0, pending, sales=sales,
-                            until=_issued(f[3], me, int(state.tick)), pr=pr)
+                            until=_issued(f[3], me, at), pr=pr) if hurt >= lives else (0, 0, "not run")
+    left = sum(type(a).__name__ == "SendBloons" for a in stream)
+    sent = sum(type(a).__name__ == "SendBloons" for a, _t in pending)
     if log is not None:
-        log.append(f"t{int(state.tick)}: done {done}, still to do {need:.0f}, the {len(stream)} sends left: he loses "
-                   f"{hurt} with his answer; the race: {race}")
-    if hurt < need:
-        return f"his answer outgrew it (done {done}, the {len(stream)} sends left take {hurt} of the {need:.0f} still to do)"
+        log.append(f"t{at}: done {done}, his lives {lives}, the {left} sends left and {sent} on their way: he "
+                   f"loses {hurt} with his answer; the race: {race}")
+    if hurt < lives:
+        return (f"his answer outgrew it (at t{at}: done {done}, the {left} sends left and {sent} on their way "
+                f"take {hurt} of his {lives} lives)")
     return f"we would be dead before he is (the race: {race})" \
         if lost >= int(state.players[int(me)].lives) or hit < lives else None
 

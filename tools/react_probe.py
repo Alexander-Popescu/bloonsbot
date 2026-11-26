@@ -3,7 +3,7 @@ and stepped for a while first; prints the position, every row and the answer tak
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/react_probe.py <state.bin> <our slot>
         [--lives 60] [--cash 100] [--sends 10] [--what RedGroup1] [--ticks 120]
-    python3 -I ... tools/react_probe.py <live trace.btrace> 0 --kill T[,T...] [--take SET:N[:camo][:regrow][:farms]]
+    python3 -I ... tools/react_probe.py <live trace.btrace> 0 --kill T[,T...] [--take SET:N[:camo][:regrow][:farms][:boost]]
         [--only landed|on]
 
 ``--kill``: a kill's start and its re-check, side by side, at the live player's first think at or after each tick
@@ -88,7 +88,11 @@ def kill_probe(trace: str, ticks: list[int], take: dict | None = None, only: str
               f"{float(st.players[me].cash):,.0f}; his lives {his0} cash {float(st.players[1 - me].cash):,.0f}, his "
               f"queue {len(st.sides[1 - me].spawner.send_queue)}, his towers {len(st.sides[1 - me].towers)}", flush=True)
         if take:  # the live kill's sends and sales, as its decision-log row names them
+            from bloonsim.match.actions import ActivatePower
+
+            b = R.bloon_boost(st, gd, me) if take.get("boost") else None  # Bloon Boost before the sends
             k = ((R._sold(R._farm_sales(st, me, gd)) if take.get("farms") else ()),
+                 [ActivatePower(b)] * (b is not None) +
                  [SendBloons(take["set"], camo=take["camo"], regrow=take["regrow"]) for _i in range(take["n"])], 0)
         else:
             seen: dict = {}
@@ -149,9 +153,10 @@ def main(argv: list[str] | None = None) -> int:
         args = list(argv if argv is not None else sys.argv[1:])
         i = args.index("--kill")
         take = None
-        if "--take" in args:  # SET:N[:camo][:regrow][:farms]
+        if "--take" in args:  # SET:N[:camo][:regrow][:farms][:boost]
             w = args[args.index("--take") + 1].split(":")
-            take = {"set": w[0], "n": int(w[1]), "camo": "camo" in w, "regrow": "regrow" in w, "farms": "farms" in w}
+            take = {"set": w[0], "n": int(w[1]), "camo": "camo" in w, "regrow": "regrow" in w, "farms": "farms" in w,
+                    "boost": "boost" in w}
         kill_probe(args[0], [int(x) for x in args[i + 1].split(",")], take,
                    args[args.index("--only") + 1] if "--only" in args else None)
         return 0
