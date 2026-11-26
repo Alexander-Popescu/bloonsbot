@@ -24,8 +24,8 @@ before this generation plus the family's (champion and children) games of this g
 uniformly; seeds even, never repeated in the generation. Generation 0 starts with a self-check: the champion
 against an exact copy of itself on the first batch's maps and seeds; its score must lie inside ``stats.wilson`` or
 the run stops. Every batch is played by the champion and every child still in; per child the pairs (champion's
-score, child's score) on the same game give ``stats.pair_wdl`` and ``SPRT(0, 70.4, 0.05, 0.05)`` (pair score 0.5 vs
-0.6): H1 = promotable, H0 = dropped, ``cap`` games without a decision = dropped; of the promotable the highest LLR
+score, child's score) on the same game give ``stats.pair_wdl``; ``SPRT(0, 70.4, 0.05, 0.05)`` (0.5 vs 0.6) runs on
+its discordant pairs only (the child's wins and losses of a pair): H1 = promotable, H0 = dropped, ``cap`` games without a decision = dropped; of the promotable the highest LLR
 is promoted; else the lower half by LLR is dropped (successive halving) and the next batch is drawn. A promoted
 child plays one holdout batch of fresh seeds with the champion (printed, it does not change the promotion). The old
 champion stays as ``past``.
@@ -81,7 +81,12 @@ def score(r: dict, side: int) -> float:
 def load(run: str, version: str) -> dict:
     d = store() / run
     f = d / "games.jsonl"
-    lines = [json.loads(x) for x in f.read_text().splitlines() if x.strip()] if f.is_file() else []
+    raw = f.read_bytes() if f.is_file() else b""
+    if raw and not raw.endswith(b"\n"):  # a line cut by a kill mid-write: dropped (its game is played again)
+        raw = raw[:raw.rfind(b"\n") + 1]
+        with open(f, "r+b") as h:
+            h.truncate(len(raw))
+    lines = [json.loads(x) for x in raw.decode().splitlines() if x.strip()]
     return {"dir": d, "version": version, "lines": lines,
             "res": {(x["a"], x["b"], x["map"], x["seed"], x["max_round"], x["version"]): x["result"] for x in lines},
             "league": json.loads((d / "league.json").read_text()), "state": json.loads((d / "state.json").read_text())}
@@ -208,10 +213,11 @@ def schedule(run: dict, cfg: dict):
         nxt, ok = [], []
         for i in alive:
             x = S.pair_wdl(*hist[i])
-            llr, d = SPRT.llr(x), SPRT.decide(x)
+            dx = S.WDL(x.w, 0, x.l)  # the discordant pairs only: a concordant pair says nothing about the difference
+            llr, d = SPRT.llr(dx), SPRT.decide(dx)
             d = d or ("cap" if len(hist[i][0]) >= cfg["cap"] else None)
-            log.append(f"  child {kids[i]['name']} pairs {x.w}-{x.d}-{x.l} llr {llr:+.3f} [{lo:+.3f}, {hi:+.3f}] "
-                       f"-> {d or 'continue'}")
+            log.append(f"  child {kids[i]['name']} discordant {x.w}-{x.l} concordant {x.d} llr {llr:+.3f} "
+                       f"[{lo:+.3f}, {hi:+.3f}] -> {d or 'continue'}")
             (ok if d == "H1" else nxt if d is None else []).append((-llr, i))
         if ok:
             best = kids[min(ok)[1]]
@@ -239,8 +245,8 @@ def schedule(run: dict, cfg: dict):
         out["test"] = {"selection": [sel.w, sel.d, sel.l, sel.score], "holdout": [hold.w, hold.d, hold.l, hold.score],
                        "holdout_child": sc(bk), "holdout_champion": sc(ck)}
         ch = {k: [spec[champ]["params"].get(k), v] for k, v in best["params"].items() if spec[champ]["params"].get(k) != v}
-        log.append(f" promote {best['name']}: selection pairs {sel.w}-{sel.d}-{sel.l} score {sel.score:.3f}; holdout "
-                   f"pairs {hold.w}-{hold.d}-{hold.l} score {hold.score:.3f} (child {sc(bk):.3f}, champion {sc(ck):.3f});"
+        log.append(f" promote {best['name']}: selection discordant {sel.w}-{sel.l} concordant {sel.d}; holdout "
+                   f"discordant {hold.w}-{hold.l} concordant {hold.d} (child {sc(bk):.3f}, champion {sc(ck):.3f});"
                    f" params " + ", ".join(f"{k} {a} -> {v}" for k, (a, v) in ch.items()))
     else:
         log.append(" no child promoted")
@@ -407,7 +413,7 @@ def fake() -> int:
              {"kind": "script", "name": "rush_weak", "strength": -5.0},
              {"kind": "script", "name": "rush_strong", "strength": -2.0}]
     cfg = dict(DEFAULTS, max_round=20)
-    runs = {"A": 1, "B": 4, "C": 1}
+    runs = {"A": 1, "B": 4, "C": 1, "D": 1}
     for r in runs:
         shutil.rmtree(store() / f"_fake_{r}", ignore_errors=True)
         init(f"_fake_{r}", ["park", "snowy_castle"], FAKE_TABLE, seeds)
@@ -416,21 +422,26 @@ def fake() -> int:
         logs[r] = io.StringIO()
         with contextlib.redirect_stdout(logs[r]):
             run_steps(f"_fake_{r}", 30, fake_play, runs[r], cfg, "fake")
-    logs["C"] = io.StringIO()
-    with contextlib.redirect_stdout(logs["C"]):
-        run_steps("_fake_C", 7, fake_play, 1, cfg, "fake")
-        n = [0]
+    for r in ("C", "D"):  # C: stopped in generation 7 after 5 games; D: the same, and its last line cut mid-line
+        logs[r] = io.StringIO()
+        with contextlib.redirect_stdout(logs[r]):
+            run_steps(f"_fake_{r}", 7, fake_play, 1, cfg, "fake")
+            n = [0]
 
-        def dies(*a):  # stops the run in generation 7 after 5 games
-            n[0] += 1
-            if n[0] > 5:
-                raise _Stop
-            return fake_play(*a)
-        try:
-            run_steps("_fake_C", 1, dies, 1, cfg, "fake")
-        except _Stop:
-            print("-- stopped --")
-        run_steps("_fake_C", 23, fake_play, 1, cfg, "fake")
+            def dies(*a):
+                n[0] += 1
+                if n[0] > 5:
+                    raise _Stop
+                return fake_play(*a)
+            try:
+                run_steps(f"_fake_{r}", 1, dies, 1, cfg, "fake")
+            except _Stop:
+                print("-- stopped --")
+            if r == "D":
+                f = store() / "_fake_D" / "games.jsonl"
+                with open(f, "r+b") as h:
+                    h.truncate(f.stat().st_size - 40)
+            run_steps(f"_fake_{r}", 23, fake_play, 1, cfg, "fake")
     wall = time.time() - t0
     files = {r: {f: (store() / f"_fake_{r}" / f).read_bytes() for f in
                  ("games.jsonl", "league.json", "state.json", "generations.jsonl")} for r in runs}
@@ -447,13 +458,17 @@ def fake() -> int:
     i = c.index("-- stopped --")
     print("\n".join(c[i - 3:i + 4]))
     print(next(x for x in c[i:] if "found" in x))
+    dl = logs["D"].getvalue().splitlines()
+    print("run D after its last line was cut: " + next(x for x in dl[dl.index("-- stopped --"):] if "found" in x))
     print("\n".join(x for x in logs["A"].getvalue().splitlines() if x.startswith(" promote")))
-    print(f"3 runs x 30 generations in {wall:.1f} s; {len(keys)} games in A; promotions "
+    print(f"4 runs x 30 generations in {wall:.1f} s; {len(keys)} games in A; promotions "
           f"{sum(1 for x in gens if x['promoted'])}; budget per generation {budget(**DEFAULTS, first=False)} "
-          f"(generation 0: {budget(**DEFAULTS, first=True)}); most played {max(x['games'] for x in gens)}")
+          f"(generation 0: {budget(**DEFAULTS, first=True)}); most played {max(x['games'] for x in gens)}, "
+          f"mean {len(keys) / len(gens):.0f}")
     print("champion strength by generation: " + " ".join(f"{v:.2f}" for v in s))
     checks = [("champion's hidden strength rises", s[-1] > s[0]),
               ("stopped in generation 7 and resumed: identical files", files["A"] == files["C"]),
+              ("last games.jsonl line cut mid-line, resumed: identical files", files["A"] == files["D"]),
               ("--workers 1 and 4: identical files", files["A"] == files["B"]),
               ("no game key twice", len(keys) == len(set(keys))),
               ("self-check ran and passed", "self-check champion vs copy" in logs["A"].getvalue()
@@ -495,8 +510,14 @@ def main(argv: list | None = None) -> int:
     ver = V.git_head(ROOT) or "unknown"
     run = load(a.run, ver)
     if a.cmd == "plan":
+        mean = {}
+        for r in (a.run, "_fake_A"):  # this run's mean games per generation, and the fake run's
+            f = store() / r / "generations.jsonl"
+            g = [json.loads(x)["games"] for x in f.read_text().splitlines()] if f.is_file() else []
+            mean[r] = f"{sum(g) / len(g):.0f} over {len(g)} generations" if g else "none yet"
         print(f"next generation ({run['state']['gen']}) plays at most "
-              f"{budget(a.children, a.batch, a.cap, run['state']['gen'] == 0)} games")
+              f"{budget(a.children, a.batch, a.cap, run['state']['gen'] == 0)} games; mean per generation: this run "
+              f"{mean[a.run]}, the fake run _fake_A {mean['_fake_A']} (defaults)")
         return 0
     if a.cmd == "table":
         r = record(run, run["state"]["champion"])
