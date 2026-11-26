@@ -359,6 +359,37 @@ def roots() -> None:
     print(f"{len(keep) + len(STEP_ROOTS)} roots -> {ROOTS_FILE}")
 
 
+def set_rows() -> None:
+    """`set <edits.tsv> [class regex]`: each edit line `address<TAB>status<TAB>note` rewrites that row of ledger.tsv;
+    then prints functions / bytes per status over the rows whose class matches the regex (default: every row)."""
+    tsv = DOCS / "ida" / "ledger.tsv"
+    lines = tsv.read_text().splitlines()
+    edits = {}
+    for ln in Path(sys.argv[2]).read_text().splitlines():
+        if ln.strip():
+            a, s, n = ln.split("\t", 2)
+            assert s in STATUSES, ln
+            edits[a] = (s, n)
+    seen = set()
+    for i, ln in enumerate(lines[1:], 1):
+        r = ln.split("\t")
+        if r[0] in edits:
+            r[4], r[7] = edits[r[0]]
+            lines[i] = "\t".join(r)
+            seen.add(r[0])
+    missing = sorted(set(edits) - seen)
+    tsv.write_text("\n".join(lines) + "\n")
+    cls = re.compile(sys.argv[3] if len(sys.argv) > 3 else ".")
+    tot = {s: [0, 0] for s in STATUSES}
+    for ln in lines[1:]:
+        r = ln.split("\t")
+        if cls.search(r[2]):
+            tot[r[4]][0] += 1
+            tot[r[4]][1] += int(r[1])
+    print(f"{len(seen)} rows set; not found: {missing}")
+    print("  ".join(f"{s} {n}/{b}" for s, (n, b) in tot.items()))
+
+
 def todo() -> None:
     """`todo CLASS_REGEX [N]`: the rows of the matching classes per status (counts, bytes), then the N largest rows
     not yet verified / not-gameplay (address, size, class::method)."""
@@ -389,4 +420,4 @@ def mark() -> None:
 
 
 if __name__ == "__main__":
-    {"classes": classes, "roots": roots, "build": build, "todo": todo, "mark": mark}[sys.argv[1]]()
+    {"classes": classes, "roots": roots, "build": build, "todo": todo, "mark": mark, "set": set_rows}[sys.argv[1]]()

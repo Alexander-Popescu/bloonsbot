@@ -93,7 +93,11 @@ class StatusTick:
 NO_EFFECT = StatusTick()
 
 _BIT_NAME: dict[int, str] = {v: k for k, v in STATUS_FLAGS.items()}
-_STOP_MASK = sum(STATUS_FLAGS[n] for n in STATUS_STOP)
+#: [portP2] CApplyStatusEffectTask::Apply (vtable store @0x1003961c9) builds AbsoluteZero (0x20000) as a CIceStatusEffect with the
+#: CAbsoluteZeroStatusEffect vtable (Ice's Apply / Remove / Process; own GetType and GetCopy): it stops the bloon (+0x10),
+#: adds Piercing immunity, expires IceShards on its timeout and ViralFrost on its Remove, like Ice.
+_ABSZERO = STATUS_FLAGS["AbsoluteZero"]
+_STOP_MASK = sum(STATUS_FLAGS[n] for n in STATUS_STOP) | _ABSZERO
 _GLUE_MASK = sum(STATUS_FLAGS[n] for n in REGROW_GLUE_STATUSES)
 #: [tv2-glue] statuses CApplyStatusEffectTask::Apply builds as CGlueStatusEffect (ctor calls @0x1003963d8 mask 2,
 #: @0x10039679b / @0x100396a55 0x2000000000, @0x1003962ae / @0x100396aaa 0x4000000000)
@@ -136,8 +140,12 @@ _SHRED = STATUS_FLAGS["ShredBloon"]
 _CURVE = STATUS_FLAGS["MoveOnCurve"]
 _SUCK = STATUS_FLAGS["BloonChipperSuck"]
 _STUN = STATUS_FLAGS["Stun"]
+#: + DazeEffect: CDazeStatusEffect::GetCopy @0x100184802 gives the copy remaining = duration
 _MODIFY_SPEED_COPY_RESET = frozenset(STATUS_FLAGS[n] for n in (
-    "Slow", "Permafrost", "AbsoluteZeroPermafrost", "MOABSlow", "Sabotage"))
+    "Slow", "Permafrost", "AbsoluteZeroPermafrost", "MOABSlow", "Sabotage", "DazeEffect"))
+#: CDazeStatusEffect ctor @0x1001844b4: CModifySpeedStatusEffect(0x2000000, speed 0.5, ...); SpeedScale is not passed
+_DAZE = STATUS_FLAGS["DazeEffect"]
+_DAZE_SPEED = f32(0.5)
 _ICESHARDS = STATUS_FLAGS["IceShards"]
 _VIRAL = STATUS_FLAGS["ViralFrost"]
 #: [tv2-ice] CApplyStatusEffectTask::Apply: the status types built as a CWeaponStatusEffect around a Clone() of the
@@ -222,13 +230,20 @@ def _process_one(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
     expired = False
     rft = st.params.get("RangeFromTower")
     if rft is not None and st.source_tower is not None:
+        # [portP2] CDamageOverTimeStatusEffect::Process @0x1000900d6: range >= 0 and a user tower: r = range, through
+        # the tower's Mod.TargetRange when UseTowerRangeModifier (+0x80); beyond it the effect is marked expired and
+        # the damage below still runs this tick
         src = side.towers.get(st.source_tower)
-        if src is not None:
+        r = f32(float(rft))
+        if src is not None and r >= 0.0:
+            if st.params.get("UseTowerRangeModifier"):
+                from bloonsim.engine.modifiers import effective_value
+
+                r = f32(effective_value(src, "TargetRange", r))
             dx = f32(float(side.bloons.x[row]) - src.x)
             dy = f32(float(side.bloons.y[row]) - src.y)
-            r = f32(float(rft))
             if f32(f32(dx * dx) + f32(dy * dy)) > f32(r * r):
-                return True
+                expired = True
     if st.damage_rate > 0:
         st.dot_timer = f32(st.dot_timer + dt)
         thr = f32(st.damage_rate - NAPALM_RATE_EPSILON) if st.bit == _NAPALM else st.damage_rate
@@ -244,8 +259,9 @@ def _process_one(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         return False
     if not st.permanent:
         st.remaining = f32(st.remaining - dt)
-        if st.bit == _SPEED_FX:
-            # [fix-sends] CParticleEffectStatusEffect::Process @0x1001fa93a: expired only when 0 > remaining (0x1001fab45)
+        if st.bit == _SPEED_FX or st.bit == _NAPALM:
+            # [fix-sends] CParticleEffectStatusEffect::Process @0x1001fa93a: expired only when 0 > remaining (0x1001fab45);
+            # [portP2] CNapalmStatusEffect::Process @0x1001ea00e likewise (`remaining < 0.0`)
             expired = st.remaining < 0.0
         elif st.remaining <= 0.0:
             expired = True
@@ -294,7 +310,7 @@ def tick_statuses(side: "SideState", gd: "GameData", ctx: "StepContext", row: in
             expired = _wse_process(side, gd, ctx, row, st)
         else:
             expired = _process_one(side, gd, ctx, row, st)
-            if expired and cur == _ICE and _ICESHARDS in sts:
+            if expired and (cur == _ICE or cur == _ABSZERO) and _ICESHARDS in sts:
                 # [tv2-ice] CIceStatusEffect::Process @0x1001db2b2-0x1001db2c2: the timeout calls RemoveIceShards
                 # (@0x1001db4a4: an IceShards effect is marked expired; it goes later in this same walk)
                 sts[_ICESHARDS].params["wse"]["expired"] = True
@@ -319,7 +335,7 @@ def tick_statuses(side: "SideState", gd: "GameData", ctx: "StepContext", row: in
     fl = b.engine_flags.get(bid, 0) if b.engine_flags else 0
     if fl & BF_NOMOVE:
         stop = True
-    extra = DAMAGE_TYPE_FLAGS[FREEZE_EXTRA_IMMUNITY] if _ICE in sts else 0
+    extra = DAMAGE_TYPE_FLAGS[FREEZE_EXTRA_IMMUNITY] if (_ICE in sts or _ABSZERO in sts) else 0
     if not sts:
         b.statuses.pop(bid, None)
     if not scales and not stop and not extra:
@@ -378,14 +394,14 @@ def regrow_rate(side: "SideState", row: int, high_bits: int | None = None) -> fl
 def extra_immunity(side: "SideState", bloon_id: int) -> int:
     """Status-granted immunity bits (Freeze -> Piercing) for ``engine.damage.immunity_mask`` (WS3)."""
     sts = side.bloons.statuses.get(bloon_id)
-    if sts and _ICE in sts:
+    if sts and (_ICE in sts or _ABSZERO in sts):
         return DAMAGE_TYPE_FLAGS[FREEZE_EXTRA_IMMUNITY]
     return 0
 
 
 def is_frozen(side: "SideState", bloon_id: int) -> bool:
     sts = side.bloons.statuses.get(bloon_id)
-    return bool(sts) and _ICE in sts
+    return bool(sts) and (_ICE in sts or _ABSZERO in sts)
 
 
 #: [seg-a] CONFIRMED: status classes whose ``GetType`` (the key of the bloon's status map, one effect per type) is not
@@ -518,6 +534,8 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
             speed = f32(speed * float(table[type_name]))
         else:  # [WS9] CONFIRMED per status (CApplyStatusEffectTask::Apply 0x10039672c / 0x10039623f)
             speed = f32(speed * _STRONG_GLUE_MOAB_SPEED[name])
+    if bit == _DAZE:
+        speed = _DAZE_SPEED
     inst = StatusInstance(
         bit=bit, remaining=duration, layers_left=int(p.get("NumPersists", -1)), speed_scale=speed,
         damage_rate=f32(float(p.get("DamageRate", -1.0))), dot_timer=f32(float(p.get("InitialTimer", 0.0))),
@@ -701,6 +719,10 @@ def _copy_for_child(st: StatusInstance, ctx: "StepContext | None") -> StatusInst
         # (0x1003965a3), Permafrost (0x100396087), AbsoluteZeroPermafrost (0x100396413), MOABSlow (0x100395f54) and
         # the task's AllowTimeRemainingOverride (+0x1fc) for Sabotage (0x100395ec1). Real trace wattle_resorts
         # tick 11607: the children of a slowed Lead get Slow 2.57 (the full duration), not the parent's remaining.
+        new.remaining = st.duration
+    if st.bit == _ABSZERO and not st.permanent:
+        # [portP2] CAbsoluteZeroStatusEffect::GetCopy @0x1003971c4: a new Ice(duration, layers); layers and +0x1b9
+        # copied, remaining not (Ice's GetCopy @0x1001db57a copies it): the copy has its full duration
         new.remaining = st.duration
     if st.bit & _GLUE_CLASS_MASK:
         # [tv2-glue] CONFIRMED CGlueStatusEffect::GetCopy @0x1001d894e: the copy is constructed with (duration +0x14,
@@ -1068,7 +1090,7 @@ def _run_remove(side: "SideState", gd: "GameData", ctx: "StepContext", row: int,
         set_bloon_flags(side, int(side.bloons.id[row]), off=BF_INACTIVE | BF_NOMOVE)
     elif bit in _WEAPON_STATUS_SLOT:
         _wse_remove(side, gd, ctx, row, st)
-    elif bit == _ICE:
+    elif bit == _ICE or bit == _ABSZERO:
         # [tv2-ice] CIceStatusEffect::Remove @0x1001db232-0x1001db27f: a ViralFrost effect on the bloon is marked
         # expired (real trace wattle_resorts tick 11727: bloon 138 loses ViralFrost the tick its freeze ends)
         vir = (side.bloons.statuses.get(int(side.bloons.id[row])) or {}).get(_VIRAL)
