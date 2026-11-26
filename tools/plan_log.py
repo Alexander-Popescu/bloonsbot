@@ -9,6 +9,7 @@ plan's next steps and what it weighed.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -36,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"t{r['tick']}: {x[:400]}")
         return 0
     if a.kills:
-        return kills(iter_log(a.log))
+        return kills(iter_log(a.log), dead_tick(a.log))
     for r in iter_log(a.log):
         w = [x for x in r.get("weighing") or () if not (a.brief and x.startswith("send "))]
         if r.get("type") != "plan" or ((a.acts or a.brief) and not r.get("acts") and len(w) < 2):
@@ -56,9 +57,27 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def kills(recs) -> int:
+def dead_tick(log: str) -> int | None:
+    """The tick of his death from the game file of ``log`` (the log has no record after the game's last decision):
+    a ladder game's ``<name>.ladder.json`` beside it (``end.opp_dead_tick``), a reacting game's row in
+    ``../games.jsonl`` whose ``log`` is this file (``opp_dead_tick``); None: he did not die or no game file."""
+    p = Path(log)
+    lad = p.with_name(p.name.split(".jsonl")[0] + ".ladder.json")
+    if lad.exists():
+        return (json.loads(lad.read_text()).get("end") or {}).get("opp_dead_tick")
+    games = p.parent.parent / "games.jsonl"
+    for line in games.read_text().splitlines() if games.exists() else ():
+        row = json.loads(line)
+        if Path(row.get("log") or "").name == p.name:
+            return row.get("opp_dead_tick")
+    return None
+
+
+def kills(recs, dead: int | None = None) -> int:
     """Per kill: the record of its start (the GUARANTEED KILL row), the bot's sends from then until it ended, the row
-    that ended it (called off / succeeded) or the game's end; then our lives and cash at each round's last record."""
+    that ended it (called off / succeeded), his death (``dead``: :func:`dead_tick`) or the game's end; then our lives
+    and cash at each round's last record. "his lives" are his real lives (a log written before the player took the
+    ladder's lives offset off shows them with the 100000 added)."""
     ends, k = {}, None
     for r in recs:
         if r.get("type") != "plan":
@@ -79,7 +98,7 @@ def kills(recs) -> int:
         if k is not None:
             k += sum(x.startswith("SendBloons") for x in r.get("acts") or ())
     if k is not None:
-        print(f"  the game ended first | sends made {k}")
+        print(f"  {'the game ended first' if dead is None else f'he died at t{dead}'} | sends made {k}")
     for rnd in sorted(ends):
         print(ends[rnd])
     return 0
