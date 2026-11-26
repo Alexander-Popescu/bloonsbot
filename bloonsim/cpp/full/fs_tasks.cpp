@@ -383,6 +383,21 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
             }
         }
     }
+    // [ida-proj] FireAt 0x100417d71-0x100417d86: a popped target is nulled before FireShots, so the shots,
+    // AimOffsetsAtTarget and the ShotDelay shots get no bloon (engine.tasks.core.multi_fire)
+    TCtx tn;
+    TCtx* tp = &t;
+    {
+        i64 pr = t.has_row ? t.hit_row : (t.has_target ? b.row_of(t.target_bloon) : -1);
+        if (pr >= 0 && b.popped[pr]) {
+            tn = t;
+            tn.has_target = false;
+            tn.has_row = false;
+            ex.has_target = false;
+            ex.has_row = false;
+            tp = &tn;
+        }
+    }
     // [verify1] the game's float32 angle chain (FireShots @0x100417dc4): deg = RadToDeg(atan2 of the passed direction,
     // wrapped to [0, 2pi)) + InitialOffset when AimAtTarget, else InitialOffset; every child gets
     // GetVector2FromAngle(deg, 1), then deg += AngleIncrement
@@ -415,8 +430,8 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
             sx = f32(f32(f32(ox + fox) + dx) - fox);
             sy = f32(f32(f32(oy + foy) + dy) - foy);
         }
-        bool has_tgt = t.has_target;
-        i64 tgt = t.target_bloon;
+        bool has_tgt = tp->has_target;
+        i64 tgt = tp->target_bloon;
         if (n.acquire) {
             i64 a = acquire_target(c, t, sx, sy, picked);
             if (a < 0) break;
@@ -442,7 +457,7 @@ static void do_multifire(Ctx& c, const TaskNode& n, TCtx& t) {
         if (n.x.shot_delay > 0.0 && i > 0) {
             // ShotDelay: shot i runs i * ShotDelay later from a live "timer" (the burst's own context: its target,
             // target point and hit row, not the acquired target; no "dir", so the children use the heading)
-            Task tk = make_timer(c, n, t, TK_TIMER, f32(n.x.shot_delay * (double)i), idx, sx, sy, true, h, t.has_tp,
+            Task tk = make_timer(c, n, *tp, TK_TIMER, f32(n.x.shot_delay * (double)i), idx, sx, sy, true, h, t.has_tp,
                                  t.tpx, t.tpy, 1, 0.0);
             add_live_task(c, side, std::move(tk));
             gdeg = f32(gdeg + f32(inc_deg * (double)(i64)idx.size()));
