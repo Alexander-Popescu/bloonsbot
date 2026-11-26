@@ -136,8 +136,10 @@ class _SinkLog:
 
 
 class KillJob:
-    """Live: one search for a new kill at a time (``PlanPlayer._kill`` on a copy of the think's state) on a thread
-    of its own, so the decider's thinks never wait for it. The engine runs one fork at a time across threads
+    """Live: one kill job at a time on a thread of its own, so the decider's thinks never wait for it: a search for
+    a new kill (``PlanPlayer._kill``), a found kill's re-check before its start (``react.kill_holds``) or the re-check
+    of the kill under way (``react.stands``), each on a copy of the think's state; its result is a tuple tagged
+    ``"search"`` / ``"holds"`` / ``"stands"``. The engine runs one fork at a time across threads
     (``cpp/full/fullsim.cpp`` ``g_engine_mx``, taken per chunk of at most 4096 ticks with the GIL released), so
     the job starts a fork only while :attr:`free` is set (``PlanPlayer.act`` clears it while it runs:
     ``react.run`` waits on it on the job's thread): a decision waits at most for the job's fork in flight. Counts:
@@ -149,7 +151,7 @@ class KillJob:
         self.free = threading.Event()
         self.free.set()
         self.thread: Any = None
-        self.out: tuple | None = None  # the finished job's (``_kill``'s result, its rows), taken once
+        self.out: tuple | None = None  # the finished job's tagged result, taken once
         self.started = self.finished = self.passed = self.failed = self.errors = 0
 
     def busy(self) -> bool:
@@ -693,8 +695,7 @@ class PlanPlayer:
         if self._stream and R._his(st, me, self.his_extra_lives) <= 0:
             self._stream, self._sales = [], []  # he is dead: the kill has succeeded
             off = [{"kind": "answer", "what": "the kill has succeeded: his lives are 0", "state": "taken"}]
-        why = self._stream and R.stands(st, me, gd, self._stream, self._his0, tuple(st.config.loadouts[1 - me].towers),
-                                        self.his_extra_lives, self.stands_log, pend, self._sales, self.pr)
+        why = self._stands(st, me, pend) if self._stream else None
         if self._stream and not why:  # the cash the kill's sends still take is not the defence's
             from bloonsim.match.snapshot import clone_state
 
@@ -758,32 +759,55 @@ class PlanPlayer:
             return None
         return k
 
+    def _stands(self, st: Any, me: int, pend: list) -> str | None:
+        """Why the kill under way is called off (``react.stands``), None while it stands. Live (a :class:`KillJob`):
+        the re-check runs on the job's thread on a copy of this state; this think takes the verdict of the last one
+        finished (None until one has) and, with the job idle, starts the next."""
+        from bloonsim.match.snapshot import clone_state
+
+        his = tuple(st.config.loadouts[1 - me].towers)
+        j = self.kill_job
+        if j is None:
+            return R.stands(st, me, self.gd, self._stream, self._his0, his, self.his_extra_lives, self.stands_log,
+                            pend, self._sales, self.pr)
+        out = None if j.busy() else j.take()
+        why = out[1] if out is not None and out[0] == "stands" else None
+        if not j.busy() and not why:
+            snap, stream, sales, his0 = clone_state(st), list(self._stream), list(self._sales), self._his0
+            j.start(lambda: ("stands", R.stands(snap, me, self.gd, stream, his0, his, self.his_extra_lives,
+                                                self.stands_log, list(pend), sales, self.pr)))
+        return why
+
     def _kill_live(self, st: Any, me: int, tick: int) -> tuple | None:
-        """Live, the kill check of this think without its search: the result of the finished :class:`KillJob`
-        (its rows shown) is taken; its kill is started only when ``react.kill_holds`` passes it on this state. Then,
-        with no job running and no kill taken, a job is started on a copy of this state (:meth:`_kill`, its own
-        rows)."""
+        """Live, the kill check of this think without its search or re-check: a finished :class:`KillJob` search's
+        kill (its rows shown) is re-checked by ``react.kill_holds`` on a copy of this state on the job's thread, and
+        started at the think that takes a passing re-check. Then, with no job running and no kill taken, a search is
+        started on a copy of this state (:meth:`_kill`, its own rows)."""
         from bloonsim.match.snapshot import clone_state
 
         j, k = self.kill_job, None
         out = None if j.busy() else j.take()
-        if out is not None:
-            r, self._kill_rows = out
-            if r is not None and R.kill_holds(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), r[0], r[1],
-                                              self.his_extra_lives, self.pr):
-                j.passed += 1
-                k = r
-            elif r is not None:
-                j.failed += 1
+        if out is not None and out[0] == "search":
+            r, self._kill_rows = out[1], out[2]
+            if r is not None:
+                snap, his = clone_state(st), tuple(st.config.loadouts[1 - me].towers)
+                j.start(lambda: ("holds", r, R.kill_holds(snap, me, self.gd, his, r[0], r[1], self.his_extra_lives,
+                                                          self.pr)))
+                return None
+        elif out is not None and out[0] == "holds":
+            j.passed += bool(out[2])
+            j.failed += not out[2]
+            k = out[1] if out[2] else None
         if k is None and not j.busy():
             snap, rows = clone_state(st), []
-            j.start(lambda: (self._kill(snap, me, tick, rows), rows))
+            j.start(lambda: ("search", self._kill(snap, me, tick, rows), rows))
         return k
 
     def _send(self, st: Any, me: int) -> list[Any]:
         """The next sends of the kill under way: as many as his queue takes and, while sales of the kill are left,
-        our cash pays (Bloon Boost goes out with the first send the cash pays); then, when the cash left does not pay the stream's next send, the kill's next sale (the one
-        with least in it first), one a call: it lands while the sends issued now wait for his queue."""
+        our cash pays (Bloon Boost goes out with the first send the cash pays); and, when the cash left does not pay
+        the stream's next send, the kill's next sale (the one with least in it first), one a call, put first: the
+        live transaction runs a send after the step before it, so the sale's cash is there for the sends."""
         from bloonsim.constants import SEND_QUEUE_SIZE
 
         room = SEND_QUEUE_SIZE - len(st.sides[1 - me].spawner.send_queue)
@@ -801,7 +825,7 @@ class PlanPlayer:
             out.append(self._stream.pop(0))
         nxt = next((a for a in self._stream if type(a).__name__ == "SendBloons"), None)
         if self._sales and nxt is not None and P.cost([nxt], st, me, self.gd) > cash + 1e-6:
-            out.append(self._sales.pop(0))
+            out.insert(0, self._sales.pop(0))  # first: the live transaction runs the sends after it
         self._kill_sent.update(map(id, out))
         return out
 
