@@ -74,6 +74,21 @@ branches, and the ladder result folders under `game_data/league/ladder/`.
 | Ladder | `run tools/ladder.py run --version worktree --round 1 --loadout own --procs 3`, then `run tools/ladder.py table ...` |
 | A game's plan log | `run tools/plan_log.py <log.jsonl.gz> [--acts]` (what the bot issued, its queue, what it weighed) |
 | Unused files | `run tools/unused.py` |
+| Binary readings | `run tools/ida_run.py [--db NAME] init\|status\|find\|decomp\|xrefs\|vtable` (idat in batch mode on the game executable; `--db NAME` a private copy of the database and output folder) |
+| Fork against a live trace | `run tools/dense_hits.py` (a live trace's towers and bloons, real frames against the sim forked from one frame with the same inflow: fires, pierce, pops, field per tick; `--farms`, `--placements`, `--exits`, `--paths`, `--towers`, `--scan`) |
+| Replay validity per seat | `run tools/validity_seats.py` (base validity games per pool record: engine refusals, record-cash syncs, lives against the record exact in time, death mismatches; `--rush`, `--first`, `--top`, `--tower`, `--trace-bloons`) |
+| Fixed plans valued | `run tools/line_probe.py` (fixed plans and search candidates valued by the search's value games, per map side, with their games printed) |
+| Reaction cases | `run tools/react_cases.py` (the map's plan to the start of given rounds, then one fork per case of his sends: every think, the answer taken, lives lost) |
+| Live loop offline | `run tools/live_sim.py` (the real live loop against a fake game with input delay and faults, by scenario; `--traces` replays recorded live traces) |
+| Think times | `run tools/think_profile.py list\|run\|batch\|table` (recorded live traces through `run_trace`, every act, think and fork timed; `--detail T`) |
+| Tower use in the pool | `run tools/tower_use.py` (per tower type the seats that place it and the final tiers) |
+
+Long runs: a command that runs past 180 s goes to the harness's background, where its output is not read. A run of
+minutes (a search, a ladder round) is started with `run tools/bg.py start NAME [--minutes M] -- <script under tools/>
+<args>` (detached, output in `game_data/bg/NAME.log` of that worktree), waited on with `run tools/bg.py wait NAME`
+(at most 165 s per call; prints running or ended, the elapsed time and the log's last 30 lines; repeat until ended),
+ended early with `run tools/bg.py stop NAME`; `run tools/bg.py list` shows the runs. A run is ended at M minutes
+(default and maximum 14); a NAME that is still running cannot be started again.
 
 ## Docs
 
@@ -90,6 +105,14 @@ branches, and the ladder result folders under `game_data/league/ladder/`.
 | [SPEC.md](SPEC.md) | APIs and data contracts of the layers, with file / line references |
 | [BUILD.md](BUILD.md) | C++ build (also in a worktree), exactness / FMA rules, toolchain pin; performance history archived at `archive/docs/simulator/PERFORMANCE.md` |
 | [simulator/engine_semantics.md](simulator/engine_semantics.md) | The engine spec read from the 6.24 binary, with addresses; UNKNOWN list |
+| [simulator/ida/README.md](simulator/ida/README.md) | The engine checks in four chunks that end inside 180 s (`-n 6`) |
+| [simulator/ida/frame.md](simulator/ida/frame.md) | Binary readings: one tick's order, where inputs and network messages land, the weapon loop, spotting, target getters, the DUDOPGU Sub window |
+| [simulator/ida/projectiles.md](simulator/ida/projectiles.md) | Binary readings: projectile collision, hit memory, Target movement, Terminate / MultiFire / AoE / ChainTasks task lists, damage |
+| [simulator/ida/bloons.md](simulator/ida/bloons.md) | Binary readings: Bloonchipper store, shred, spit-out, pops, movement, leak, GetBloonSpeed |
+| [simulator/ida/apprentice.md](simulator/ida/apprentice.md) | Binary readings: Monkey Apprentice weapons (ChainLightning, Fireball, Dragon's Breath, Whirlwind), the range search's order |
+| [simulator/ida/aircraft.md](simulator/ida/aircraft.md) | Binary readings: Monkey Ace and Heli Pilot creation, upgrades, per-tick flight |
+| [simulator/ida/rounds.md](simulator/ida/rounds.md) | Binary readings: round manager, sends, income, powers, Banana Farm |
+| [simulator/ida/towers.md](simulator/ida/towers.md) | Tower use over the pool (`tools/tower_use.py`), RandomFire on path locations, the towers not read yet |
 | [simulator/ARCHITECTURE.md](simulator/ARCHITECTURE.md) | `bloonsim` state, tick phases, registries, determinism rules |
 | [simulator/cpp_resync.md](simulator/cpp_resync.md) (+ `_a`, `_b`) | Rule-by-rule spec the C++ full-tick engine mirrors; precision and digest rules |
 | [simulator/CONFORMANCE.md](simulator/CONFORMANCE.md) | Test-to-spec traceability, golden regeneration policy, open gaps |

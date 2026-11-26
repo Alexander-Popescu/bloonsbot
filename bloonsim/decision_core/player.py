@@ -277,6 +277,8 @@ class PlanPlayer:
         # the buy steps refused once -> the refused spot: issued next at the legal spot nearest clear of it
         self._refused: dict[int, tuple[float, float]] = {}
         self._issued: dict[int, tuple[float, float]] = {}  # a buy step's issued spot until its tower is seen
+        self._failed: dict[int, tuple[float, float]] = {}  # a buy step -> the spot of its last failed verify
+        self._cleared: list[Any] = []  # the last actions a result matched (:meth:`enact_results`)
         self._refusals: dict[Any, tuple[int, int]] = {}  # plan step / action -> (refusals in a row, tick of the last)
         self._at = 0  # the tick of the last call
         self.queue: list[str] = []
@@ -388,13 +390,23 @@ class PlanPlayer:
             token = f"plan@{tick}"
             clear_tokens(keep=token)
             stamp(acts, token)
-            self._pending += [(a, tick, self._of.get(id(a)), self._mark(st, me, a)) for a in acts]
+            for a in acts:  # an upgrade's mark counts the same upgrades on their way (two in one answer: 1, 2)
+                m = self._mark(st, me, a)
+                if m is not None and type(a).__name__ == "UpgradeTower":
+                    m += sum(1 for x in self._pending if type(x[0]).__name__ == "UpgradeTower" and x[0] == a)
+                self._pending.append((a, tick, self._of.get(id(a)), m))
             if any(a is b for a in acts for b in self._answer):  # live: it cancels a running plan transaction
                 self.tx_cancel = "reaction answer"
         if fresh:
             self._kept = self._key(st, me)
         self._show(st, me, tick, acts)
         return out + acts
+
+    def urgency_of(self, action: Any) -> dict[str, Any] | None:
+        """The live loop's urgency tag of an action of the last call (``live.loop.LivePlayer.urgency_of``): urgent
+        when it is the reaction's answer (:attr:`_answer`: a defence purchase, a power, a sale of ``react.defend``);
+        plan steps, economy sends and kill sends: None (untagged: routine)."""
+        return {"urgency": "urgent", "why": "react"} if any(action is a for a in self._answer) else None
 
     def _key(self, st: Any, me: int) -> tuple:
         """What a think depends on: our towers and their tiers; the sends in our queue, on their way and whether a
@@ -417,7 +429,8 @@ class PlanPlayer:
         """Results of our actions (the harness's observation, the live enactor): they are no longer on their way (an
         accepted / ok one of :data:`LANDED_KINDS` stays pending until the state seen shows its effect,
         :meth:`_landed`, or :data:`RETRY_TICKS` after this result; a ``failed`` one is decided again at the next
-        decision; an action with no result yet stays pending). A
+        decision, except a plan step's placement whose verify failed before at the same spot: a refusal of the spot,
+        below; an action with no result yet stays pending). A
         plan step the engine refuses for good (:data:`REFUSED_FOR_GOOD`) is dropped from the plan. A placement is
         issued only where the legality check passes (:meth:`_place`), so its refusal is a fault of that check: one
         note with the spot and the reason, the step stays the plan's open step and is issued next at the legal spot
@@ -426,9 +439,14 @@ class PlanPlayer:
         first refusal, after a second and each later one at most once per :data:`RETRY_TICKS` (:meth:`_wait`)."""
         for r in results:
             a = getattr(r, "action", None)
-            j = next((i for i, x in enumerate(self._pending) if x[0] is a or x[0] == a), None)
+            # the action itself first; an equal one only for a result whose action is not one a result cleared
+            # already (live, the enactor's result and its Observation copy carry the same action: one send, not two)
+            j = next((i for i, x in enumerate(self._pending) if x[0] is a), None)
+            if j is None and not any(a is y for y in self._cleared):
+                j = next((i for i, x in enumerate(self._pending) if x[0] == a), None)
             if j is None:
                 continue
+            self._cleared = (self._cleared + [self._pending[j][0]])[-64:]
             i = self._pending[j][2]
             k = a if i is None else i
             if bool(getattr(r, "accepted", False)) or getattr(r, "status", "") == "ok":
@@ -443,10 +461,18 @@ class PlanPlayer:
                 continue
             self._pending.pop(j)
             if unverified or getattr(r, "status", "") == "failed":
-                continue  # live: its effect not seen in the verification bound: lost, decided again; not a refusal
-            # the engine's RejectReason; a live ``enact.ActionResult``: the enactor's game-rule check's, in its detail
-            why = str(getattr(getattr(r, "reason", None), "value", None) or (getattr(r, "detail", None) or {})
-                      .get("rejected") or "")
+                # live: its effect not seen in the verification bound: lost, decided again; not a refusal. A plan
+                # step's placement failed a second time at the same spot: the game refuses the spot
+                if i is None or type(a).__name__ != "PlaceTower" or self._failed.get(i) != (a.x, a.y):
+                    if i is not None and type(a).__name__ == "PlaceTower":
+                        self._failed[i] = (a.x, a.y)
+                    continue
+                why = "invalid_placement"
+            else:
+                # the engine's RejectReason; a live ``enact.ActionResult``: the enactor's game-rule check's, in its
+                # detail
+                why = str(getattr(getattr(r, "reason", None), "value", None) or (getattr(r, "detail", None) or {})
+                          .get("rejected") or "")
             if getattr(r, "accepted", None) is False or getattr(r, "status", "") == "refused":
                 self._refusals[k] = (self._refusals.get(k, (0, 0))[0] + 1, self._at)
             if i is not None and why == "invalid_placement":

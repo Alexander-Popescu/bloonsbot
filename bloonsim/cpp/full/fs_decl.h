@@ -244,7 +244,7 @@ bool store_can_fire(const Data& d, Side& side, WeaponSt& ws, const WeaponSpec& w
 // fs_weapons.cpp (engine.weapons)
 // ------------------------------------------------------------------------------------------------------------
 
-void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);
+bool process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);  // true: the wind-up fired
 bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w);  // weapons.begin_firing
 void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w,
           bool count_shot = true);  // weapons.fire ([pkg7] count_shot=False: an Overclock pick)
@@ -255,9 +255,10 @@ bool fire_from_bloon(Ctx& c, Side& side, Tower& t, i64 slot, i64 row, u64 src_st
 // fs_towers.cpp (engine.towers)
 // ------------------------------------------------------------------------------------------------------------
 
-void advance_sequence(Tower& t, i64 slot);
-std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts);  // towers.runnable_slots (also the AIRCRAFT phase)
-void runnable_slots_into(Tower& t, const TowerSpec& ts, std::vector<i64>& out);  // [C4a] the same, into `out`
+void runnable_slots_into(Tower& t, const TowerSpec& ts, std::vector<i64>& out);  // [C4a] into `out`
+// towers.run_weapon_slots (also the AIRCRAFT phase): run_fn(arg, slot) = one ProcessWeapon, 1 fired / 0 / -1 stop;
+// `buf` a caller's scratch vector
+void run_weapon_slots(Tower& t, const TowerSpec& ts, std::vector<i64>& buf, int (*run_fn)(void*, i64), void* arg);
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_aircraft.cpp (engine.aircraft, engine.subtowers aircraft phase; entry points in fs_aircraft.h) -- package 6

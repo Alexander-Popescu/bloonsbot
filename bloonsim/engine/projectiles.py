@@ -558,14 +558,15 @@ def terminate(side: "SideState", gd: "GameData", ctx: "StepContext", p: Projecti
         if r is not None and bool(side.bloons.alive[r]):
             hit_row = r
     elif p.target_bloon is not None:
-        # [tv2-apprentice] CProjectile::Terminate @0x10041ad98 fires every terminate task at the projectile's target
-        # (+0x2e8, set by FireAt @0x10041a051, cleared once popped by Process @0x10041a738); CApplyDamageTask::FireAt
-        # @0x100392d72 damages any non-null bloon. Real trace: each expiring Phoenix flame deals its MOABMauler damage
-        # (TasksToProcessOnTerminate [1]) to its target ZOMG.
+        # [tv2-apprentice] CProjectile::Terminate @0x10041acea fires every terminate task at the projectile's target
+        # (+0x2e8, set by FireAt @0x10041a051, cleared once popped only at the start of Process @0x10041a738);
+        # CApplyDamageTask::FireAt @0x100392d72 damages any non-null bloon. Real trace: each expiring Phoenix flame
+        # deals its MOABMauler damage (TasksToProcessOnTerminate [1]) to its target ZOMG. [ida-proj] A target popped
+        # in this Process (by this projectile's hits, before a pierce-0 Terminate) is still passed.
         from bloonsim.engine.targeting import row_of
 
         r = row_of(side, p.target_bloon)
-        if r is not None and bool(side.bloons.alive[r]) and not bool(side.bloons.popped[r]):
+        if r is not None and bool(side.bloons.alive[r]):
             hit_row = r
     p.private["payload_fired"] = True
     _run_children(side, gd, ctx, p, task, on_term, hit_row=hit_row, at=(p.x, p.y))

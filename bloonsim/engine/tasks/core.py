@@ -302,6 +302,15 @@ def multi_fire(task: "TaskSpec", tctx: TaskContext) -> None:
                     extra["mark_moab"] = bid
             else:
                 ring_add(tctx.side, bid, mid)  # 0x100417d06-0x100417d6a: before the popped test
+    # [ida-proj] FireAt 0x100417d71-0x100417d86: a popped target (+0x1f8) is nulled before FireShots, so the shots,
+    # AimOffsetsAtTarget and the ShotDelay shots (Process reads +0x1f8) get no bloon
+    prow = tctx.hit_row
+    if prow is None and tctx.target_bloon is not None:
+        from bloonsim.engine.targeting import row_of
+
+        prow = row_of(tctx.side, tctx.target_bloon)
+    if prow is not None and bool(tctx.side.bloons.popped[prow]):
+        tctx = dataclasses.replace(tctx, target_bloon=None, hit_row=None)
     # [verify1] the game's float32 angle chain (FireShots @0x100417dc4): deg = RadToDeg(atan2 of the passed direction,
     # wrapped to [0, 2pi)) + InitialOffset when AimAtTarget, else InitialOffset; every child gets
     # GetVector2FromAngle(deg, 1) @0x1008d715a = (cosf, sinf)(f32(deg / 180) * pi) and then deg += AngleIncrement.
@@ -1104,7 +1113,14 @@ def _random_fire_sub_tasks(task: "TaskSpec", tctx: TaskContext, rf: dict[str, An
             tries += 1
         if hit is not None:
             off = (F32(F32(hit[0]) - ox), F32(F32(hit[1]) - oy))
-            if tower is not None:
+            # SetPreviousTargetPosition only when the firing weapon is not ManuallyFired (weapon +0xf7, FireSubTasks @0x10041c10a):
+            # the Spike Storm ability's spikes leave the remembered point alone
+            w = None
+            if tower is not None and tctx.weapon_slot is not None:
+                from bloonsim.engine.towers import spec as tower_spec
+
+                w = tower_spec(tctx.gd, tower, _policy(tctx.ctx)).weapon(tctx.weapon_slot)
+            if tower is not None and not (w is not None and w.params.get("ManuallyFired")):
                 tower.flags["prev_target_pos"] = (float(off[0]), float(off[1]))
         else:
             prev = tower.flags.get("prev_target_pos") if tower is not None else None
