@@ -100,6 +100,29 @@ same gameplay state; no engine code was changed in this pass.
   @0x10038e452 (`v / sqrtf(f32 x*x + y*y)`, length 0 -> `v / (1, 1)`), ConstructTasksAtIndices @0x10041a44e,
   CreateSubtaskFilterFromIndices @0x10041ae1e: sim not compared.
 
+## Second pass
+
+- CProjectile::HandleEvent(CTowerRemovedEvent) @0x100419ecc: changed. `towers.remove_tower` and `fs_actions.cpp
+  remove_tower` now terminate a TerminateOnTowerRemoved projectile of the removed tower with
+  `projectiles.terminate` / `proj_terminate` (the terminate tasks run), after the scan that gives every projectile of
+  the tower its GoneTower.
+- CBloonManager::GetStrongestBloon(pos, r) @0x100107fbe (Strong target mode) and BloonCompare_StrengthThenDistance
+  @0x100109525, read whole: the RBE-sorted overflow list first (its first passing node is the best, no compare), then
+  the window cells (the GetFirstBloon window) x outer, y inner; a node that beats the best (higher RBE; equal RBE:
+  smaller live distToEnd) and passes (+0x2fc / +0x2f8 / +0x2f9, `(HitAddon + r)^2 >= d^2`, the filter) becomes the
+  best and ends the cell. Changed: the sim took the global maximum over the in-range rows; now
+  `targeting.scan_strength_window`, `ccore.cpp target_scan` (code 3 with the keys and window) and `fs_targeting.cpp
+  scan_strength_window`.
+- CBaseTower::FireCounterReached @0x1002b330c: its fields are read by CTowerFactory::Create (out_portA/0x10009f5e0.c)
+  from `SlotsToFireEveryNShots` (+0x300) and `NumberOfShotsToFire` (+0x318); no file in `game_data` has either key:
+  not reachable in 6.24 data.
+- CProjectile::HandleEvent(CRoundStartedEvent) @0x100419fd2: no key of CWeaponFactory::ReadTask's projectile block
+  writes +0x29c (ctor -1): not reachable in 6.24 data.
+- `tower+0x186`: CTowerFactory::Create reads it from `FireWeaponAndDestroy` (+0x186); 17 tower files set it, among
+  them `TrackPower_RedHotSpikes.tower`. The sim fires a placed power's tasks at activation through a transient tower
+  (`match/powers.py _fire_power_tasks`); against the game's ProcessWeapon (+0x186: Fire first) and the removal in
+  CBaseTower::Process, the tick and the order among the towers were not compared. Open.
+
 ## Not reached in this pass
 
 CTowerManager (21 rows) and the bot towers' task / status classes: not read.

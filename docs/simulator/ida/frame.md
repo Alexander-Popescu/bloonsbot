@@ -174,8 +174,8 @@ Strong for a tower weapon is the global maximum over the in-range rows (`find_ta
 C++ `target_scan` code 3), not the strength-grid scan; `scan_strength_grid` (`targeting.py:552`, windowless) serves
 only the aircraft (`engine/aircraft.py:590, 751`, `fs_aircraft.cpp:254`). The two pick different bloons only among
 equal file RBE whose distance order changed after `RebuildGrid` in the same tick (tasks phase: MoveToPath,
-Distraction, Tornado), as ES §4.2 notes. Open, not changed in this pass (needs a windowed strength scan in
-`targeting.py`, `ccore.cpp target_scan` and the full engine).
+Distraction, Tornado), as ES §4.2 notes. Changed in port A: Strong now runs the windowed strength scan
+(`targeting.scan_strength_window`, `ccore.cpp target_scan` code 3, `fs_targeting.cpp scan_strength_window`).
 
 ## 4. The Monkey Sub case (DUDOPGU, defender slot 1, ticks 11300-12000)
 

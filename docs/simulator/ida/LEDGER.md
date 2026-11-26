@@ -10,8 +10,8 @@ Status: `verified` = the function's address is named in `docs/simulator/ida/*.md
 
 | status | functions | bytes |
 |---|---:|---:|
-| verified | 409 | 204402 |
-| modelled-unverified | 907 | 189262 |
+| verified | 410 | 204440 |
+| modelled-unverified | 906 | 189224 |
 | not-modelled | 203 | 39316 |
 | not-gameplay | 63 | 11700 |
 | all | 1582 | 444680 |
@@ -56,7 +56,7 @@ Classes by bytes of `modelled-unverified` + `not-modelled`. First the classes th
 | 15 | CWeapon | yes | 318 | 24 / 5965 | 1 / 318 | 0 / 0 | 5 / 874 |
 | 16 | CWeaponTaskManager | yes | 1273 | 5 / 1260 | 6 / 1273 | 0 / 0 | 3 / 240 |
 | 17 | CUpgradeFactory | yes | 1562 | 0 / 0 | 0 / 0 | 4 / 1562 | 0 / 0 |
-| 18 | CProjectile | yes | 545 | 17 / 5001 | 5 / 545 | 0 / 0 | 2 / 344 |
+| 18 | CProjectile | yes | 507 | 18 / 5039 | 4 / 507 | 0 / 0 | 2 / 344 |
 | 19 | CWeaponTask | yes | 966 | 11 / 393 | 4 / 966 | 0 / 0 | 0 / 0 |
 | 20 | CAircraft | yes | 1335 | 13 / 7463 | 15 / 1335 | 0 / 0 | 0 / 0 |
 | 21 | CLaunchAircraftTask | yes | 1258 | 2 / 1427 | 4 / 1258 | 0 / 0 | 0 / 0 |
