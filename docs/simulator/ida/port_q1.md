@@ -245,5 +245,11 @@ not reachable, except these two (6 rows):
 - CGameRuleFactory::GetInfo @0x100086656: the name without its folder and `.mode`; a name in the map at
   `(game system pointers +0x168) + 0xa0` -> CBaseFactory<SGameRulesInfo>::GetInfo with that map's JSON object; else
   the file. Caller CGame::LoadRules @0x100214cda (every name of the packet's mode list, then Construct of the last;
-  the packet's AdditionalRules object when present). The sim reads only the files (`data.rules`). What fills the
-  map at +0x168 + 0xa0 is not traced.
+  the packet's AdditionalRules object when present). Game system pointers +0x168 is the CRuleSetDataList (the 22nd
+  argument of CGameSystemPointers::CGameSystemPointers @0x1000c3b7e). Its map +0xa0 is filled by
+  CRuleSetDataList::LoadRules @0x1001cbbdc (called from CRuleSetDataList::Create @0x1001ca380 for a ruleset's rule
+  names): the server's `NKSKUSettings` data `settings.gameRules`, an array of {`name`, `rules`}, the `rules` object
+  of the entry whose name matches (CheckForRulesUpdate @0x1001cc5da compares its md5). So the server can replace a
+  mode file's content by name. The sim reads only the files (`data.rules`). The downloaded skusettings is a
+  DGDATA-encrypted file outside the repository (REPLAY_FORMAT.md); whether its `gameRules` names a 6.24 arena mode
+  is not known here.
