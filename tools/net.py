@@ -175,16 +175,17 @@ def mapcheck(part: int, of: int, games: int) -> None:
     (OUT / f"mapcheck_{part}.json").write_text(json.dumps({"games": res, "counts": counts}, indent=1))
 
 
-def collect(games: range, workers: int, minutes: float, out: Path, weights: str | None) -> None:
-    """``net_lib.data.run_one`` for the games not stored yet on ``workers`` processes, one shared queue in game
-    order; no game started after ``minutes``, no passive game within ``PASSIVE_SECONDS`` of the 14 minutes of a
-    ``bg.py`` run; then the store's totals."""
+def collect(games: range, workers: int, minutes: float, out: Path, weights: str | None, passive: bool) -> None:
+    """``net_lib.data.run_one`` for the games not stored yet (``passive``: only the passive ones) on ``workers``
+    processes, one shared queue, the passive games first; no game started after ``minutes``, no passive game within
+    ``PASSIVE_SECONDS`` of the 14 minutes of a ``bg.py`` run; then the store's totals."""
     import multiprocessing as mp
 
-    from net_lib.data import load, run_one
+    from net_lib.data import is_passive, load, run_one
 
     t0 = time.time()
-    todo = [g for g in games if not (out / f"g{g:05d}.npz").exists()]
+    todo = sorted((g for g in games if not (out / f"g{g:05d}.npz").exists() and (is_passive(g) or not passive)),
+                  key=lambda g: (not is_passive(g), g))  # the long games first
     with mp.get_context("spawn").Pool(workers) as pool:
         for _ in pool.imap_unordered(run_one, [(g, str(out), weights, t0 + 60 * minutes, t0 + 830) for g in todo]):
             pass
@@ -374,6 +375,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
                                     "deaths"))
     ap.add_argument("--other", action="store_true", help="gate: 10 other maps")
+    ap.add_argument("--passive", action="store_true", help="collect: only the passive games of the range")
     ap.add_argument("--start", type=int, default=0, help="collect: the first game of the schedule")
     ap.add_argument("trace", nargs="?", default=None)
     ap.add_argument("--games", type=int, default=None)
@@ -416,7 +418,7 @@ def main(argv: list[str]) -> int:
             p = subprocess.run(V.game_cmd(ROOT, "tools/net.py", *argv), env=V.game_env(), check=False)
             return p.returncode
         if a.cmd == "collect":
-            collect(range(a.start, a.games or 5000), a.workers, a.minutes, OUT / a.dir, a.weights)
+            collect(range(a.start, a.games or 5000), a.workers, a.minutes, OUT / a.dir, a.weights, a.passive)
         elif a.cmd == "gate":
             gate(a.weights, a.workers, a.minutes, a.other)
         elif a.cmd == "deaths":
