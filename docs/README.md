@@ -14,6 +14,11 @@ measured on the round ladder (`tools/ladder.py run`, `table`). The archived line
 The bot's loadout is Banana Farm, Bloon Chipper, Monkey Apprentice on every map (`league.game.BOT_TOWERS`); it
 holds no tower aimed or positioned by hand (Dartling Gun, Mortar, HeliPilot).
 
+The league loop (`tools/league.py loop init | step | table | plan`, code `tools/league_lib/loop.py`) mutates the
+bot's parameters (`tools/league_lib/params.json`) and plays the children against scripts
+(`tools/league_lib/seed_league.json`) in the arena (`tools/league_lib/arena.py`); its runs are under
+`game_data/league_loop/`.
+
 Kept as archive, not deleted, moved or pruned: the old worktrees under `wt/`, the old
 branches, and the ladder result folders under `game_data/league/ladder/`.
 
