@@ -599,6 +599,30 @@ def bleed_report(seen: dict) -> list[str]:
     return out
 
 
+def streamed(g, plan, upto: int) -> dict:
+    """``--stream-to R``: ``plan`` in one stream game from the match's start to round ``upto``'s end (the start of
+    round ``upto`` + 1): our plan and the reaction as in the value games (``Game.fwd``), he the eco peer every round
+    (``Game.eco_step`` his plan, his own defence; no rush). Its ``plan.economy`` there (no credit), the tick, our
+    lives lost, each economy item done with the tick it was first seen done (checked after every ``CHUNK`` call)."""
+    from bloonsim.decision_core import plan as P
+
+    from ladder_lib import search as S
+
+    lives0, line = int(g.start.lives(S.ME)), dict(dropped=set(), hush=-1)
+    r, seen = g.play(g.start.clone(), 1, plan, True, line=line), {}
+    while not r.over and int(r.round) <= upto:
+        m = int(r.round) + 1
+        kw = dict(steps=plan, line=line, rival=(P.Plan(g.eco_step(r, S.HIM), ()), True), until_round=m)
+        while not r.over and int(r.round) < m:
+            r = g.fwd(r, S.CHUNK, **kw)
+            for i in range(len(plan.economy)):
+                if i not in seen and P.done(plan, i, r.state, S.ME, line["dropped"]):
+                    seen[i] = int(r.tick)
+    return dict(eco=round(g.eco(r), 1), tick=int(r.tick), round=int(r.round), lost=lives0 - int(r.lives(S.ME)),
+                dead=bool(r.over), bought=[(P.words(plan, i), t) for i, t in sorted(seen.items(), key=lambda x: x[1])],
+                items=len(plan.economy), terms=g.terms(r))
+
+
 def task(job: tuple) -> dict:
     """One map side: its plans' values, (name, value, plan words, seconds, forks, games) each, or the exception."""
     from bloonsim.decision_core import react as R
@@ -606,7 +630,7 @@ def task(job: tuple) -> dict:
     import plan_vs_pros as PV
     from ladder_lib import search as S
 
-    mp, side, shape, where, profile, k, prefix, why, seed, mirror, bleed, jit, files, flat, pt = job
+    mp, side, shape, where, profile, k, prefix, why, seed, mirror, bleed, jit, files, flat, pt, st = job
     out = {"map": mp, "side": side, "k": k, "plans": []}
     try:
         t0 = time.perf_counter()
@@ -654,10 +678,20 @@ def task(job: tuple) -> dict:
         if jit:  # K = 1: the prefix (named win) and P2; K > 1: prefix+2; each with its variants
             plans = jitter(g, {"prefix+2": plans["prefix+2"]} if k > 1 else
                            {**({"win": pre} if pre is not None else {}), "P2": fixed(g)["P2"]})
-        if pt:  # P2e, P2, S1 (--shape) and each --plans plan, each with the search's last-stage variants (nudges)
-            base = {"P2e": fixed(g)["P2e"], "P2": fixed(g)["P2"], **{n: p for n, p in plans.items() if n not in fixed(g)}}
+        if pt or st:  # P2e, P2 (not with st), S1 (--shape) and each --plans plan, each with the search's nudges
+            base = {"P2e": fixed(g)["P2e"], **({} if st else {"P2": fixed(g)["P2"]}),
+                    **{n: p for n, p in plans.items() if n not in fixed(g)}}
             plans = {f"{n}{w}": q for n, p in base.items()
                      for w, q in zip(("", "+2x", "-2x", "+2y", "-2y"), [p, *S.nudges(g, p)])}
+        if st:  # one stream game per plan to round st's end, no value games
+            out["stream"] = []
+            for name, p in plans.items():
+                t = time.perf_counter()
+                out["stream"].append(dict(name=name, words=S.words(p), **streamed(g, p, st),
+                                          s=round(time.perf_counter() - t, 1)))
+                print(f"STREAM {name} {out['stream'][-1]['eco']:.0f} ({out['stream'][-1]['s']} s)", file=sys.stderr,
+                      flush=True)
+            return out
         info: list = []
         traced(S, info, flat)
         if pt:
@@ -864,6 +898,9 @@ def main() -> int:
     ap.add_argument("--parts", action="store_true", help="K = 1: P2e, P2, S1 (with --shape) and each --plans plan with the search's 4 "
                     "nudged variants; per game the economy reading in its terms, the credit, our purchases and "
                     "sends marked plan (P) or reaction (R), his sends (parted())")
+    ap.add_argument("--stream-to", type=int, default=0, metavar="R", help="K = 1: P2e, S1 (with --shape) and each "
+                    "--plans plan with the 4 nudged variants, each valued by ONE stream game to round R's end "
+                    "(streamed()): plan.economy there, no credit, no rush game")
     ap.add_argument("--out", default=None, help="also write everything printed (and errors) to this file")
     a = ap.parse_args()
     if a.out:
@@ -890,7 +927,7 @@ def main() -> int:
         return rush(g, fixed(g)["P2"], a.rush)
     dump = []
     jobs = [(m, s, a.shape, a.apprentice, a.profile, a.k, a.prefix, a.why, a.seed, a.mirror, a.bleed, a.jitter,
-             a.plans, a.flat, a.parts)
+             a.plans, a.flat, a.parts, a.stream_to)
             for m in maps for s in a.side if PV.seats(m, s)]
     by, _nrec, fail = SF.recorded_rounds()
     print(f"{len(jobs)} map sides: " + " ".join(f"{m}:{s}" for m, s, *_ in jobs), flush=True)
@@ -913,6 +950,17 @@ def main() -> int:
             if res.get("error"):
                 print(res["error"], flush=True)
                 rows.append(f"| {mp} {side} | - | ERROR | - | - | - | - | - | - | - | - | - | - |")
+            st = res.get("stream") or []
+            for x in st:
+                print(f"STREAM ({x['name']}) {x['eco']:.0f} at t{x['tick']} r{x['round']}, {x['lost']} lost"
+                      f"{' DEAD' if x['dead'] else ''}, {len(x['bought'])} of {x['items']} economy items done "
+                      f"{x['bought']}; {x['terms']}; {x['s']} s; {x['words']}", flush=True)
+            groups: dict = {}
+            for x in st:
+                groups.setdefault(re.sub(r"[+-]2[xy]$", "", x["name"]), []).append(x["eco"])
+            for n, vs in groups.items():
+                print(f"STREAM {n}: own {vs[0]:.0f}, variants {', '.join(f'{v:.0f}' for v in vs[1:])}, mean "
+                      f"{sum(vs) / len(vs):.0f}, range {max(vs) - min(vs):.0f}", flush=True)
             for name, v, words, secs, forks, games in res["plans"]:
                 dump.append({"side": f"{mp} {side}", "plan": name, "value": v, "forks": forks, "games": games})
                 print(f"({name}) {v:.0f} {words}; {secs} s, {forks} forks", flush=True)
