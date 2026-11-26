@@ -30,3 +30,45 @@ produces the same game state for every value the 6.24 data holds.
   MoneyMultiplier * b > CopyCap` else `b * MoneyMultiplier`; `NeverReduce` (+0x211) and own base income `> new` keeps
   the own income, else `SetIncome(new)` @0x10024ed42 (no clamp). Sim `eco_income_change` step 5 and TT_PW_INCOME's
   copy branch: equal (the opponent's income as the caster's mirror holds it: `_mirror_income`, the net-tick value).
+
+## Sabotage and economy power tasks
+
+- CAddCashMultTask (Eco Choke, Eco Nerf): ctor @0x100152516 (DurationRound +0x1d8 = 0, DurationTime +0x1e8 = 0, end
+  round +0x1f8 = 0, elapsed +0x208 = 0, Multiplier +0x218 = 1.0, source mask +0x228 = 0, profile game +0x240 = 0),
+  forwarder @0x100152628, Clone @0x100152e28 (field copy). FireAt @0x100152bfa: the profile of `screen + 0x1050 + 8 *
+  profile+0x9c` (the task's own game: on the victim's client the victim) gets `AddMoneyMult(mask, Multiplier)`.
+  Process @0x100152cd0: `elapsed += dt`; DurationTime > 0 and `elapsed >= DurationTime` -> Terminate (vtable +0x1b0);
+  then end round > 0 and round == end round -> Terminate. Terminate @0x100152d98: RestoreIncome @0x100152db4
+  (`RemoveMoneyMult(mask, Multiplier)`), +0xf0 = 1. Eco Choke: mask = 0xffff without SellTower, Task, Tax, PerPop,
+  PerLeak, so IncomeTick (the income payout), FarmCollectable (bananas, bank withdrawals) and PerRound (the round-end
+  bonus) are multiplied by 0.0 for 5.5 s from the task's arrival on the victim's field; Eco Nerf: every source x0.5
+  for 12 s. Sim `engine/tasks/powers_sabotage.py sabotage_profile_task` / `live_sabotage_profile_task` /
+  `money_multiplier`, `cpp/full/fs_powers.cpp pw_process_live` / `pw_money_mult`: equal. Not reachable: a task with
+  both DurationTime and DurationRound ending on the same Process calls Terminate twice (RemoveMoneyMult twice); no
+  6.24 AddCashMult sets DurationRound.
+- CGiveCashForLeaksTask (Salted Wounds): ctor @0x1001029b6 (DurationLeaks +0x1f8 = 0, DurationTime +0x208 = 1.0,
+  DurationRound +0x218 = 0, MoneyPerLeak +0x228, MoneyPerRBE +0x238, MoneyCap +0x248, money given +0x258,
+  IncomePerLeak +0x268, IncomePerRBE +0x278, IncomeCap +0x288, income given +0x298 all 0, reporter +0x2b8 = 0, batch
+  leaks +0x2bc, batch RBE +0x2cc = 0, report timer +0x2dc = 1.0, elapsed +0x2e0 = 0, end round +0x2e4 = 0, total
+  leaks +0x2f4 = 0), forwarder @0x100102c80, copy ctor @0x1001039fc (every field copied), Clone @0x10010374a.
+  FireAt @0x100103078: payer game +0x2a8 = `screen+0x1050[1 - profile+0x9c]`, own +0x2b0 = `screen+0x1050[profile+
+  0x9c]`; reporter = (`screen+0x308` == profile+0x9c): subscribes CBloonEscapedEvent of its own game, else network
+  event 63. Process @0x1001031b4: `elapsed += dt`; the reporter: `timer -= dt`, `timer < 0` -> timer = 1.0, event 63
+  (batch leaks, batch RBE), batch = 0, TryTerminate. TryTerminate @0x1001032c8: DurationLeaks > 0 and total >=
+  DurationLeaks; DurationTime > 0 and elapsed >= DurationTime; end round > 0 and round == end round (each -> Terminate).
+  HandleEvent(CBloonEscapedEvent) @0x100103626: total += 1, batch += 1, batch RBE += GetTrueRBE. HandleEvent(event 63)
+  @0x1001033ae: `money = (0.0 + f32(MoneyPerLeak * (float)leaks)) + f32(MoneyPerRBE * (float)rbe)`, MoneyCap > 0 and
+  `given + money > cap` -> `money = f32(cap - given)`; income the same with the Income keys; `AddMoney(money, PerLeak)`
+  to the payer game's profile; its base income `+= inc` (no clamp); given += f32(...); TryTerminate. Salted Wounds:
+  +10 income per leaked RBE of the victim, at most +100, for 25 s. Sim `engine/tasks/powers_economy.py
+  give_cash_for_leaks` / `live_cash_for_leaks` / `on_bloon_escaped` / `_on_leak_message`, `fs_powers.cpp` TT_PW_CFL:
+  equal (the sim skips the AddMoney of 0, which changes nothing).
+- CIncomeTax (`Tax.power`, Category Card: Battle Cards only, no arena loadout holds it): ctor @0x10068a5c2 (queued
+  count +0x1e8 = 0, amount +0x1f0 = 0.0, +0x210 = 0, games +0x218 / +0x220 = 0), forwarder @0x10068a666, Clone
+  @0x10068aa7a, FireAt @0x10068a670 (other game +0x218 = `screen+0x1050[profile+0x9c == 0]`, own +0x220; queued count
+  = the number of IncomeTax tasks in the own game's task manager - 1; subscribes CCashBonusGiven of the own game when
+  it is the local one, else of the other), HandleEvent(CCashBonusGiven) @0x10068a888 (count > 0 -> count - 1; else
+  `amount = GetBaseIncome(own)`, `AddMoney(other, amount, Tax)`, `RemoveMoney(own, amount)`, CTaxEffectEvent x2,
+  Terminate): the taxed player pays one income payout's base income to the opponent at its next payout. The sim has
+  no IncomeTax task (`engine/tasks` registers none; an unknown type is reported unimplemented). Not reachable in an
+  arena match, not ported.
