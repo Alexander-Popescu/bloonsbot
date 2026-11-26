@@ -960,6 +960,7 @@ struct Side {
     // [package 2] SideState.homing: bloon id -> ids of the Target projectiles observing it (insertion order; an entry is
     // removed by the bloon's event, engine.projectiles.homing_event)
     std::vector<std::pair<i64, std::vector<i64>>> homing;
+    std::vector<MaskMod> mask_mods;  // [redeploy] SideState.mask_mods (CMapMask modifier list)
     Grid grid;  // scratch
     Tower* tower(i64 id) {
         for (auto& t : towers)

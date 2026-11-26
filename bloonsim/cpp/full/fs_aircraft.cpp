@@ -8,8 +8,9 @@
 // fs_weapons.cpp. State: fs_aircraft.h (Tower::air, TowerSpec::air, Player cursor).
 //
 // [package 6+] LaunchAircraft and the launched planes (Phoenix, Supply Drop, Aircraft Carrier: engine.aircraft.launch,
-// curve flight, custom paths), the Duration / TerminateAtEndOfPath / no-target removals, the RedeployTower flight mode
-// (reported unimplemented, a zero move) and the RedeployTower task (binary_only). An aircraft removal (a Sniper x/4
+// curve flight, custom paths), the Duration / TerminateAtEndOfPath / no-target removals, [redeploy] the RedeployTower
+// flight (redeploy_motion, the "redeploy" command, air_on_remove; docs/simulator/ida/redeploy.md) and the RedeployTower
+// task (binary_only: its FireAt is the owner's selection screen, the command). An aircraft removal (a Sniper x/4
 // sale with its Supply Drop alive) is native, including a pending RandomFire, which keeps its removed plane as the user
 // tower (ColTask::user_tower), and status-applying projectiles, which read the shared GoneTower (fs_actions.cpp
 // remove_tower; cpp_resync_b.md B-11; pinned by tests/fast/test_aircraft_launched.py
@@ -20,10 +21,11 @@
 namespace fs {
 
 namespace KAIR {
-int air, rotates_to_target, AircraftSpeed, launched, LaunchAircraft, redeploy_mode;
+int air, rotates_to_target, AircraftSpeed, launched, LaunchAircraft, redeploy_mode, can_upgrade;
 }
 
 void init_keys_air() {
+    KAIR::can_upgrade = intern("can_upgrade");
     KAIR::air = intern("air");
     KAIR::rotates_to_target = intern("rotates_to_target");
     KAIR::AircraftSpeed = intern("AircraftSpeed");
@@ -595,6 +597,108 @@ static void follow_path(Ctx& c, Side& side, Tower& a, AirSt& st, const TowerSpec
     else off_path(a, st, ts, *path, ox, oy);
 }
 
+// ---- [redeploy] the RedeployTower flight (aircraft._redeploy_motion, tower_moved, on_remove, redeploy) ----
+static const double REDEPLOY_WAIT = 0.30000001192092896;  // 0x3e99999a
+static const i64 MASK_BLOCK_BIT = 1;
+
+static void remove_mask_mod(Side& side, const AirSt& st) {  // aircraft._remove_mask_mod
+    if (!st.has_mod) return;
+    for (size_t i = 0; i < side.mask_mods.size(); i++)
+        if (side.mask_mods[i] == st.mod) { side.mask_mods.erase(side.mask_mods.begin() + (long)i); return; }
+}
+
+static void set_can_upgrade(Tower& t, bool v) { dset(t.flags, KAIR::can_upgrade, Val::bo(v)); }
+
+bool air_can_upgrade_flag(const Data& d, const Tower& t) {
+    const Val* v = dget(t.flags, KAIR::can_upgrade);
+    if (v) return v->truthy();
+    const TowerDefA* td = d.act.tower(t.type_name);
+    return t.kind != K2::k_subtower && td && !td->combos.empty();  // 0 on a CreateTower tower
+}
+
+// aircraft.tower_moved: CTowerMovedEvent (moved flag) -> modifiers.on_tower_moved, the tower's aircraft GeneratePath
+static void tower_moved(Ctx& c, Side& side, i64 tid) {
+    on_tower_moved(c, side, tid);
+    Tower* t = side.tower(tid);
+    if (!t) return;
+    for (i64 cid : t->children) {
+        Tower* ch = side.tower(cid);
+        if (!ch || ch->kind != K2::k_aircraft || !ch->air.present || ch->air.custom_path) continue;
+        ch->air.cx = f32(t->x);
+        ch->air.cy = f32(t->y);
+        ch->air.has_path = true;
+    }
+}
+
+// aircraft._redeploy_motion (UpdateMotion mode 0x10, 0x10029e783-0x10029ec80): the generic move's goal vector
+static void redeploy_motion(Ctx& c, Side& side, Tower& a, AirSt& st, double* vx, double* vy) {
+    *vx = 0.0;
+    *vy = 0.0;
+    if (st.waiting) {
+        st.wait = f32(st.wait - DT);
+        if (st.wait <= 0.0) st.waiting = false;
+        return;
+    }
+    Tower* t = side.tower(st.carry_id);
+    if (st.carrying) {
+        *vx = f32(st.dropx - a.x);
+        *vy = f32(st.dropy - a.y);
+        if (f32(f32(*vx * *vx) + f32(*vy * *vy)) < PATROL_REACHED_D2) {
+            st.carrying = false;
+            st.mode = st.prev_mode;
+            if (t) {
+                remove_mask_mod(side, st);
+                st.has_mod = false;
+                t->x = st.dropx;
+                t->y = st.dropy;
+                t->enabled = true;
+                set_can_upgrade(*t, st.saved_flag);
+                tower_moved(c, side, t->id);
+            }
+        }
+        return;
+    }
+    if (!t) return;
+    *vx = f32(t->x - a.x);
+    *vy = f32(t->y - a.y);
+    if (f32(f32(*vx * *vx) + f32(*vy * *vy)) < PATROL_REACHED_D2) {
+        if (air_can_place(c, side, *t, st.dropx, st.dropy)) {
+            st.carrying = st.waiting = true;
+            st.wait = REDEPLOY_WAIT;
+            bool ur = false;
+            double r = 0.0, w = 0.0, h = 0.0;
+            air_footprint(c, *t, &ur, &r, &w, &h);
+            MaskMod m;
+            m.circle = ur;
+            m.cx = st.dropx;
+            m.cy = st.dropy;
+            m.a = f32(ur ? r : w);
+            m.b = ur ? 0.0 : f32(h);
+            m.flags = MASK_BLOCK_BIT;
+            st.mod = m;
+            st.has_mod = true;
+            side.mask_mods.push_back(m);
+            t->enabled = false;
+        } else {
+            st.mode = st.prev_mode;
+            set_can_upgrade(*t, st.saved_flag);
+        }
+    }
+}
+
+void air_on_remove(Side& side, const Tower& a) {  // aircraft.on_remove (CAircraft::OnRemove @0x10029e1ce)
+    const AirSt& st = a.air;
+    if (!st.present || st.mode != AM_REDEPLOY || !st.carrying) return;
+    Tower* t = side.tower(st.carry_id);
+    if (t) {
+        t->x = st.dropx;
+        t->y = st.dropy;
+        t->enabled = true;
+        set_can_upgrade(*t, st.saved_flag);
+    }
+    remove_mask_mod(side, st);
+}
+
 // aircraft.update_motion (CAircraft::Process tail + UpdateMotion @0x10029e2dc)
 static void update_motion(Ctx& c, Side& side, Tower& a, const TowerSpec& ts) {
     AirSt& st = a.air;
@@ -639,9 +743,9 @@ static void update_motion(Ctx& c, Side& side, Tower& a, const TowerSpec& ts) {
         }
         avoid_other_aircraft(side, a);
     } else if (mode == AM_REDEPLOY) {
-        // [package 6+] not modelled by the reference: reported, avoidance, then the generic move with v = (0, 0)
-        c.report(K::unimplemented, KAIR::redeploy_mode);
+        redeploy_motion(c, side, a, st, &vx, &vy);
         avoid_other_aircraft(side, a);
+        if (st.mode == AM_FOLLOW_PATH) return;  // restored FollowPath: no generic move (0x10029eb08)
     }
     generic_move(side, a, st, ts, vx, vy);
 }
@@ -1086,16 +1190,83 @@ bool air_tower_command(Ctx& c, const PendingAction& a, Tower& t, ActionRes* out)
         if (ch && ch->kind == K2::k_aircraft) { plane = ch; break; }
     }
     const std::string& cmd = str_of(a.str_arg);
-    bool known = cmd == "flight_mode" || cmd == "move_target" || cmd == "patrol" || cmd == "flight_path";
+    bool known = cmd == "flight_mode" || cmd == "move_target" || cmd == "patrol" || cmd == "flight_path" ||
+                 cmd == "redeploy";
     if (!plane || !plane->air.present || !known) return false;
     AirSt& st = plane->air;
     const TowerSpec& ts = spec_of(c.s, *plane);
     PyObject* act = PyObject_GetAttrString(a.obj, "action");
     PyObject* args0 = act ? PyObject_GetAttrString(act, "args") : nullptr;
+    PyObject* tgt0 = act ? PyObject_GetAttrString(act, "target_tower_id") : nullptr;  // [redeploy]
     Py_XDECREF(act);
     PyObject* args = args0 ? PySequence_Tuple(args0) : nullptr;
     Py_XDECREF(args0);
     if (!args) { PyErr_Clear(); args = PyTuple_New(0); }
+    bool has_tgt = false;
+    i64 tgt = 0;
+    if (tgt0 && tgt0 != Py_None) {
+        long long v = PyLong_AsLongLong(tgt0);
+        if (v == -1 && PyErr_Occurred()) PyErr_Clear();
+        else { has_tgt = true; tgt = v; }
+    }
+    if (!tgt0) PyErr_Clear();
+    Py_XDECREF(tgt0);
+    if (cmd == "redeploy") {  // [redeploy] subtowers.tower_command -> aircraft.redeploy
+        double x, y;
+        int why = -1;
+        if (!arg_float(args, 0, &x) || !arg_float(args, 1, &y)) why = KA::R_INVALID_ARGUMENT;
+        Py_DECREF(args);
+        i64 slot = -1;
+        if (why < 0) {
+            for (size_t i = 0; i < ts.weapons.size() && slot < 0; i++) {  // aircraft.redeploy_slot
+                const WeaponSpec* w = ts.weapons[i].get();
+                if (!w || !w->manually_fired) continue;
+                for (const TaskNode& n : w->tasks)
+                    if (n.type_name == KA::RedeployTower) { slot = (i64)i; break; }
+            }
+            int p = (int)a.player;
+            if (slot < 0) why = KA::R_NO_ABILITY;
+            else if (pw_ui_disabled(c.s, p, PWF_ABILITIES) || stat_truthy(c.s.players[(size_t)p].stats, KA::abilities_blocked))
+                why = KA::R_ABILITIES_BLOCKED;
+            else if (!plane->enabled || !ability_ready_c(*plane, slot)) why = KA::R_ABILITY_NOT_READY;
+        }
+        Tower* t = (why < 0 && has_tgt) ? side.tower(tgt) : nullptr;
+        if (why < 0) {
+            static const int k_village = intern("MonkeyVillage"), k_farm = intern("BananaFarm"),
+                             k_super = intern("SuperMonkey");
+            if (!t || t->owner != plane->owner || (t->kind != K2::k_tower && t->kind != K2::k_subtower)) {
+                why = KA::R_INVALID_ARGUMENT;
+            } else {
+                i64 p1 = 0;  // TowerState.p1: upgrade_seq.count(0)
+                for (auto u : t->upgrade_seq) p1 += u == 0 ? 1 : 0;
+                if (t->type_name == k_village || t->type_name == k_farm || (t->type_name == k_super && p1 >= 4))
+                    why = KA::R_INVALID_ARGUMENT;  // aircraft.REDEPLOY_EXCLUDED
+                else if (!air_can_place(c, side, *t, f32(x), f32(y)))
+                    why = KA::R_INVALID_ARGUMENT;
+            }
+        }
+        if (why >= 0) {
+            *out = make_result(c, a, false, why);
+            return true;
+        }
+        WeaponSt& ws = plane->weapons[(size_t)slot];
+        ws.phase = WP_COOLDOWN;  // CWeapon::EnterCooldown
+        ws.timer = 0.0;
+        st.prev_mode = st.mode;
+        st.carry_id = t->id;
+        st.dropx = f32(x);
+        st.dropy = f32(y);
+        st.carrying = st.waiting = false;
+        st.wait = 0.0;
+        st.has_mod = false;
+        st.saved_flag = true;
+        st.mode = AM_REDEPLOY;  // set_flight_mode(REDEPLOY): the pursuit target is kept, +0x146 saved and cleared
+        st.saved_flag = air_can_upgrade_flag(c.d, *t);
+        set_can_upgrade(*t, false);
+        *out = make_result(c, a, true, -1);
+        out->info.push_back(KV{KA::tower_id, Val::in(a.tower_id)});
+        return true;
+    }
     int err = 0;  // 0 ok, 1 "mode", 2 "args"
     if (cmd == "flight_mode") {
         if (PyTuple_Size(args) < 1) {
@@ -1122,7 +1293,12 @@ bool air_tower_command(Ctx& c, const PendingAction& a, Tower& t, ActionRes* out)
                 st.pax = plane->x; st.pay = plane->y; st.pbx = plane->x; st.pby = plane->y;
                 st.patrol_idx = 0;
                 st.mode = mode;
-                if (mode != AM_PURSUIT) st.has_pursuit = false;
+                if (mode != AM_PURSUIT && mode != AM_REDEPLOY) st.has_pursuit = false;
+                Tower* ct = mode == AM_REDEPLOY ? side.tower(st.carry_id) : nullptr;  // set_flight_mode
+                if (ct) {
+                    st.saved_flag = air_can_upgrade_flag(c.d, *ct);
+                    set_can_upgrade(*ct, false);
+                }
             }
         }
     } else if (cmd == "move_target") {
@@ -1377,9 +1553,21 @@ bool air_from(PyObject* o, Tower& t) {
     PyObject* f = PySequence_Fast(o, "air tuple");
     if (!f) return false;
     bool ok = false;
-    if (PySequence_Fast_GET_SIZE(f) == 22) {
+    if (PySequence_Fast_GET_SIZE(f) == 23) {
         PyObject** s = PySequence_Fast_ITEMS(f);
         AirSt& a = t.air;
+        {  // [redeploy] (carry_id, drop, carrying, waiting, wait, mask_mod | None, saved_flag)
+            Seq r(s[22]);
+            if (!r.ok() || r.size() != 7 || !a_i64(r[0], &a.carry_id) || !a_pair(r[1], &a.dropx, &a.dropy) ||
+                !a_bool(r[2], &a.carrying) || !a_bool(r[3], &a.waiting) || !a_f64(r[4], &a.wait) ||
+                !a_bool(r[6], &a.saved_flag)) {
+                Py_DECREF(f);
+                if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "air redeploy tuple");
+                return false;
+            }
+            a.has_mod = r[5] != Py_None;
+            if (a.has_mod && !mask_mod_from(r[5], &a.mod)) { Py_DECREF(f); return false; }
+        }
         PyObject* pf = PySequence_Fast(s[9], "patrol");
         ok = pf && PySequence_Fast_GET_SIZE(pf) == 2 && a_i64(s[0], &a.mode) && a_i64(s[1], &a.prev_mode) &&
              a_i64(s[2], &a.path_index) && a_bool(s[3], &a.on_path) && a_f64(s[4], &a.dist) &&
@@ -1411,12 +1599,38 @@ PyObject* air_to(const Tower& t) {
     if (!cv) return nullptr;
     PyObject* cp = custom_path_to(a);
     if (!cp) { Py_DECREF(cv); return nullptr; }
-    return Py_BuildValue("(LLLOd(dd)(dd)O(dd)((dd)(dd))LNOLN(dd)(dd)OdONN)", a.mode, a.prev_mode, a.path_index,
+    PyObject* mo = a.has_mod ? mask_mod_to(a.mod) : (Py_INCREF(Py_None), Py_None);
+    PyObject* rd = Py_BuildValue("(L(dd)OOdNO)", a.carry_id, a.dropx, a.dropy, a.carrying ? Py_True : Py_False,
+                                 a.waiting ? Py_True : Py_False, a.wait, mo, a.saved_flag ? Py_True : Py_False);
+    return Py_BuildValue("(LLLOd(dd)(dd)O(dd)((dd)(dd))LNOLN(dd)(dd)OdONNN)", a.mode, a.prev_mode, a.path_index,
                          a.on_path ? Py_True : Py_False, a.dist, a.vel_x, a.vel_y, a.cx, a.cy,
                          a.terminate_at_end ? Py_True : Py_False, a.mtx, a.mty, a.pax, a.pay, a.pbx, a.pby,
                          a.patrol_idx, opt_id(a.has_pursuit, a.pursuit), a.use_target_path ? Py_True : Py_False,
                          a.curve_idx, opt_id(a.has_curve_target, a.curve_target), a.jtx, a.jty, a.jdx, a.jdy,
-                         a.has_path ? Py_True : Py_False, a.elapsed, a.remove ? Py_True : Py_False, cv, cp);
+                         a.has_path ? Py_True : Py_False, a.elapsed, a.remove ? Py_True : Py_False, cv, cp, rd);
+}
+
+// [redeploy] data.mask modifier tuples
+bool mask_mod_from(PyObject* o, MaskMod* m) {
+    Seq t(o);
+    if (!t.ok() || t.size() < 5) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "mask modifier");
+        return false;
+    }
+    const char* k = PyUnicode_Check(t[0]) ? PyUnicode_AsUTF8(t[0]) : nullptr;
+    m->circle = k && std::string(k) == "circle";
+    if ((m->circle && t.size() != 5) || (!m->circle && t.size() != 6)) {
+        PyErr_SetString(PyExc_ValueError, "mask modifier");
+        return false;
+    }
+    if (!a_f64(t[1], &m->cx) || !a_f64(t[2], &m->cy) || !a_f64(t[3], &m->a)) return false;
+    if (!m->circle && !a_f64(t[4], &m->b)) return false;
+    return a_i64(t[t.size() - 1], &m->flags);
+}
+
+PyObject* mask_mod_to(const MaskMod& m) {
+    if (m.circle) return Py_BuildValue("(sdddL)", "circle", m.cx, m.cy, m.a, m.flags);
+    return Py_BuildValue("(sddddL)", "area", m.cx, m.cy, m.a, m.b, m.flags);
 }
 
 }  // namespace fs

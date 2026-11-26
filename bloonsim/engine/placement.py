@@ -51,22 +51,26 @@ def _out_of_bounds(fp: "Footprint", x: float, y: float, bounds: tuple[float, flo
     return (left < bounds[0]) or (top < bounds[2]) or (right >= bounds[1]) or (bottom >= bounds[3])
 
 
-def can_place(side: "SideState", gd: "GameData", map_name: str, type_name: str, x: float, y: float) -> PlacementCheck:
+def can_place(side: "SideState", gd: "GameData", map_name: str, type_name: str, x: float, y: float,
+              skip: int | None = None) -> PlacementCheck:
+    """``skip``: a placed tower left out of the overlap test (``CMap::CanPlaceTower(CBaseTower*)`` @0x1002273ce on a
+    standing tower: ``DoesTowerOverlap`` @0x10016cfa6 skips the tower itself; the RedeployTower pick-up)."""
     from bloonsim import constants as C
     from bloonsim.data import mask as M
 
     fp = footprint_of(gd, type_name)
     mask = gd.map(map_name).sides[side.map_side].mask
     bounds = (0.0, float(C.SIDE_WIDTH), 0.0, float(C.SIDE_HEIGHT))
-    if not M.mask_allows(mask, fp, x, y, bounds):
+    if not M.mask_allows(mask, fp, x, y, bounds, tuple(getattr(side, "mask_mods", ()))):
         bounds_tested = not fp.on_path and not (fp.on_land and fp.in_water) and not (fp.use_radius and fp.anywhere)
         if bounds_tested and _out_of_bounds(fp, x, y, bounds):
             return PlacementCheck(False, "bounds")
         return PlacementCheck(False, "mask")
-    return overlap_check(side, gd, type_name, x, y)
+    return overlap_check(side, gd, type_name, x, y, skip)
 
 
-def overlap_check(side: "SideState", gd: "GameData", type_name: str, x: float, y: float) -> PlacementCheck:
+def overlap_check(side: "SideState", gd: "GameData", type_name: str, x: float, y: float,
+                  skip: int | None = None) -> PlacementCheck:
     """The ``!DoesTowerOverlap`` part of :func:`can_place` alone (no mask test)."""
     from bloonsim.data import mask as M
     from bloonsim.engine.targeting import field_origin
@@ -74,7 +78,7 @@ def overlap_check(side: "SideState", gd: "GameData", type_name: str, x: float, y
     fp = footprint_of(gd, type_name)
     origin = field_origin(side)  # DoesTowerOverlap runs on world positions (float32 rounding)
     for t in side.towers.values():
-        if t.kind not in ("tower", "subtower") or t.owner != side.index:
+        if t.kind not in ("tower", "subtower") or t.owner != side.index or t.id == skip:
             continue
         if t.flags.get("sold"):
             # [sold-overlap] a tower sold earlier in this tick (remove flag set, removed in the TOWERS phase) blocks no
@@ -119,7 +123,7 @@ def near_route(segs: "tuple[tuple[float, float, float, float], ...]", x: float, 
 
 
 def track_power_mask_ok(gd: "GameData", map_name: str, map_side: str, tower_type: str, x: float, y: float, *,
-                        use_radius: bool = True, route_eps: float | None = None) -> bool:
+                        use_radius: bool = True, route_eps: float | None = None, mods: tuple = ()) -> bool:
     """Where a placed (track) power's tower may go, without the overlap test.
 
     * ``CMap::CanPlaceTower`` mask part: ``HitTest(PATH)`` over the tower's PlacementRadius circle (``use_radius``:
@@ -142,7 +146,7 @@ def track_power_mask_ok(gd: "GameData", map_name: str, map_side: str, tower_type
                          on_path=td.can_be_placed_on_path, anywhere=td.can_be_placed_anywhere,
                          can_be_overlapped=td.can_be_overlapped, use_radius=True,
                          radius=float(td.placement_radius), w=float(td.placement_w), h=float(td.placement_h))
-        if M.mask_allows(mask, fp, x, y):
+        if M.mask_allows(mask, fp, x, y, mods=mods):
             return True
     else:
         ix, iy = int(x), int(y)

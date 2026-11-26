@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from bloonsim.match.config import MatchConfig
 
 #: ABI of bloonsim/cpp/full this Python code calls; a stale build is ignored
-ABI = 23  # [portP7] the tower modifier task's persists (NumPersists) in its pack
+ABI = 24  # [redeploy] the side pack's mask modifiers, the AirState pack's redeploy tuple
 
 #: why ``lib`` is None ("" when the extension loaded)
 LOAD_ERROR = ""

@@ -910,7 +910,7 @@ def _do_command(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     fn = getattr(subtowers, "tower_command", None)
     if fn is None:
         raise NotImplementedError("WS4: engine.subtowers.tower_command")
-    reason = fn(ms, gd, ctx, sa.player, a.tower_id, a.command, a.args)
+    reason = fn(ms, gd, ctx, sa.player, a.tower_id, a.command, a.args, a.target_tower_id)
     if reason is not None:
         return reject(reason)
     return _ok(ctx, sa, tower_id=a.tower_id)

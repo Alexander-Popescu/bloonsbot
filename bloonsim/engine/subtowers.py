@@ -277,11 +277,12 @@ def create_subtower(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None
 
 
 def tower_command(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, tower_id: int, command: str,
-                  args: tuple[Any, ...] = ()) -> "RejectReason | None":
+                  args: tuple[Any, ...] = (), target_tower_id: int | None = None) -> "RejectReason | None":
     """``TowerCommand`` actions (None = accepted). [RE-AIR] Aircraft commands on a placed tower act on its first
     aircraft (+0x128[0], as ``CTowerUpgradeScreen_Phone::ChangeFlightMode`` @0x10066b396 does) or on an aircraft id:
     ``flight_mode <FollowPlayer|LockInPlace|Patrol|Pursuit|...>``, ``move_target x y``, ``patrol ax ay bx by``,
-    ``flight_path delta`` (``engine.aircraft.command``). Anything else (Chinook redeploy, ...) is UNSUPPORTED."""
+    ``flight_path delta`` (``engine.aircraft.command``), [redeploy] ``redeploy x y`` with ``target_tower_id`` the
+    tower to carry (``engine.aircraft.redeploy``). Anything else is UNSUPPORTED."""
     from bloonsim.engine import aircraft as air
     from bloonsim.match.actions import RejectReason
 
@@ -312,6 +313,20 @@ def tower_command(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: 
     plane = t if t.kind == "aircraft" else next(
         (c for cid in t.children if (c := side.towers.get(cid)) is not None and c.kind == "aircraft"), None)
     st = air.state(plane) if plane is not None else None
+    if command == "redeploy" and st is not None:
+        try:
+            x, y = float(args[0]), float(args[1])
+        except (IndexError, TypeError, ValueError):
+            return RejectReason.INVALID_ARGUMENT
+        from bloonsim.engine.tasks import powers_sabotage as _sab
+
+        # the ability button: Deactivated Abilities (CAbilityButton::Process @0x10033c2b8) / abilities_blocked
+        blocked = (_sab.ui_feature_disabled(ms, player, _sab.FEATURE_ABILITIES)
+                   or bool(ms.players[player].stats.get("abilities_blocked")))
+        why = air.redeploy(side, gd, plane, st, target_tower_id, x, y, blocked)
+        return None if why is None else {
+            "no_ability": RejectReason.NO_ABILITY, "blocked": RejectReason.ABILITIES_BLOCKED,
+            "not_ready": RejectReason.ABILITY_NOT_READY}.get(why, RejectReason.INVALID_ARGUMENT)
     if st is None or command not in ("flight_mode", "move_target", "patrol", "flight_path"):
         ctx.report_unimplemented(f"TowerCommand:{command}")
         return RejectReason.UNSUPPORTED
