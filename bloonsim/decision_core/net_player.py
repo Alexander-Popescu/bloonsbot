@@ -51,8 +51,8 @@ ON_ITS_WAY = 1 << 40
 
 
 class NetLivePlayer(PlanPlayer):
-    """Module docstring. ``weights``: an ``.npz`` of ``net_lib.mlp.MLP`` (loaded once; refused when its input or
-    move count is not ``Env``'s), None: random moves. ``checks`` False: the network's picks only."""
+    """Module docstring. ``weights``: an ``.npz`` of ``net_lib.mlp.MLP`` (loaded once; refused when its signature is
+    not ``Env.sig``), None: random moves. ``checks`` False: the network's picks only."""
 
     name = "net"
 
@@ -66,11 +66,8 @@ class NetLivePlayer(PlanPlayer):
             gd = load_game_data()
         self.env = Env(gd)
         self.weights, self.checks, self.uniform = weights, bool(checks), weights is None
-        n_in, n_out = self.env.n_obs, len(self.env.moves)
-        self.net = MLP.random(n_in, n_out, 1) if weights is None else MLP.load(weights)
-        shape = (self.net.w["w1"].shape[0], self.net.w["wp"].shape[1])
-        if shape != (n_in, n_out):
-            raise ValueError(f"weights {weights}: {shape[0]} inputs / {shape[1]} moves, Env has {n_in} / {n_out}")
+        self.net = MLP.random(self.env.n_obs, len(self.env.moves), 1) if weights is None else \
+            MLP.load(weights, self.env.sig)
         super().__init__(gd, **kw)
 
     def _reset_match(self) -> None:

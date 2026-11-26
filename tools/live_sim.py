@@ -827,6 +827,15 @@ def agree(weights: str, map_name: str, seed: int, rounds: int) -> None:
     from net_lib.env import NetPlayer
     from net_lib.play import play as net_play
 
+    if weights == "random":  # a random-weights file with the current signature (greedy picks, as a trained file's)
+        from ladder_lib.search import arena as _arena
+        from net_lib.env import Env
+        from net_lib.mlp import MLP
+
+        env = Env(_arena()[0])
+        weights = MLP.random(env.n_obs, len(env.moves), 7).save(
+            Path(__file__).resolve().parents[1] / "game_data" / "net_live" / "random.npz", env.sig)
+        print(f"agree: random weights written to {weights}")
     orig, shadow, n, same, diffs = NetPlayer.decide, {}, [0], [0], []
 
     def decide(self: Any, st: Any, tick: int) -> Any:
