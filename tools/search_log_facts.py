@@ -104,7 +104,7 @@ def main() -> int:
             for _p, ch, _r in parents[k]:
                 tags.setdefault(k, set()).add(ch[0])
         ranked = sorted(ks, key=lambda k: -val[k])
-        beam = ranked[:3] + [c for c in {timing(c[1]): c for c in reversed(ranked)}.values() if c not in ranked[:3]]
+        beam = ranked[:3] + [c for c in {timing(c[1][nd:]): c for c in reversed(ranked)}.values() if c not in ranked[:3]]
         beams.append(beam)
         layer_best.append(ranked[0])
         lb = ranked[0]
