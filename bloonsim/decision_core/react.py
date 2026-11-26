@@ -581,7 +581,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     other purchases from cash; the waits; the powers; the purchases paid by sales) starts at
     ``memo``'s index of that stage, where the deadline last cut it (wrapping); ``memo`` (the caller's, kept from
     think to think) is emptied when the fork with no answer holds or its lives lost move by more than 2 from those
-    of the think that filled it, and when an answer is returned. ``pr``: the parameters (every named number above
+    of the think that filled it, and when an answer is returned, except the one returned when the deadline cut the
+    cash answers of the natural bar (that stage resumes where it was cut). ``pr``: the parameters (every named number above
     is its field)."""
     from bloonsim.economy.ledger import round_ticks
 

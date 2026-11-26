@@ -125,6 +125,19 @@ def params_from(d: dict[str, Any]) -> Params:
     return replace(DEFAULT, **out)
 
 
+def searchable(path: Path) -> list[dict[str, Any]]:
+    """The rows of the searched parameters' file (``tools/league_lib/params.json``: ``{name, default, lo, hi,
+    int}``); raises when a name is not a :class:`Params` field, its default or ``int`` differs from the field's, or
+    ``lo <= default <= hi`` fails."""
+    rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    for r in rows:
+        d = getattr(DEFAULT, r["name"], None)
+        if r["name"] not in Params.__dataclass_fields__ or r["default"] != d or bool(r["int"]) != isinstance(d, int) \
+                or not r["lo"] <= r["default"] <= r["hi"]:
+            raise ValueError(f"{path}: row {r} does not match plan.Params ({r['name']} = {d!r})")
+    return rows
+
+
 END_ROUND, MIN_ROUNDS_LEFT = DEFAULT.END_ROUND, DEFAULT.MIN_ROUNDS_LEFT
 HALF_LIVES, BUFFER_RUSHES, FARM_COLLECT = DEFAULT.HALF_LIVES, DEFAULT.BUFFER_RUSHES, DEFAULT.FARM_COLLECT
 #: the order of :func:`score` written as one number: a life lost past the spare outranks any economy, death

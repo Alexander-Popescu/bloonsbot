@@ -106,8 +106,10 @@ def verify(action: Any, token: str) -> bool:
 
 
 def clear_tokens(keep: str | None = None) -> None:
-    """Drop every stamp (``keep``: except those of that token), e.g. when a new decision supersedes the last."""
-    for k in [k for k, (t, _) in _TOKENS.items() if keep is None or t != keep]:
+    """Drop every stamp, e.g. when a new decision supersedes the last; ``keep``: only the stamps of its owner (the
+    token's part before ``@``: a plan player's ``plan<side>``), except those of ``keep`` itself."""
+    own = None if keep is None else keep.split("@", 1)[0]
+    for k in [k for k, (t, _) in _TOKENS.items() if keep is None or (t != keep and t.split("@", 1)[0] == own)]:
         del _TOKENS[k]
 
 
@@ -388,7 +390,7 @@ class PlanPlayer:
         if not self._pending:  # a kill under way: no plan step is played with its cash
             acts = acts or self._send(st, me) or ([] if self._stream else self._step(st, me, tick, thought, nx))
         if acts:
-            token = f"plan@{tick}"
+            token = f"plan{me}@{tick}"  # the side in it: two players in one process keep their own stamps
             clear_tokens(keep=token)
             stamp(acts, token)
             for a in acts:  # an upgrade's mark counts the same upgrades on their way (two in one answer: 1, 2)
@@ -495,7 +497,7 @@ class PlanPlayer:
         """The live loop did not send our actions stamped ``token`` (``actions``: only these; the loop's transaction
         held behind a running one, or ended with them unsent): they are no longer pending, so the next call decides
         again; a kill's sends go back to the front of its stream. Returns the actions undone (words)."""
-        out = [x for x in self._pending if f"plan@{x[1]}" == token
+        out = [x for x in self._pending if str(token).rsplit("@", 1)[-1] == str(x[1])
                and (actions is None or any(x[0] is a for a in actions))]
         self._pending = [x for x in self._pending if not any(x is y for y in out)]
         back = [x[0] for x in out if id(x[0]) in self._kill_sent]  # the kill's own sends and sales only

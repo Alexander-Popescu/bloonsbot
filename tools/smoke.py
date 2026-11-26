@@ -41,10 +41,13 @@ def _fail(e: BaseException) -> str:
 
 def step_import() -> tuple[bool, str]:
     import bloonsim  # noqa: F401
+    from bloonsim.decision_core.plan import searchable
     from bloonsim.fast import compiled_problem
 
+    n = len(searchable(ROOT / "tools" / "league_lib" / "params.json"))  # raises when it and plan.Params drift
     why = compiled_problem()
-    return not why, why or f"bloonsim from {Path(bloonsim.__file__).parent}, compiled engines loaded"
+    return not why, why or (f"bloonsim from {Path(bloonsim.__file__).parent}, compiled engines loaded, "
+                            f"{n} searched parameters match plan.Params")
 
 
 def step_game(core: str | None = None, tag: str | None = None, fixture: str | None = None,
