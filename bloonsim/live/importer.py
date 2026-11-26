@@ -352,6 +352,8 @@ class Importer:
         self.banks: list[Any] = [BankLedger(), BankLedger()]
         self._lag_err: list[list[float]] = [[0.0] * len(CASH_LAGS), [0.0] * len(CASH_LAGS)]
         self._pickup_n = 0
+        #: per field: waiting CRandomFireTask ptr -> (owner game id, owner RNG at its first frame, engine tick)
+        self.rfires: list[dict[int, tuple[int, int | None, int]]] = [{}, {}]
         self._pickup_params: dict[tuple[str, tuple[int, ...]], dict[str, Any] | None] = {}
         self._ev_mark = 0  # index of this update's first event (_emit)
         self.n = 0
@@ -443,6 +445,7 @@ class Importer:
             self._queue(s, fr, ctx, T)
             self._round_completion(s, fr)
             self._pickups_of(s, fr, T)
+            self._random_fires_of(s, fr)
         self._synced()
         self._fit_cash_lag(lag_pre)
         if self.synth_events:
@@ -486,8 +489,68 @@ class Importer:
                 side.spawner.natural_waves = []
                 self.ctx.notes.append(f"fork: natural waves of round {sr.round} not rebuilt ({type(e).__name__})")
         self._power_modifiers(fork, ctx)
+        self._random_fires(fork, ctx)
         self._drop_unforkable(fork)
         return fork
+
+    def _random_fires_of(self, s: int, fr: "Frame") -> None:
+        """Field ``s``'s waiting ``CRandomFireTask`` records (a farm's delayed banana) -> :attr:`rfires`: ptr ->
+        (owner game tower id, the owner's recorded RNG in the record's first frame, engine tick of that frame). The
+        record carries only ``owner_tower_id`` / ``ptr`` / ``dead``; the wait is the engine's own draw from that RNG
+        (:meth:`_random_fires`)."""
+        prev, cur = self.rfires[s], {}
+        rng = {int(t["id"]): int(t["rng"]) for t in fr.towers}
+        for k in getattr(fr, "tasks", None) or ():
+            if k.get("dead") or not self._task_class(int(k.get("vtable") or 0)).endswith("CRandomFireTask"):
+                continue
+            ptr, own = int(k.get("ptr") or 0), int(k.get("owner_tower_id") or 0)
+            old = prev.get(ptr)
+            cur[ptr] = old if old is not None and old[0] == own else (own, rng.get(own), self.engine_tick(fr.tick))
+        self.rfires[s] = cur
+
+    def _random_fires(self, fork: "MatchState", ctx: Any) -> None:
+        """The waiting RandomFires of :attr:`rfires` as the engine's ``randomfire`` live tasks on the fork: the seed is
+        the owner's RNG right after its fire (``engine.tasks.core.random_fire``: one MINSTD step of the tower's RNG,
+        the last draw of the farm in that tick), the wait ``lerp(WaitTimeRange, u)`` from it, less the ticks run since
+        the record's first frame; origin and landing spot as the engine's (the landing spot is a Lehmer draw from the
+        same seed)."""
+        from bloonsim.engine.tasks.core import RandomFireState, _lehmer_u, _lerp
+        from bloonsim.engine.towers import spec
+
+        for s, side in enumerate(fork.sides):
+            for own, seed, t0 in self.rfires[s].values():
+                t = side.towers.get(self.tower_ids[s].get(own, -1))
+                if t is None or seed is None:
+                    continue
+                found = None
+                for j, w in enumerate(spec(self.gd, t).weapons):
+                    stack = list(w.tasks) if w is not None else []
+                    while stack and found is None:
+                        task = stack.pop(0)
+                        if task.type == "RandomFire":
+                            found = (j, task)
+                        stack.extend(task.children)
+                    if found:
+                        break
+                if found is None:
+                    continue
+                j, task = found
+                p = task.params
+                rf = {"lehmer": seed + (1 if seed < 1 else 0), "path_only": bool(p.get("OnlyTargetPathLocations")),
+                      "place_only": bool(p.get("OnlyTargetPlacementLocations")),
+                      "full_range": bool(p.get("FireFullRange", False)), "target_bloon": None}
+                w = p.get("WaitTimeRange") or (0.0, 0.0)
+                wait = _lerp(float(w[0]), float(w[1]) if len(w) > 1 else 0.0, _lehmer_u(rf))
+                if rf["full_range"] and rf["path_only"]:
+                    rf["full_range"] = False
+                for _ in range(max(0, int(fork.tick) - int(t0))):
+                    if not f32(wait) > f32(0.0):
+                        break
+                    wait = f32(f32(wait) - f32(DT))
+                st = RandomFireState(id=ctx.new_id(), owner_tower=t.id, owner_player=s, task_ref=((), ()),
+                                     origin=(float(t.x), float(t.y)), rf=rf, wait=float(wait), weapon_slot=j,
+                                     spec=task)
+                side.tasks[st.id] = st
 
     def _power_modifiers(self, fork: "MatchState", ctx: Any) -> None:
         """[boost-import] A tower power (Tower / Range / Pop / ... Boost) cast before the fork and still running: its

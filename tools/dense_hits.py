@@ -273,7 +273,9 @@ def main():
             print(fr.tick, "lives", lives, "bloons", len(bl), dict(Counter(v[0] for v in bl.values())), "new proj",
                   {f"{o}:{tw.get(o, ('?',))[0]}": c for o, c in newp.items()}, "powers",
                   [(p["key"], p["uses"], round(p["elapsed"], 2)) for p in fr.powers], "other tasks",
-                  dict(Counter(tr.classes.get(t["vtable"], t["vtable"]) for t in fr.tasks if not t["is_projectile"])))
+                  dict(Counter(tr.classes.get(t["vtable"], t["vtable"]) for t in fr.tasks if not t["is_projectile"])),
+                  [{k: v for k, v in t.items() if k not in ("vtable", "pad")} for t in fr.tasks
+                   if tr.classes.get(t["vtable"], "").endswith("RandomFireTask")])
         return
     from bloonsim.constants import STATUS_FLAGS
     ctx = LiveContext.from_trace_context(tc)
