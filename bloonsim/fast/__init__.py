@@ -208,6 +208,22 @@ def require_extension() -> Any:
     return lib
 
 
+def compiled_problem() -> str:
+    """"" when both compiled engines are loaded and current (``bloonsim._ccore``, ``bloonsim._cfull``), else which
+    one is not and how to rebuild it. Without them a think runs on the Python engine (seconds, not milliseconds)."""
+    from bloonsim import core
+
+    why = [] if core.available() else ["bloonsim._ccore is not loaded (missing, or its ABI is not "
+                                       f"core.ABI {core.ABI}: stale build ignored)"]
+    ext = extension_problem()
+    if ext is not None:
+        why.append(ext.detail)
+    if not why:
+        return ""
+    return ("; ".join(why) + ". Rebuild: python3 -I \"<main>/tools/venv_run.py\" \"<this worktree>\" "
+            "tools/build_core.py")
+
+
 def lib_or_raise() -> Any:
     if lib is None:
         raise RuntimeError(LOAD_ERROR or "bloonsim._cfull is not built (run tools/build_core.py)")
