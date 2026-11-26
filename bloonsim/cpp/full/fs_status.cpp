@@ -1395,9 +1395,16 @@ bool apply_status(Ctx& c, Side& side, i64 row, const StatusSpec& sp, bool hs, i6
         inst.permanent = true;
         inst.layers_left = -1;
     }
+    // CCrippleMOABEffect::Apply @0x1001d6a8c: remaining = minss(remaining, 2.0 on a BFB / 0.5 on a ZOMG)
+    if (sp.name == k_cripple && (bt.name == K::BFB || bt.name == K::ZOMG)) {
+        double cap = bt.name == K::BFB ? 2.0 : 0.5;
+        if (!(inst.remaining < cap)) inst.remaining = cap;
+    }
     if (gone_idx >= 0) inst.gone = gone_idx;
     if (sp.has_dr && !diminishing_returns(c, side, row, inst, sp)) return false;
     if (immune) return false;
+    // CApplyStatusEffectTask::Apply: RemoveStatusEffect(0x80) before the new CrippleMOAB (0x10039613d)
+    if (sp.name == k_cripple) remove_mask(c, side, row, sp.type_bit);
     u64 bit = inst.bit;
     int added = add_instance(b, row, std::move(inst), sp.allow_override);
     if (added == ADD_INSERTED) run_apply(c, side, row, bit);

@@ -525,6 +525,10 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         params={k: v for k, v in p.items() if k not in ("Tasks",)}, permanent=permanent,
         duration=duration,
     )
+    if name == "CrippleMOAB" and type_name in _CRIPPLE_CAP:
+        # CCrippleMOABEffect::Apply @0x1001d6a8c: remaining (+0x18) = minss(remaining, 2.0 on a BFB / 0.5 on a ZOMG)
+        cap = _CRIPPLE_CAP[type_name]
+        inst.remaining = inst.remaining if inst.remaining < cap else cap
     if bit == _SHRED:
         inst = _new_shred(duration, f32(float(p.get("DamageRate", 0.0))), int(p.get("Amount", 1)),
                           bool(p.get("ShredsMultipleLayers", False)), source_tower, source_player)
@@ -554,10 +558,15 @@ def apply_status(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         # (0x100172b4a-0x100172b66) then drops the effect. So an immune bloon still gets the DR status and its count
         # (real trace wattle_resorts tick 11022: the ZOMG carries DiminishingReturns 1.5 after every freeze).
         return False
+    if name == "CrippleMOAB":  # CApplyStatusEffectTask::Apply: RemoveStatusEffect(0x80) before the new effect (0x10039613d)
+        _remove_mask(side, gd, ctx, row, bit)
     added = _add_instance(side, bid, inst, allow_override=bool(p.get("AllowTimeRemainingOverride", False)))
     if added and sts_has(side, bid, inst):
         _run_apply(side, gd, ctx, row, inst)
     return added
+
+
+_CRIPPLE_CAP = {"BFB": f32(2.0), "ZOMG": f32(0.5)}  # CCrippleMOABEffect::Apply (@0x100b0f114 / @0x100b0daa8)
 
 
 def _diminishing_returns(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, inst: StatusInstance,

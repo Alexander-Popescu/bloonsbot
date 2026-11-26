@@ -908,6 +908,11 @@ void remove_tower(Ctx& c, Side& side, i64 tower_id) {
     if (idx == side.towers.size()) return;
     Tower t = std::move(side.towers[idx]);
     side.towers.erase(side.towers.begin() + (long)idx);
+    // CApplyTowerModifierTask::HandleEvent(CTowerRemovedEvent) @0x100399660: an aura source's removal takes its
+    // modifiers off every tower at once (engine.towers.remove_tower)
+    const Val* aura = dget(t.flags, K2::has_aura);
+    if (aura && aura->truthy())
+        for (auto& o : side.towers) o.modifiers_dirty = true;
     sub_on_remove(c, t);  // package 7: the BoostReducer flag (fs_subtowers.cpp)
     air_remove_children(c, side, t);  // package 6: aircraft children, parent unlink (fs_aircraft.cpp)
     // [package 6+] one GoneTower snapshot shared by the statuses and the surviving tasks (as the reference's single
