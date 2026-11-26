@@ -1074,6 +1074,7 @@ struct PendingAction {
     int spec = -1;             // PlaceTower: the (type, ()) spec index, -1 = a type fs_actions.cpp cannot create
     i64 transit = -1;          // [send-split] SendBloons / ActivatePower .transit_ticks (-1 = None: the network latency)
     std::vector<i64> ids;      // [collects] CollectIds.ids
+    bool claim = true;         // HoverCollect.claim
     // [send-split] match.network.transit_latency of transit (< 0: the network latency)
     double transit_latency() const { return transit < 0 ? -1.0 : ((double)(transit > 1 ? transit : 1) - 0.5) * DT; }
 };

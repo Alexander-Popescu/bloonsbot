@@ -529,6 +529,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     host_client = client and not guest
     rc_seen: set[int] = set()
     lives_seen: list[int | None] = [None, None]
+    target_wait: list[tuple[int, int, str]] = []  # (tick, player, power): TargetTower uses whose target is not seen yet
 
     for fr in frames:
         s = fr.slot
@@ -739,7 +740,6 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             cur_pos: dict[int, tuple[float, float]] = {}
             ended = 0
             cursor_pull = False
-            last: tuple[float, float] | None = None  # the frame's latest cursor sample (HoverCollect point)
             for k in fr.tasks:
                 cname = classes.get(k["vtable"], "")
                 if cname.endswith("CCollectCollectableTask"):
@@ -747,8 +747,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     cursor_pull = cursor_pull or (not k.get("owner_tower_id"))
                     # (a pull that reaches its cursor in its first tick is first seen dead: trace 030424 t21163)
                     if k["ptr"] not in hover_seen[s]:
-                        last = _xy(xform, s, k)
-                        add(t, s, A.HoverCollect(*last))
+                        add(t, s, A.HoverCollect(*_xy(xform, s, k)))
                     if k["dead"] and not hover_seen[s].get(k["ptr"], False):
                         ended += 1
                 elif cname.endswith("CCollectableTask"):
@@ -757,9 +756,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             # [p-hover] A pickup pulled a full step (600 px/s * dt, MoveTarget 0x1003b7bbe) by a cursor pull went toward
             # the cursor of this tick's Process, which is not the sample that made the task and is not recorded
             # (session P 9355: the task's sample (428.95, 35.73), the step direction (0.994, -0.109); 9356: the cursor
-            # moved on, direction (0.119, -0.993); collected at 9357). One more HoverCollect on the step's ray, two
-            # steps out: the same step, not arrived, no other pickup claimed from there than from the real cursor's
-            # ray point (the claim radius is 20).
+            # moved on, direction (0.119, -0.993); collected at 9357). One more cursor sample on the step's ray, two
+            # steps out: the same step, not arrived. [exact] Every claim is a new CCollectCollectableTask of the frame
+            # (the sample above), so this one and the pull-end one below claim nothing (``claim=False``: sprinkler
+            # trace 042118 t12676, a claiming ray sample took a third banana; bottomless_pit 014307 t10200, a claiming
+            # pull-end sample a second one).
             if cursor_pull:
                 full = hover_full_step
                 for ptr, (nx, ny) in cur_pos.items():
@@ -770,16 +771,11 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     ln = math.hypot(dx, dy)
                     if ln <= 0.0 or abs(ln - full) > 0.05:
                         continue
-                    last = (px0 + dx * 2.0, py0 + dy * 2.0)
-                    add(t, s, A.HoverCollect(*last))
+                    add(t, s, A.HoverCollect(px0 + dx * 2.0, py0 + dy * 2.0, claim=False))
             # A pull that ended this tick left its pickup at the cursor of that moment (MoveTarget 0x1003b7cda): one
             # more cursor sample there, so the running pull aims where the game's cursor was (it moves between the
             # HUD sample that made the task and the task's Process; trace 030424 t21163: 12.4 from the first sample,
-            # 11.5 from the second -> collected in the same tick). A spot equal to the frame's latest sample adds no
-            # cursor move, only a second claim (the HUD reads one cursor per tick, one claim per sample): it is not
-            # repeated (bottomless_pit trace 014307 t10200: two bananas within 20 of the cursor, the game collects one at
-            # 10200 and the next at 10201); after a ray sample it is (sprinkler trace 042118 t7598: the pull made and
-            # ended at its sample collects in that tick)
+            # 11.5 from the second -> collected in the same tick)
             if ended:
                 spots = []
                 for k in fr.tasks:
@@ -788,10 +784,8 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                         xy = _xy(xform, s, k)
                         if xy not in spots:
                             spots.append(xy)
-                for xy in spots[:ended]:
-                    if xy != last:
-                        last = xy
-                        add(t, s, A.HoverCollect(*xy))
+                for hx, hy in spots[:ended]:
+                    add(t, s, A.HoverCollect(hx, hy, claim=False))
             hover_seen[s] = cur_hover
             pick_seen[s] = cur_pick
             pick_pos[s] = cur_pos
@@ -809,6 +803,24 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             # [client] a wave on the local player's mirror of the opponent is its own purchase in this frame
             lag = 0 if (client and s == mirror_of) else send_latency_ticks
             add(t - lag, 1 - s, A.SendBloons(send, bool(w["camo"]), bool(w["regen"])))
+        for w8 in [w8 for w8 in target_wait if w8[1] != s]:
+            # [exact] a TargetTower power on the opponent (Knock Out) shows on the target's field as a new
+            # CApplyTowerModifierTask of an unlisted owner (the power tower) at the target tower's position, one frame
+            # after the use (e10_match19 cards trace: use t2459 field 0, task t2460 field 1 at the Ace)
+            mods = [k for k in fr.tasks if (cls_of(k.get("vtable")) or "").endswith("CApplyTowerModifierTask")
+                    and k.get("ptr") not in prev_ptrs[s] and int(k["owner_tower_id"]) not in cur_towers]
+            refs = {tid: towers[s][tid].ref for tid in cur_towers if towers[s][tid].ref is not None}
+            if not mods or not refs:
+                continue
+            k = mods[0]
+            tid = min(refs, key=lambda i: (float(cur_towers[i]["x"]) - float(k["x"])) ** 2
+                      + (float(cur_towers[i]["y"]) - float(k["y"])) ** 2)
+            target_wait.remove(w8)
+            tu, su, pname = w8
+            # its message reaches the target's field before the step of the frame the task shows (transit_ticks >= 1:
+            # a use seen in that same frame is stamped one tick earlier)
+            add(min(tu, t - 1), su, A.ActivatePower(pname, target_tower_id=opp_ordinal_ref(ref_ordinal(refs[tid])),
+                                                    transit_ticks=max(1, t - tu)), late_power(pname))
         piles: list[tuple[float, float]] | None = None
         for pw in fr.powers:
             powers_of[s].add(nm.power(pw["key"]))
@@ -841,6 +853,10 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                         continue
                     notes.append(f"tick {t}: power {pname} used by player {s}; no spike pile found")
                     add(t, s, A.ActivatePower(pname), late_power(pname))
+                    continue
+                pd = gd.powers.get(pname) if gd is not None else None
+                if pd is not None and pd.placement_mode == "TargetTower" and pd.targeting_side == "Opponent":
+                    target_wait.append((t, s, pname))
                     continue
                 add(t, s, A.ActivatePower(pname), late_power(pname))
                 notes.append(f"tick {t}: power {pname} used by player {s}; target/position not derived")
@@ -876,6 +892,9 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                 add(t, s, A.UseAbility(ptk.ref, aslot))
             prev_crates[s] = crates_now
         prev_ptrs[s] = {k.get("ptr") for k in fr.tasks}
+    for tu, su, pname in target_wait:
+        add(tu, su, A.ActivatePower(pname), late_power(pname))
+        notes.append(f"tick {tu}: power {pname} used by player {su}; no target tower seen")
     if msg_scan is not None:
         msgs = msg_scan.result()
         for t, r, _how, thr in msgs:
@@ -1243,14 +1262,17 @@ class _MirrorDeriver:
                     new_texts.append((float(k["x"]), float(k["y"])))
         if new_texts and not hover and not self.hover[s]:
             gone = {p: xy for p, xy in self.picks[s].items() if p not in picks}
+            taken: list[tuple[float, float]] = []
             for tx, ty in new_texts:
                 for p, (px, py) in list(gone.items()):
                     if abs(px - tx) < MIRROR_COLLECT_TOL and abs(py - ty) < MIRROR_COLLECT_TOL:
-                        lx, ly = _xy(self.xform, s, {"x": px, "y": py})
-                        self.add(t, s, A.CollectAt(lx, ly))
-                        self.n_collect += 1
+                        taken.append((px, py))
                         del gone[p]
                         break
+            for px, py in _tap_points(taken, list(picks.values())):
+                lx, ly = _xy(self.xform, s, {"x": px, "y": py})
+                self.add(t, s, A.CollectAt(lx, ly))
+                self.n_collect += 1
         self.picks[s], self.texts[s], self.hover[s] = picks, texts, hover
 
     def _hitters(self, fr: Frame, s: int, cmap: dict[int, str], newly: list[tuple[float, float]]
@@ -1840,6 +1862,30 @@ def _new_track_power_piles(fr: Frame, old: set[Any]) -> list[tuple[float, float]
              if k["is_projectile"] and not k["dead"] and k.get("ptr") not in old]
     cands = sorted((c for c in cands if not (c[0] and c[1])), key=lambda c: (c[1], c[0]))
     return [(float(k["x"]), float(k["y"])) for _, _, k in cands]
+
+
+def _tap_points(taken: list[tuple[float, float]], left: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """[exact] Tap points that collect exactly the pickups ``taken`` in one frame and none of ``left`` (still listed):
+    a tap collects every pickup within CLICK_COLLECT_RADIUS (``collectables.collect_at``). A tap at each taken pickup
+    when no left one is in range of those; else the one point (1 px grid) farthest inside that bound (sprinkler
+    trace 042118 t13382: three pickups gone, a fourth 24.5 from one of them stays: one tap between the three)."""
+    from bloonsim.engine.collectables import CLICK_COLLECT_RADIUS as R
+
+    def d(a: tuple[float, float], b: tuple[float, float]) -> float:
+        return math.hypot(a[0] - b[0], a[1] - b[1])
+
+    if not taken or not any(d(a, b) <= R for a in taken for b in left):
+        return taken
+    best, at = 0.0, None
+    x0, x1 = int(min(a[0] for a in taken) - R), int(max(a[0] for a in taken) + R)
+    y0, y1 = int(min(a[1] for a in taken) - R), int(max(a[1] for a in taken) + R)
+    for x in range(x0, x1 + 1):
+        for y in range(y0, y1 + 1):
+            p = (float(x), float(y))
+            m = min(R - max(d(p, a) for a in taken), min((d(p, b) - R for b in left), default=R))
+            if m > best:
+                best, at = m, p
+    return [at] if at is not None else taken
 
 
 def _xy(xform: Any, slot: int, tw: dict[str, Any]) -> tuple[float, float]:

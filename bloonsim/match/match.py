@@ -949,7 +949,8 @@ def _do_collect_ids(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
 def _do_hover(ms, gd, ctx, sa, reject):  # noqa: ANN001, ANN202
     from bloonsim.engine import collectables
 
-    claimed = collectables.hover_collect(ms, gd, ctx, sa.player, f32(sa.action.x), f32(sa.action.y))
+    claimed = collectables.hover_collect(ms, gd, ctx, sa.player, f32(sa.action.x), f32(sa.action.y),
+                                         claim=sa.action.claim)
     return _ok(ctx, sa, claimed=claimed)
 
 

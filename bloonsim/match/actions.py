@@ -127,6 +127,9 @@ class HoverCollect:
 
     x: float
     y: float
+    #: [exact] False: a cursor sample with no new pull (only the running pulls follow it): the trace derivation's
+    #: re-aim samples, which the frames show claimed nothing (sprinkler trace 042118 t12676)
+    claim: bool = field(default=True, metadata={"digest": "unless_default"})
 
 
 @dataclass(frozen=True, slots=True)

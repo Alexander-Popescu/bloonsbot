@@ -1225,7 +1225,7 @@ def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
     if t is A.CollectAt:  # package 5 fs_collectables col_collect_at / col_hover_collect / bank_withdraw
         return (PA_COLLECT, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     if t is A.HoverCollect:
-        return (PA_HOVER, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
+        return (PA_HOVER, (float(a.x), float(a.y), bool(a.claim))) if _num(a.x) and _num(a.y) else None
     if t is A.WithdrawBank:
         return (PA_WITHDRAW, (a.tower_id,)) if _int(a.tower_id) else None
     if t is A.CollectIds:  # [collects] fs_collectables col_collect_ids

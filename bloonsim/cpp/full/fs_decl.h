@@ -334,7 +334,7 @@ double add_cash_source(Ctx& c, i64 player, double amount, int source);
 // until package 0b (cpp-actions) wires them: returns as the Python functions
 double col_collect_at(Ctx& c, i64 player, double x, double y);  // collectables.collect_at
 double col_collect_ids(Ctx& c, i64 player, const std::vector<i64>& ids);  // [collects] collectables.collect_ids
-bool col_hover_collect(Ctx& c, i64 player, double x, double y);  // collectables.hover_collect
+bool col_hover_collect(Ctx& c, i64 player, double x, double y, bool claim);  // collectables.hover_collect
 double bank_withdraw(Ctx& c, i64 player, i64 tower_id);           // collectables.withdraw_bank
 
 // ------------------------------------------------------------------------------------------------------------

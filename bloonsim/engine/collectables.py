@@ -494,7 +494,8 @@ class HoverCollectState:
     follows_cursor: bool = True
 
 
-def hover_collect(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, x: float, y: float) -> bool:
+def hover_collect(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, x: float, y: float,
+                  claim: bool = True) -> bool:
     """The cursor at (x, y): ``CGameHudScreen::CollectableInput`` @0x10056b846, mouse input mode ([input+0x54] == 1):
     a new ``CCollectCollectableTask`` whose ``FireAt`` @0x1003b7936 takes the cursor as its position and runs
     ``FindTarget`` @0x1003b7a0c: ``FindTasksInRange(collectables, cursor, Mod.TargetRange(20))`` (task order,
@@ -502,7 +503,7 @@ def hover_collect(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: 
     pass too, the task being a cursor one (+0x214). Claimed -> its +0x274 is cleared and the task is added (it runs in
     this tick's task pass, after the pickup's own Process); none -> the task terminates at once. The player's other
     running pulls follow the cursor (Process 0x1003b7b0b re-reads it every tick). Returns whether a pickup was claimed.
-    """
+    ``claim`` False: the cursor moves, no new task (``actions.HoverCollect.claim``)."""
     from bloonsim.engine.modifiers import add_live_task
 
     side = ms.sides[player]
@@ -510,6 +511,8 @@ def hover_collect(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: 
     for t in list(side.tasks.values()) + list(side.pending_tasks):
         if getattr(t, "kind", None) == "hover_collect" and t.alive and t.owner_player == player and t.follows_cursor:
             t.cx, t.cy = px, py
+    if not claim:
+        return False
     r2 = f32(f32(HOVER_CLAIM_RANGE) * f32(HOVER_CLAIM_RANGE))
     for c in [t for t in side.tasks.values() if getattr(t, "kind", None) == "collectable"]:
         if not c.alive or not c.uncollected or c.owner_player != player:

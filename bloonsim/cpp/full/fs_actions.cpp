@@ -281,8 +281,9 @@ bool pending_extra_from(PyObject* e, PendingAction* a) {
         case PA_ABILITY:
             return need(3) && as_i64(t[0], &a->tower_id) && opt_i64(t[1], &a->has_slot, &a->slot) &&
                    opt_i64(t[2], &a->has_target_tower, &a->target_tower);
+        case PA_HOVER:  // (x, y, claim)
+            return need(3) && as_f64(t[0], &a->x) && as_f64(t[1], &a->y) && as_bool(t[2], &a->claim);
         case PA_COLLECT:
-        case PA_HOVER:
         case PA_CURSOR:
             return need(2) && as_f64(t[0], &a->x) && as_f64(t[1], &a->y);
         case PA_COLLECT_IDS: {  // [collects] (ids,)
@@ -1451,7 +1452,7 @@ static ActionRes do_collect_ids(Ctx& c, const PendingAction& a) {  // [collects]
 }
 
 static ActionRes do_hover(Ctx& c, const PendingAction& a) {
-    bool claimed = col_hover_collect(c, a.player, f32(a.x), f32(a.y));
+    bool claimed = col_hover_collect(c, a.player, f32(a.x), f32(a.y), a.claim);
     ActionRes res = make_result(c, a, true, -1);
     res.info.push_back(KV{KA::claimed, Val::bo(claimed)});
     return res;
