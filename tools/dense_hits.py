@@ -541,6 +541,139 @@ def paths(tr, slot, n=80):
               dict(Counter(seq)), "first 40", seq[:40])
 
 
+SURVEY_EVERY, SURVEY_N = 600, 300
+
+
+def survey_trace(path):
+    """One trace, both slots: forks every SURVEY_EVERY ticks from 60 ticks after the first tower appears, each run
+    SURVEY_N ticks with the real inflow (as the single fork of :func:`main`); per fork and real tower one row: type,
+    tiers, real / sim shots and pops (:func:`analyse` on both), and the field at +SURVEY_N (bloons, layers)."""
+    from dataclasses import replace
+
+    from bloonsim.engine.bloons import add_bloon
+    from bloonsim.engine.phases import StepContext
+    from bloonsim.engine.targeting import bloon_static
+    from bloonsim.live.importer import Importer, LiveContext, snapshots_of
+    from bloonsim.live.state import fork_base
+    from bloonsim.match.match import Match
+    from bloonsim.trace import dataset as DS
+    tc = DS.open_context(path)
+    tr, gd = tc.trace, tc.gd
+    st = bloon_static(gd)
+    radius = {n: float(r) for n, r in zip(st.names, st.radius)}
+    rbe = {n: int(r) for n, r in zip(st.names, st.rbe)}
+    imp = Importer(LiveContext.from_trace_context(tc))
+    seen, qprev, nxt, cur, rows = defaultdict(set), {}, None, None, []
+    for snap in snapshots_of(tr.frames()):
+        imp.update(snap)
+        roots = defaultdict(list)
+        for s, fr in snap.frames.items():
+            q = sum(int(w["count"]) for w in fr.waves if w["queue"] == 0)
+            sent_now, qprev[s] = qprev.get(s) is not None and q < qprev[s], q
+            for b in fr.bloons:
+                if b["id"] not in seen[s] and not b["removed"] and float(b["distance"]) < 5:
+                    m_ = int(b["status_mask"])
+                    roots[s].append((_BNAME[b["type"]], sent_now, bool(m_ & STATUS_FLAGS["Camo"]),
+                                     bool(m_ & STATUS_FLAGS["Regen"])))
+            seen[s].update(b["id"] for b in fr.bloons)
+            if nxt is None and any(not t["removed"] for t in fr.towers):
+                nxt = snap.tick + 60
+        if cur is not None and cur["at"] < snap.tick <= cur["at"] + SURVEY_N:
+            m = cur["m"]
+            for s in (0, 1):
+                side = m.state.sides[s]
+                sp = side.spawner
+                sp.natural_waves, sp.send_queue, sp.self_queue = [], [], []
+                for typ, sent, camo, regrow in roots.get(s, ()):
+                    add_bloon(side, gd, StepContext(ms=m.state, gd=gd, tick=m.state.tick), typ, sent=sent, camo=camo,
+                              regrow=regrow)
+            m.step(1)
+            for s, fr in snap.frames.items():
+                bl, pj, lives, tw = _real_tick(fr, tr)
+                cur["real"][s].append((snap.tick, bl, pj, lives))
+                cur["towers"][s].update(tw)
+                cur["sim"][s].append((snap.tick, *_sim_tick(m.state, s, gd, cur["inv"][s])))
+            if snap.tick == cur["at"] + SURVEY_N:
+                for s in (0, 1):
+                    R, rl, _ = analyse(cur["real"][s], cur["towers"][s], radius, rbe)
+                    Sx, sl, _ = analyse(cur["sim"][s], cur["towers"][s], radius, rbe)
+                    fld = (rl[-1][1:3] if rl else None, sl[-1][1:3] if sl else None)
+                    for own, tw in cur["towers"][s].items():
+                        r, x = R.get(own, {}), Sx.get(own, {})
+                        rows.append({"trace": Path(path).name, "slot": s, "at": cur["at"], "tower": own, "type": tw[0],
+                                     "tiers": list(tw[1]) if tw[1] else None,
+                                     "rshots": r.get("shots", 0), "sshots": x.get("shots", 0),
+                                     "rpops": sum(k * v for k, v in r.get("pops_dist", {}).items()),
+                                     "spops": sum(k * v for k, v in x.get("pops_dist", {}).items()), "field": fld})
+                cur = None
+        if nxt is not None and snap.tick == nxt:
+            nxt += SURVEY_EVERY
+            try:
+                f = fork_base(imp)
+                f.config = replace(f.config, core="cpp")
+                cur = {"at": snap.tick, "m": Match.from_state(f, gd), "inv": {s: _inv(imp, s) for s in (0, 1)},
+                       "real": defaultdict(list), "sim": defaultdict(list), "towers": defaultdict(dict)}
+            except Exception as e:  # noqa: BLE001 - a fork that cannot be built is reported and skipped
+                print(f"  {Path(path).name} fork at {snap.tick}: {type(e).__name__}: {e}", flush=True)
+                cur = None
+    return rows
+
+
+def survey(folder, out, part):
+    """Every ``*/traces/validation/*.btrace`` under ``folder`` (``part`` K/N: every N-th from the K-th): the rows
+    of :func:`survey_trace` written to ``out`` (JSON lines) after each trace."""
+    import json
+    files = sorted(Path(folder).rglob("traces/validation/*.btrace"))
+    if part:
+        k, n = (int(x) for x in part.split("/"))
+        files = files[k::n]
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    with open(out, "w") as fh:
+        for f in files:
+            try:
+                rows = survey_trace(str(f))
+            except Exception as e:  # noqa: BLE001
+                print(f"{f.name}: {type(e).__name__}: {e}", flush=True)
+                continue
+            for r in rows:
+                fh.write(json.dumps(r) + "\n")
+            fh.flush()
+            print(f"{f.name}: {len(rows)} rows", flush=True)
+
+
+def survey_table(spec):
+    """The rows of the ``+``-joined files: per tower type and tier pair the forks, total real / sim pops, sim / real,
+    the forks where the pops differ by more than 10 % and at least 5, the worst three (trace, slot, tick, real, sim);
+    sorted by |log(sim / real)| over rows with at least 5 forks first."""
+    import json
+    rows = [json.loads(ln) for p in spec.split("+") for ln in Path(p).read_text().splitlines() if ln.strip()]
+    agg = defaultdict(list)
+    for r in rows:
+        if r["rshots"] or r["sshots"]:
+            agg[(r["type"], tuple(r["tiers"]) if r["tiers"] else None)].append(r)
+    out = []
+    for k, rs in agg.items():
+        rp, sp = sum(r["rpops"] for r in rs), sum(r["spops"] for r in rs)
+        bad = [r for r in rs if abs(r["spops"] - r["rpops"]) >= 5 and abs(r["spops"] - r["rpops"]) > 0.1 * max(
+            r["rpops"], r["spops"])]
+        worst = sorted(rs, key=lambda r: -abs(r["spops"] - r["rpops"]))[:3]
+        ratio = sp / rp if rp else float("inf") if sp else 1.0
+        err = abs(math.log(ratio)) if 0 < ratio < float("inf") else 99.0
+        out.append((len(rs) < 5, -err if len(rs) >= 5 else 0, k, len(rs), rp, sp, ratio, len(bad),
+                    sum(r["rshots"] for r in rs), sum(r["sshots"] for r in rs),
+                    [(w["trace"][5:20], w["slot"], w["at"], w["rpops"], w["spops"]) for w in worst]))
+    print("type tiers | forks | real pops | sim pops | sim/real | forks off (>10 % and >= 5) | real / sim shots | "
+          "worst three (trace, slot, fork tick, real, sim)")
+    for few, _e, k, n, rp, sp, ratio, nb, rs_, ss_, w in sorted(out, key=lambda x: (x[0], x[1])):
+        print(f"{k[0]} {k[1]} | {n} | {rp} | {sp} | {ratio:.3f} | {nb} | {rs_} / {ss_} | {w}" + (" (< 5 forks)"
+                                                                                                  if few else ""))
+    fl = [r["field"] for r in rows if r["slot"] is not None and r["field"] and r["field"][0] and r["field"][1]]
+    print("rows", len(rows), "tower rows with shots", sum(len(v) for v in agg.values()), "| field at +300 (one per "
+          "fork and slot): mean |sim - real| bloons",
+          round(S.mean(abs(f[1][0] - f[0][0]) for f in fl), 2) if fl else None, "layers",
+          round(S.mean(abs(f[1][1] - f[0][1]) for f in fl), 2) if fl else None, "(per tower row, repeated)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("trace")
@@ -560,7 +693,16 @@ def main():
     ap.add_argument("--paths", action="store_true", help="the path index of the bloons entering, against the sim rule")
     ap.add_argument("--towers", action="store_true", help="the tower types per slot and the tick each first appears")
     ap.add_argument("--map", action="store_true", help="TRACE is a map name: its spawn pattern and the sim's routes")
+    ap.add_argument("--survey", help="OUT: TRACE is a folder; the survey rows of every trace under it (survey_trace)")
+    ap.add_argument("--part", help="with --survey: K/N, every N-th trace from the K-th")
+    ap.add_argument("--survey-table", help="OUT[+OUT...]: the survey aggregate per tower type and tiers")
     a = ap.parse_args()
+    if a.survey_table:
+        survey_table(a.survey_table)
+        return
+    if a.survey:
+        survey(a.trace, a.survey, a.part)
+        return
     if a.map:
         from bloonsim.data.gamedata import load_game_data
         map_routes(load_game_data(), a.trace)
