@@ -1114,6 +1114,8 @@ void status_on_pop(Ctx& c, Side& side, i64 prow, const std::vector<i64>& child_i
     if (!st_nonempty(b, prow)) return;
     if (StatusInst* vac = st_find(b, prow, ST_VAC))
         if (!vac->released) vac_release(c, side, prow, 1.0, 1.0);
+    if (StatusInst* sh = st_find(b, prow, ST_SHRED))  // CShredBloon::HandleEvent(CBloonPoppedEvent) @0x1001be48e
+        if (is_moab_row(c.d, b, prow)) { sh->layers = 0; sh->remaining = 0.0; }
     Scratch<StatusInst> surv_s;  // [C4b] a lease (copy_survivors may lease its own)
     std::vector<StatusInst>& survivors = *surv_s;
     if (!child_ids.empty()) {
