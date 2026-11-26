@@ -425,7 +425,7 @@ def first(mid, slot, rnd, win=120):
           [m for m in pl.core_misses if m[0] <= T])
 
 
-def rush(mid, slot, t0, t1):
+def rush(mid, slot, t0, t1, towers=False):
     """Defender ``slot`` of ``mid``'s base game, engine ticks t0..t1: the sender's recorded SendBloons inputs and
     the record's ``sends`` rows, the sim's send events, every sent bloon that appears on the defender's field at the
     track start (distance < 5: first tick, type, speed seen), its leak tick or the tick it was gone (popped), and the
@@ -460,8 +460,21 @@ def rush(mid, slot, t0, t1):
     order = game.gd.bloon_order
     from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
     off_ticks = []
+    shots, aimed, last_shots = defaultdict(int), defaultdict(lambda: defaultdict(int)), {}
+    pops0 = dict((getattr(r.state.sides[slot], "stats", None) or {}).get("pops_by_tower") or {})
     while r.tick <= t1 and game.advance(1):
         sd = r.state.sides[slot]
+        if towers:  # per tower: shots (shots_this_round steps; a round-start reset counts the new value) and aims
+            for tw in sd.towers.values():
+                for w in tw.weapons:
+                    if w is None:
+                        continue
+                    k, n = (tw.id, w.slot), int(w.shots_this_round)
+                    p = last_shots.get(k, n)
+                    shots[tw.id] += n - p if n >= p else n
+                    last_shots[k] = n
+                    if w.target is not None:
+                        aimed[int(w.target)][tw.id] += 1
         if any(tw.kind == "tower" and not functionally_enabled(tw) for tw in sd.towers.values()):
             off_ticks.append(int(r.tick))
         for tw in sd.towers.values():  # a tower's weapons (slot, phase, timer) its first 30 ticks
@@ -548,6 +561,16 @@ def rush(mid, slot, t0, t1):
     print("sim leaks of bloons first seen past the track start:",
           [(v[0], v[1], v[2], every.get(bid, (None,) * 4)[3]) for bid, v in sorted(leak.items(), key=lambda kv: kv[1][0])
            if bid not in every or every[bid][2] >= 5])
+    if towers:
+        sd = r.state.sides[slot]
+        pb = (getattr(sd, "stats", None) or {}).get("pops_by_tower") or {}
+        print("sim towers of the defender at the end (id type upgrade_seq x y mode | shots, pops in the window):")
+        for tw in sd.towers.values():
+            print(f"   {tw.id} {tw.type_name} {tuple(tw.upgrade_seq)} ({tw.x:.1f}, {tw.y:.1f}) {tw.targeting} | shots "
+                  f"{shots.get(tw.id, 0)} pops {pb.get(tw.id, 0) - pops0.get(tw.id, 0)}")
+        print("sim leaked bloons: ticks each tower aimed at them (tower id: ticks):")
+        for bid, v in sorted(leak.items(), key=lambda kv: kv[1][0]):
+            print(f"   {bid} {v[1]} leaked {v[0]}: {dict(aimed.get(bid) or {})}")
 
 
 def tower(name, seqs):
@@ -647,6 +670,8 @@ ap.add_argument("--trace-bloons", help="a live .btrace: real bloon speeds by typ
 ap.add_argument("--skip-power", help="POWER: the replayed seats' recorded inputs of this power are not played")
 ap.add_argument("--tower", nargs=2, help="NAME P1/P2,P1/P2: the sim's resolved weapons per tier")
 ap.add_argument("--rush", nargs=4, help="MID SLOT T0 T1: the sent bloons on the defender's track against the record")
+ap.add_argument("--towers", action="store_true", help="with --rush: per defender tower its shots and pops in the "
+                "window, and per sim-leaked bloon the ticks each tower aimed at it")
 ap.add_argument("--top", help="--run files: the five seats with the largest round-end lives difference in rounds 1-10")
 ap.add_argument("--first", nargs=3, help="MID SLOT ROUND: the first tick the seat's sim lives leave the record's")
 ap.add_argument("--run")
@@ -670,7 +695,7 @@ if a.trace_bloons:
 elif a.tower:
     tower(*a.tower)
 elif a.rush:
-    rush(a.rush[0], int(a.rush[1]), int(a.rush[2]), int(a.rush[3]))
+    rush(a.rush[0], int(a.rush[1]), int(a.rush[2]), int(a.rush[3]), towers=a.towers)
 elif a.top:
     top(a.top)
 elif a.first:
