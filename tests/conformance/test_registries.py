@@ -315,6 +315,9 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main
                       # records decide / refresh walls in tables/1; the rows decided on are pure functions of the
                       # base state and jobs, the budget only bounds how many are current
                       "decision_core/runner.py", "decision_core/player.py",
+                      # the network player reports think / forward wall times (think_s, t_forward); its picks are the
+                      # network's argmax or its seeded generator's
+                      "decision_core/net_player.py",
                       # react.defend's deadline (a time.perf_counter value) is given live only (PlanPlayer.defend_s);
                       # offline it is None and no clock is read
                       "decision_core/react.py",
@@ -334,7 +337,8 @@ WALL_CLOCK_ALLOWED = {"match/runner.py", "ui/render.py", "ui/assets.py", "__main
 NONDETERMINISM_EXEMPT_DIRS = ("screen/", "eval/", "live/", "btv/", "league/")  # league/: the harness that replaced eval/
 # `import random` only through a generator seeded from the match: decision_core/player.py's placement offset is
 # random.Random(f"{map_name}/{map_side}/{step}") (a str seed is hashed by SHA-512, not PYTHONHASHSEED)
-SEEDED_RANDOM_ALLOWED = {"decision_core/player.py"}
+# decision_core/net_player.py's uniform moves are random.Random(self.seed) (the player's int seed)
+SEEDED_RANDOM_ALLOWED = {"decision_core/player.py", "decision_core/net_player.py"}
 
 
 def _py_files():
