@@ -424,7 +424,29 @@ if __name__ == "__main__":
     ap.add_argument("--refs", action="store_true", help="the per-round table of refs (rounds 3-20)")
     ap.add_argument("--seat", nargs=2, metavar=("MATCH", "SLOT"),
                     help="one seat's sends as script items: runs of one set, cut at a gap over BURST_GAP ticks")
+    ap.add_argument("--build", nargs=2, metavar=("MATCH", "SLOT"),
+                    help="one seat's placements and upgrades as script build items (upgrade: the tower's place order)")
+    ap.add_argument("--loadouts", action="store_true", help="per record and seat: map, towers placed, result")
     a = ap.parse_args()
+    if a.loadouts:
+        for rec in load():
+            m = KF.Rec(rec, {})
+            for s in (0, 1):
+                ts = sorted({x.get("tower_type") for x in m.of(s, 0, 1 << 40, ("PlaceTower",))} - {None})
+                end = "won" if m.winner == s else "lost" if m.winner is not None else "-"
+                print(rec["match_id"], s, rec.get("map"), end, m.round_at(s, m.end or 1 << 40)[0], " ".join(ts))
+        raise SystemExit(0)
+    if a.build:
+        rec = next(r for r in load() if r["match_id"] == a.build[0])
+        m, s, order = KF.Rec(rec, {}), int(a.build[1]), []
+        for x in m.of(s, 0, 1 << 40, ("PlaceTower", "UpgradeTower")):
+            r = m.round_at(s, int(x["tick"]))[0]
+            if x["type"] == "PlaceTower":
+                order.append(int(x["tower"]))
+                print(json.dumps({"round": r, "place": x.get("tower_type")}) + ",")
+            elif int(x["tower"]) in order and x.get("path") in (0, 1):
+                print(json.dumps({"round": r, "upgrade": order.index(int(x["tower"])), "path": int(x["path"])}) + ",")
+        raise SystemExit(0)
     if a.seat:
         rec = next(r for r in load() if r["match_id"] == a.seat[0])
         m, runs = KF.Rec(rec, {}), []

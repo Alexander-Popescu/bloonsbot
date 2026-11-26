@@ -2,7 +2,8 @@
 
 The spec (plain JSON; names are the game data's: ``gd.towers``, ``gd.sends``, ``gd.powers``)::
 
-    {"kind": "script", "name": str, "loadout": [three tower names], "powers": [names] (default the bot's),
+    {"kind": "script", "name": str, "loadout": [three tower names], "lottery": [tower names] (optional),
+     "powers": [names] (default the bot's),
      "build": [item, ...], "sends": [item, ...], "eco": {...} or null, "max_round": R (the arena's round cap)}
 
 ``build``: played one item at a time in list order, each from the start of its ``round`` (default 0: at once) at
@@ -14,9 +15,13 @@ of a tower not standing, is skipped and counted in ``stats()["skipped"]``):
   (``measured_spots``), else nearest the field's centre; an eco tower (a farm) at the legal spot nearest the map
   plan's n-th spot of its type (``plan.load``; n: the towers of the type standing, the last spot once they are used;
   no such spot: nearest the field's centre); with ``"spot": [x, y]`` at the legal spot nearest it
-  (``nearest_legal``);
+  (``nearest_legal``); every spot goes through ``nearest_legal`` (outside the HUD rectangles). T may be a list: its
+  first tower of the loadout with a legal spot; ``"lottery"``: the spec's ``lottery_tower`` (the fourth tower
+  ``league_lib.arena`` draws from the spec's ``"lottery": [towers]``);
 * ``{"round": R, "upgrade": i, "path": p}``: one tier on path p (0 or 1) of the i-th tower this script placed (0:
   the first).
+
+An item with ``"n": k`` is k items in a row.
 
 ``sends``: each item fired once, from ``at`` ticks (default 0) into its round:
 
@@ -52,6 +57,7 @@ class ScriptPlayer:
 
     def __init__(self, gd: Any, spec: Mapping[str, Any]) -> None:
         self.gd, self.spec = gd, dict(spec)
+        self.spec["build"] = [it for it in spec.get("build") or () for _ in range(int(it.get("n", 1)))]
         self.view: Any = None
         self.index = 0
         self.reset(None)
@@ -81,8 +87,11 @@ class ScriptPlayer:
     def _build(self, st: Any, me: int, it: Mapping[str, Any]) -> Any:
         from bloonsim.match.actions import UpgradeTower
 
-        if "place" in it:
-            return place_action(st, self.gd, me, str(it["place"]), it.get("spot"))
+        if "place" in it:  # a list: its first tower with a legal spot; "lottery": the rolled fourth tower
+            ts = it["place"] if isinstance(it["place"], list) else [it["place"]]
+            ts = [self.spec.get("lottery_tower") if t == "lottery" else t for t in ts]
+            return next((a for t in ts if t in st.players[me].loadout.towers
+                         for a in [place_action(st, self.gd, me, str(t), it.get("spot"))] if a is not None), None)
         k = int(it["upgrade"])
         if k >= len(self.placed) or self.placed[k] not in st.sides[me].towers:
             return None
@@ -186,11 +195,11 @@ def place_action(st: Any, gd: Any, me: int, t: str, spot: Any = None) -> Any:
         spot = spots[min(n, len(spots) - 1)] if spots else None
     if spot is None:
         pc = placement_candidates(st, gd, me, (t,))
-        if pc:
-            return pc[0][1]
-        # no book / coverage spot: the type's best measured spot, else the field's centre
-        ms = measured_spots(gd, str(sd.map_name), str(sd.map_side), t)
-        spot = ms[0] if ms else (C.SIDE_WIDTH / 2.0, C.SIDE_HEIGHT / 2.0)
+        if pc:  # through nearest_legal: a book / coverage spot under the HUD moves off it
+            spot = (pc[0][1].x, pc[0][1].y)
+        else:  # no book / coverage spot: the type's best measured spot, else the field's centre
+            ms = measured_spots(gd, str(sd.map_name), str(sd.map_side), t)
+            spot = ms[0] if ms else (C.SIDE_WIDTH / 2.0, C.SIDE_HEIGHT / 2.0)
     q = nearest_legal(sd, gd, t, float(spot[0]), float(spot[1]))
     return None if q is None else PlaceTower(t, *q)
 

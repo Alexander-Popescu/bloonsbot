@@ -23,7 +23,8 @@ schedules the next round, ``match.rounds.handle_round_end``; each slot has its o
 ``side{slot}.*``), its side the left when ``(seed // 2) % 2`` is 0, else the right; the engine's RNG seed is
 ``seed // 4``. Seeds 2k and 2k + 1 put ``a`` on the same side with the host swapped.
 
-A spec's ``extra_lives`` (default 0) is added to its seat's lives at the start (``net_lib.data.PASSIVE``: an
+A script spec's ``lottery`` list (:func:`_rolled`) gives it a fourth tower drawn by the seed (the game's lottery
+slot, ``MatchConfig.lottery_tower``); the bot keeps its three. A spec's ``extra_lives`` (default 0) is added to its seat's lives at the start (``net_lib.data.PASSIVE``: an
 opponent nothing sent kills). The game ends at a death (``why`` ``death``: the living seat wins), at the start of round ``max_round + 1``
 (``cap``: the higher ``score`` wins; equal: ``winner`` None), or when a player raises in its own code (``error``:
 that player loses; the error in ``errors``); an exception of the harness or the engine propagates. ``score``: per
@@ -164,6 +165,19 @@ def _loadout(spec: Mapping[str, Any], gd: Any) -> Any:
     return Loadout(tuple(spec["loadout"]), tuple(pw))
 
 
+def _rolled(spec: dict, seed: int) -> dict:
+    """A script spec with ``"lottery": [towers]``: its fourth tower drawn from that list by ``seed // 2`` (both hosts
+    of a seed pair draw the same), added to its loadout and named ``lottery_tower`` (``league.script``'s
+    ``"place": "lottery"``); any other spec as it is."""
+    import random
+
+    pool = [t for t in spec.get("lottery") or () if t not in spec.get("loadout", ())]
+    if spec.get("kind") != "script" or not pool:
+        return spec
+    t = random.Random(int(seed) // 2).choice(pool)
+    return {**spec, "loadout": list(spec["loadout"]) + [t], "lottery_tower": t}
+
+
 def seat_game(x: dict, seat: dict, seed: int, max_round: int | None = None) -> dict:
     """One game of ``x`` against the ``seat`` spec on the seat's record (module docstring, "Seat games")."""
     return play(x, seat, None, seed, max_round)
@@ -188,6 +202,7 @@ def play(a: dict, b: dict, map_name: str | None, seed: int, max_round: int | Non
     from ladder_lib.search import arena
 
     t0, seed = time.perf_counter(), int(seed)
+    a, b = _rolled(a, seed), _rolled(b, seed)
     hs = G.hash_seed_problem()
     if hs is not None:
         raise RuntimeError(hs)
@@ -242,6 +257,7 @@ def play(a: dict, b: dict, map_name: str | None, seed: int, max_round: int | Non
     except _Out as e:
         why, loser = "error", int(e.args[0])
     out = {"why": why, "map": map_name, "a_side": a_side, "a_host": sa == 0, "errors": errors, "rounds": rounds,
+           "lottery": [a.get("lottery_tower"), b.get("lottery_tower")], "mode": mode, "ruleset": ruleset,
            "thinks": ab([getattr(getattr(s, "player", None), "n_thinks", 0) for s in seats]),
            "defend_s": ab([getattr(getattr(s, "player", None), "defend_s", None) for s in seats])}
     if r is None:  # a spec could not be made
