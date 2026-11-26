@@ -12,6 +12,13 @@
                                                          league_lib/seed_league.json; each of its actions mapped onto
                                                          a move (``Env.move_of``); written to game_data/net/mapcheck_K.json
     tools/net.py mapcheck --sum                          the parts' share mapped and the unmapped kinds
+    tools/net.py collect [--games G] [--dir D] [--weights W]  net_lib.data's games on --workers processes for
+                                                         --minutes (resumable): today's bot, or with W the network
+                                                         playing while the bot shadows it
+    tools/net.py toy                                     the trainer's known-answer check
+    tools/net.py train [--dirs D1,D2] [--epochs E] [--out F]  supervised training (net_lib.train), a tenth held out
+    tools/net.py gate --weights W                        today's bot and the network each against the nine scripts
+                                                         on 10 maps x 4 cells (resumable): deaths, kills, lives
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ import json
 import math
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -130,11 +138,6 @@ def tracecheck(path: str | None) -> None:
     print(f"{len(pick) - bad} of {len(pick)} sampled ticks match")
 
 
-def _scripts() -> list[dict]:
-    d = json.loads((ROOT / "tools" / "league_lib" / "seed_league.json").read_text(encoding="utf-8"))
-    return [p for p in d["players"] if p.get("kind") == "script"]
-
-
 def mapcheck(part: int, of: int, games: int) -> None:
     from league_lib import arena as A
 
@@ -152,12 +155,15 @@ def mapcheck(part: int, of: int, games: int) -> None:
             st = self.player.view.state
             for x in out:
                 k = env.move_of(st, self.i, x)
+                k = env.name(k) if isinstance(k, int) else k
                 if k is not None:
                     counts[k] = counts.get(k, 0) + 1
         return out
 
     A._Seat.act = act
-    sc = _scripts()
+    from net_lib.data import scripts
+
+    sc = scripts()
     res = []
     for g in range(part, games, of):
         b, m, seed = sc[g % len(sc)], MAPS[g % len(MAPS)], g // len(sc)
@@ -167,6 +173,104 @@ def mapcheck(part: int, of: int, games: int) -> None:
         print(json.dumps(res[-1]), flush=True)
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"mapcheck_{part}.json").write_text(json.dumps({"games": res, "counts": counts}, indent=1))
+
+
+def _collect_part(args: tuple) -> None:
+    from net_lib.data import run
+
+    games, part, of, minutes, out, weights = args
+    run(range(games), part, of, minutes, Path(out), weights)
+
+
+def collect(games: int, workers: int, minutes: float, out: Path, weights: str | None) -> None:
+    """``net_lib.data.run`` on ``workers`` processes (games ``g % workers == part``), then the store's totals."""
+    import multiprocessing as mp
+
+    from net_lib.data import load
+
+    with mp.get_context("spawn").Pool(workers) as pool:
+        pool.map(_collect_part, [(games, k, workers, minutes, str(out), weights) for k in range(workers)])
+    x, _m, y, _g, metas = load([out])
+    print(f"{out}: {len(metas)} games stored, {len(y)} rows; unmapped actions "
+          f"{sum(sum(m['unmapped'].values()) for m in metas)}, label masked {sum(m['masked'] for m in metas)}, "
+          f"points {sum(m['points'] for m in metas)}, wait {sum(m['wait'] for m in metas)}")
+
+
+def train(dirs: list[str], epochs: int, out: str) -> None:
+    """The supervised network on the stores ``dirs`` (under game_data/net/), every tenth game held out; saved to
+    game_data/net/``out``."""
+    import numpy as np
+
+    from ladder_lib.search import arena
+
+    from net_lib.data import load
+    from net_lib.env import Env
+    from net_lib.train import fit, report, weights_of
+
+    env = Env(arena()[0])
+    x, m, y, gi, metas = load([OUT / d for d in dirs])
+    test = gi % 10 == 0
+    print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out, every tenth game)")
+    yi = y.astype(np.int64)
+    net = fit(x[~test], m[~test], yi[~test], epochs=epochs, rw=weights_of(yi[~test], len(env.moves)))
+    names = [env.name(j) for j in range(len(env.moves))]
+    report(net, x[~test], m[~test], yi[~test], names, "train")
+    report(net, x[test], m[test], yi[test], names, "held out")
+    net.save(OUT / out)
+    print(f"weights: {OUT / out}")
+
+
+GATE_MAPS = 10
+
+
+def _gate_part(args: tuple) -> None:
+    """Games ``g % of == part`` of the gate for ``weights`` (None: today's bot), each to game_data/net/<tag>/g.json:
+    game ``g`` is map ``g % 10`` of every (M // 10)-th plan map, script ``(g // 10) % 9``, cell ``g // 90``."""
+    from league_lib import arena as A
+
+    from net_lib.data import plan_maps, scripts
+
+    from ladder_lib.search import arena
+
+    part, of, weights, tag, minutes = args
+    end = time.time() + 60 * minutes
+    pm, sc = plan_maps(arena()[0]), scripts()
+    maps = pm[::max(1, len(pm) // GATE_MAPS)][:GATE_MAPS]
+    d = OUT / tag
+    d.mkdir(parents=True, exist_ok=True)
+    a = dict(A.BOT) if weights is None else {"kind": "net", "name": "net", "weights": weights}
+    for g in range(part, GATE_MAPS * len(sc) * 4, of):
+        f = d / f"g{g:04d}.json"
+        if f.exists() or time.time() > end:
+            continue
+        b, m, seed = sc[(g // GATE_MAPS) % len(sc)], maps[g % GATE_MAPS], g // (GATE_MAPS * len(sc))
+        res = A.play(a, b, m, seed, int(b.get("max_round") or 30))
+        f.write_text(json.dumps({"g": g, "map": m, "opp": b["name"], "seed": seed, **{k: res.get(k) for k in (
+            "winner", "why", "round", "lives", "errors")}}))
+
+
+def gate(weights: str | None, workers: int, minutes: float) -> None:
+    """Both players' gate games (module docstring), then the table."""
+    import multiprocessing as mp
+
+    runs = [(None, "gate_bot"), (weights, "gate_net")]
+    with mp.get_context("spawn").Pool(workers) as pool:
+        pool.map(_gate_part, [(k, workers, w, tag, minutes) for w, tag in runs for k in range(workers)])
+    rows = {}
+    for w, tag in runs:
+        rs = [json.loads(f.read_text()) for f in sorted((OUT / tag).glob("g*.json"))]
+        n = len(rs)
+        deaths = sum(r["why"] == "death" and r["winner"] == 1 for r in rs)
+        kills = sum(r["why"] == "death" and r["winner"] == 0 for r in rs)
+        errs = sum(r["why"] == "error" for r in rs)
+        lives = sum(int((r["lives"] or [0])[0]) for r in rs) / max(1, n)
+        rows[tag] = (n, deaths, kills, errs, lives)
+        print(f"{tag}: {n} games, deaths {deaths}, kills {kills}, errors {errs}, mean lives left {lives:.1f}")
+    nb, db, _kb, _eb, lb = rows["gate_bot"]
+    nn, dn, _kn, _en, ln = rows["gate_net"]
+    ok = nb == nn and dn <= db and ln >= lb - 5
+    print(f"gate: {'PASS' if ok else 'FAIL'} (the network dies {dn} times against {db}, mean lives {ln:.1f} against "
+          f"{lb:.1f}; games {nn} / {nb})")
 
 
 def mapsum() -> None:
@@ -186,7 +290,7 @@ def mapsum() -> None:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/net.py")
-    ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck"))
+    ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate"))
     ap.add_argument("trace", nargs="?", default=None)
     ap.add_argument("--games", type=int, default=None)
     ap.add_argument("--rounds", type=int, default=20)
@@ -194,9 +298,25 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--part", type=int, default=0)
     ap.add_argument("--of", type=int, default=1)
     ap.add_argument("--sum", action="store_true")
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--minutes", type=float, default=12.5)
+    ap.add_argument("--dir", default="bot", help="collect: the store under game_data/net/")
+    ap.add_argument("--weights", default=None, help="collect: the network (a weights file under game_data/net/) "
+                                                    "plays, the bot shadows it; gate: the network")
+    ap.add_argument("--dirs", default="bot", help="train: stores under game_data/net/, comma-separated")
+    ap.add_argument("--epochs", type=int, default=10)
+    ap.add_argument("--out", default="copy.npz", help="train: the weights file under game_data/net/")
     a = ap.parse_args(argv)
+    if a.weights is not None:
+        a.weights = str(OUT / a.weights)
     if a.cmd == "layout":
         layout()
+    elif a.cmd == "toy":
+        from net_lib.train import toy
+
+        toy()
+    elif a.cmd == "train":
+        train(a.dirs.split(","), a.epochs, a.out)
     elif a.cmd == "speed":
         speed(a.games or 10, a.rounds, a.map)
     elif a.cmd == "tracecheck":
@@ -210,7 +330,12 @@ def main(argv: list[str]) -> int:
         if G.hash_seed_problem() is not None:  # the arena needs fixed string hashes: run again as a game process
             p = subprocess.run(V.game_cmd(ROOT, "tools/net.py", *argv), env=V.game_env(), check=False)
             return p.returncode
-        mapcheck(a.part, a.of, a.games or 40)
+        if a.cmd == "collect":
+            collect(a.games or 5000, a.workers, a.minutes, OUT / a.dir, a.weights)
+        elif a.cmd == "gate":
+            gate(a.weights, a.workers, a.minutes)
+        else:
+            mapcheck(a.part, a.of, a.games or 40)
     return 0
 
 

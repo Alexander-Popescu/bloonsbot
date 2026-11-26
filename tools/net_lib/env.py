@@ -24,7 +24,8 @@ would refuse now (cash, tier, cooldown, no spot, set not on sale, queue full, an
 **NetPlayer**: the ``Player`` protocol (``bind_match``, ``reset``, ``act``) for ``league.game.make_player``'s spec
 ``{"kind": "net", "name", "weights": path | null}``: a decision every :data:`DECIDE_TICKS`, each decision's actions
 landing a lag drawn from :data:`LAG_TICKS` later (``random.Random(seed)``); bananas are clicked at every decision.
-``weights`` null: a randomly initialised network is run and the move is drawn uniformly from the unmasked ones.
+``weights`` null: a randomly initialised network is run and the move is drawn uniformly from the unmasked ones;
+else the network's most probable unmasked move is played.
 """
 
 from __future__ import annotations
@@ -299,10 +300,10 @@ class Env:
         xy = track_point(self.gd, sd.map_name, sd.map_side, name)
         return None if xy is None else ActivatePower(name, float(xy[0]), float(xy[1]))
 
-    def move_of(self, st: Any, me: int, a: Any) -> str | None:
-        """The move an engine action ``a`` decided on ``st`` is, by kind and tower type (its name: the move's parts
-        joined by ``_``); ``unmapped <why>`` when none is; None for a banana click. A camo / regrow send is the all-in
-        of that modifier (the only moves that send one)."""
+    def move_of(self, st: Any, me: int, a: Any) -> int | str | None:
+        """The move (its index in :attr:`moves`) an engine action ``a`` decided on ``st`` is, by kind and tower type;
+        ``unmapped <why>`` when none is; None for a banana click. A camo / regrow send is the all-in of that
+        modifier (the only moves that send one)."""
         from bloonsim.decision_core import react as R
 
         k = type(a).__name__
@@ -328,7 +329,11 @@ class Env:
             mv = ("power", a.power)
         if mv is None or mv not in self.index:
             return f"unmapped {k}" + ("" if mv is None else f" {mv}")
-        return "_".join(str(v) for v in mv)
+        return self.index[mv]
+
+    def name(self, j: int) -> str:
+        """Move ``j``'s name: its parts joined by ``_``."""
+        return "_".join(str(v) for v in self.moves[int(j)])
 
     # ---- the actions ----
     def act(self, st: Any, me: int, move: int) -> list[Any]:
@@ -426,11 +431,10 @@ class NetPlayer:
             ok = np.flatnonzero(m)
             j = int(ok[self.rng.randrange(len(ok))])
         else:
-            j = int(np.searchsorted(np.cumsum(p), self.rng.random() * float(p.sum())))
-            j = min(j, len(p) - 1)
+            j = int(p.argmax())
         self.t_forward += time.perf_counter() - t0
         self.decisions += 1
-        mv = "_".join(str(v) for v in env.moves[j])
+        mv = env.name(j)
         self.chosen[mv] = self.chosen.get(mv, 0) + 1
         lag = self.rng.randint(*LAG_TICKS)
         acts = env.act(st, me, j)
