@@ -1464,17 +1464,15 @@ FS_SPLIT static void live_effect(Ctx& c, Side& side, Task& task) {
     if (l.e_has_duration) timerfire_step(c, side, task, DT);
 }
 
-// engine.tasks.core.live_aoe: AreaOfEffect Duration > 0 refires every tick until its duration ends
+// engine.tasks.core.live_aoe (CAreaOfEffectTask::Process @0x10039be72): elapsed += dt, fire, then end when
+// elapsed >= Duration (the last tick fires)
 FS_SPLIT static void live_aoe(Ctx& c, Side& side, Task& task) {
     LiveTask& l = *task.l;
     l.elapsed = f32(l.elapsed + DT);
-    if (l.elapsed >= l.duration) {
-        task.alive = false;
-        return;
-    }
     TCtx t = ctx_from_live(side, l);
     t.ug_ok = l.ug_ok;  // [pw-track]
     aoe_apply(c, *l.node, t, l.ox, l.oy);
+    if (l.elapsed >= l.duration) task.alive = false;
 }
 
 // one live task's Process: the live-kind registry (engine.tasks.LIVE_PROCESSORS). Kinds the C++ engine does not

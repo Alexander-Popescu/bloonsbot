@@ -177,15 +177,15 @@ def _policy(ctx: Any) -> Any:
 
 @register_live("aoe")
 def live_aoe(side, gd, ctx, task) -> None:  # noqa: ANN001 - LiveProcessor signature
-    """AreaOfEffect with Duration > 0: fires again every tick until its duration ends (ES §5.5)."""
+    """AreaOfEffect with Duration > 0 (``CAreaOfEffectTask::Process`` @0x10039be72, Duration +0x1e4 > 0): elapsed
+    (+0x1e8) += dt, FireAt at the task's position, then Terminate when elapsed >= Duration (the last tick fires)."""
     task.elapsed = f32(task.elapsed + ctx.dt)
-    if task.elapsed >= task.duration:
-        task.alive = False
-        return
     tctx = _ctx_from_live(side, gd, ctx, task)
     if task.underground_ok:  # [pw-track]
         tctx.extra["underground_ok"] = True
     _aoe_apply(_live_spec(gd, ctx, task), tctx, (task.x, task.y))
+    if task.elapsed >= task.duration:
+        task.alive = False
 
 
 @register_live("timer")
