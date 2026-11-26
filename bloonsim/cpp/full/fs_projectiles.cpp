@@ -623,7 +623,7 @@ static void move_target(Ctx& c, Side& side, Projectile& p, Task& task) {
         // 0x100411a0e: atan2f(bloon GetXY - projectile GetXY), world positions, float32
         double wx, wy, ox, oy;
         get_wpos(side, p, &wx, &wy, &ox, &oy);
-        double want = f32(std::atan2(f32(f32((double)b.y[row] + oy) - wy), f32(f32((double)b.x[row] + ox) - wx)));
+        double want = std::atan2((float)f32(f32((double)b.y[row] + oy) - wy), (float)f32(f32((double)b.x[row] + ox) - wx));
         double cur = w0f(f32(std::atan2(dy, dx)));
         double diff = wrap_ff(f32(want - cur));
         double nl = f32(-lim);

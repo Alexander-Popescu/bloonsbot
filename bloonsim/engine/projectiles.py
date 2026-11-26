@@ -1240,11 +1240,13 @@ def _move_target(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
             row = row_of(side, found)
     dx, dy = m["dir"]
     if row is not None:
-        # turn (0x1004119d8-0x100411bd5): float32 throughout, atan2 in double -> float
+        # turn (0x1004119d8-0x100411bd5): float32 throughout, cur = MATHS::atan2 in double -> float
         lim = f32(f32(f32(f32(float(mv.get("TurnSpeed", 0.0))) * ctx.dt) * _PI_F) / f32(180.0))
-        # 0x100411a0e: atan2f(bloon GetXY - projectile GetXY), world positions, float32
+        # 0x100411a0e: atan2f(bloon GetXY - projectile GetXY), world positions, float32 (libm atan2f, which
+        # numpy's float32 arctan2 calls)
         wx, wy, ox, oy = _wpos(side, p)
-        want = f32(math.atan2(float(f32(f32(float(b.y[row]) + oy) - wy)), float(f32(f32(float(b.x[row]) + ox) - wx))))
+        want = float(np.arctan2(np.float32(f32(f32(float(b.y[row]) + oy) - wy)),
+                                np.float32(f32(f32(float(b.x[row]) + ox) - wx))))
         cur = _w0(f32(math.atan2(float(dy), float(dx))))
         diff = _wrap_f(f32(want - cur))
         lo = max(f32(-lim), diff)  # maxss(-lim, diff)
