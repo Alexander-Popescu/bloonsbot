@@ -82,3 +82,51 @@ Decompiles: `tools/ida_run.py --db portQ0 decomp <addr>` (`game_data/ida/out_por
 - GetType @0x100172980 (SBloonInfo+0x30), IsStatusEffectPresent @0x100172ade (exact key in the status map; callers
   CBloonManager::Add and GetBloonsBetweenDistancesSecondsAgo, both verified). equal.
 - CBloon @0x1001725f4: thunk to the ctor. MarkStatusEffectsForRemoval @0x100172c44: no caller (xrefs empty).
+- CalculatePopReward @0x10017348e (asm): float +0x310 = Mod.CashPerPop((float)(u32)+0x30c) (CModifierStack slot
+  +0x80); caller CApplyDamageTask::FireAt. `tools/data_keys.py . CashPerPop`: only UpgradeDefinitions/
+  MonkeyVillage.upgrades `[1.0, 0]` (x1), so +0x310 = +0x30c for every 6.24 value. equal.
+
+### CApplyPlayerDamageTask (data type PlayerDamage)
+
+- ctor @0x1006975fe / @0x100697682: Amount +0x1d8 = 0, MinHealth +0x1e8 = 0 (`special.player_damage` defaults 0 / 0).
+  Clone @0x10069768c copies both. ConstructTaskAtIndex @0x100697716 builds sub-task i through ConstructSubTasks with
+  an enabled-subtask filter term (1, `1 << i`, include) from CreateSubtaskFilterFromIndex @0x1006978b4; the sim runs
+  `task.children[idx]`. equal.
+
+### CBaseFactory<SGameSetup,SGameSetup>, CBaseFactory<map<string,SUpgradeInfo>>
+
+- ctors @0x10008c4b6 / @0x10003b394 (empty name cache), GetInfo @0x10008cae8 / @0x10008ca30 (name lookup in the
+  cache, create through vfunc +0x28 on a miss, error log on NULL): data loading, no game rule. equal.
+
+### CBloonSpawnedEventWeaponTask (Sabotage Supply Lines, Purge)
+
+- ctor @0x10039fd8e / @0x10039fe4e: active +0x1e8 = 0, remaining +0x1ec = 0, count +0x1f0 = -1, filter empty. Clone
+  @0x10039ffde copies Duration +0x1ec, the filter terms and the weapon; active / count stay the ctor's. FireAt
+  @0x1003a00f4: once, active, subscribe, ConstructSubTasks into +0x238. Process @0x1003a0286: active ->
+  `remaining -= dt`, `<= 0` -> Terminate. HandleEvent @0x1003a0154: skipped when terminated (+0xf0); active ->
+  count -= 1, a bloon without +0x2fc that passes the filter gets each sub-task (Clone, vfunc +0x1d0, added to the task
+  manager, TimeRemaining(+0x1ec), FireAt(bloon, bloon position, 0)); count 0 -> Terminate. GetTargetPointer
+  @0x1003a02bc: +0x1f8. `special.bloon_spawned_event` / `live_spawn_event` / `on_bloon_spawned` and fs_tasks.cpp
+  `do_spawn_event` / `live_spawn_event` / `on_bloon_spawned` do the same. equal.
+
+### CBoostReducerTask
+
+- ctor @0x100348110: +0x1e0 = 0, Boost +0x1e8 = 1 (Tower), Amount +0x1ec = 0 (sim defaults "Tower", 0.0). Clone
+  @0x100348162 copies them. Process @0x100348296: empty. HandleEvent(CTowerRemovedEvent) @0x100348330: the user tower
+  (+0xe8) -> Terminate (verified, `towers.remove_tower`). equal.
+
+### CRedeployTowerTask, CCircleMapMaskModifier (Heli Pilot Redeploy)
+
+- CRedeployTowerTask ctor @0x1004445c8, Clone @0x10044472e (no own fields), Process @0x1004446fa (Terminate),
+  FireAt @0x1004445f6: loads the manual target screen with the user tower (UI only; no game state). The sim's
+  `special.binary_only` reports RedeployTower unimplemented; the redeploy itself is CAircraft::UpdateMotion flight
+  mode 0x10 (0x10029e8f9..0x10029eb3c: within 20 of the tower, CanPlaceTower at the drop point, then a
+  CCircleMapMaskModifier (tower +0x217 set: radius +0x218) or a CAreaMapMaskModifier (PlacementWidth / Height)
+  reserving the drop, AddMaskModifier; within 20 of the drop: RemoveMaskModifier, move the tower, CTowerMovedEvent)
+  started by message 29. Not modelled in either engine (`aircraft.py` REDEPLOY reports `aircraft:RedeployTower`). open:
+  CAircraft is another share's class, and message 29's payload is not traced.
+- CCircleMapMaskModifier: ctor @0x10022b23a (pos +0x8, flags +0x10, radius +0x30), ContainTest(circle)
+  @0x10022b2e2 (`a <= r` and `(r - a)^2 >= d^2`), HitTest(circle) @0x10022b4a4 (`(a + r)^2 >= d^2`),
+  ContainTest(rect) @0x10022b268 (all four corners within r^2), HitTest(rect) @0x10022b324 (centre in the rect, else
+  any edge meets the circle: LineCircleIntersection x4). Constructed only by the Redeploy drop above and by
+  CChangeTerrainTask::ApplyModifier (`Type=ChangeTerrain`: no file). not-modelled, open with the Redeploy.
