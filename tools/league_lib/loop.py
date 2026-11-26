@@ -87,7 +87,9 @@ from bloonsim.league import version as V  # noqa: E402
 SPRT = S.SPRT(elo0=0.0, elo1=400.0 * math.log10(0.6 / 0.4), alpha=0.05, beta=0.05)
 SIGMA = 0.25  # the log-normal step's sd (an additive step of SIGMA * (hi - lo) for a parameter at or below 0)
 DEFAULTS = {"children": 8, "maps_per_batch": 1, "cap": 8}
-CODE_GLOBS = ("bloonsim/decision_core/*.py", "tools/league_lib/*.py", "tools/ladder_lib/*.py",
+#: of ``tools/league_lib`` only the arena plays a game (``loop.py`` and ``seed_league.json`` are not hashed: a script
+#: is in a game's key by its name)
+CODE_GLOBS = ("bloonsim/decision_core/*.py", "tools/league_lib/arena.py", "tools/ladder_lib/*.py",
               "bloonsim/engine/**/*.py", "bloonsim/match/**/*.py", "bloonsim/fast/*.py", "bloonsim/economy/*.py",
               "bloonsim/maps_ai/**/*.py", "bloonsim/maps_ai/**/*.json", "bloonsim/constants.py")
 #: the map plans are not in the code hash: a game's key carries its map's plan file hash (:func:`plan_hashes`)
@@ -799,6 +801,11 @@ def fake() -> int:
     hd0 = code_hash(tree, {}, tree / "data")
     (tree / "data/towers.json").write_text("[2]\n")
     hd1 = code_hash(tree, {}, tree / "data")
+    (tree / "tools/league_lib").mkdir(parents=True, exist_ok=True)
+    (tree / "tools/league_lib/loop.py").write_text("# a loop change\n")
+    h1l = code_hash(tree, {})
+    (tree / "tools/league_lib/arena.py").write_text("# an arena change\n")
+    h1a = code_hash(tree, {})
     (tree / "bloonsim/decision_core/plan.py").write_text("# a decision code change\n")
     h2 = code_hash(tree, {})
     stored = lambda r: (store() / f"_fake_{r}" / "games.jsonl").read_text().splitlines() if (  # noqa: E731
@@ -934,6 +941,7 @@ def fake() -> int:
         ("seat error: stored as that seat's loss", len(stored("P")) > 0 and "HARNESS" not in logs["P"].getvalue()),
         ("workers have fixed string hashes", all(x == (0, "0") for x in hashes)),
         ("a doc-only change keeps the code hash, a code change does not", h0 == h1 != h2),
+        ("a loop.py change keeps the code hash, an arena.py change does not", h1l == h1p != h1a),
     ]
     for name, ok in checks:
         print(f"{'PASS' if ok else 'FAIL'} {name}")
