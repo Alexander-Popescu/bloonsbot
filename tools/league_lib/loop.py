@@ -1,48 +1,61 @@
-"""League loop: the champion's parameter genome is mutated, its children play the champion's opponents on the same
-games, and a paired sequential test promotes at most one child per generation.
+"""League loop: the champion's parameter genome is mutated, its children play the league's scripts on the same games
+as the champion, and a paired sequential test with a holdout promotes at most one child per generation.
 
     init  --run NAME --maps M ... --table params.json --league seed.json [--seed S]
-    step  --run NAME --generations N --workers W --batch 16 --children 8 --cap 128 --max-round R [--arena MOD:FN]
+    step  --run NAME --generations N --workers W --batch 16 --children 8 --cap 128 --max-round R [--margin 0]
+          [--arena MOD:FN]
     table --run NAME
-    plan  --run NAME [--children 8 --batch 16 --cap 128]
+    plan  --run NAME [--children 8 --batch 16 --cap 128 --seconds-per-game S --workers W]
     --fake
 
 **Store** ``<main checkout>/game_data/league_loop/<run>/``: ``league.json`` (maps, parameter table, members
 ``{spec, kind: champion | past | script, gen, parent}``), ``games.jsonl`` (append-only, one line per finished game:
-``a, b, map, seed, max_round, version, gen, result``), ``state.json`` (generation, champion, the RNG state at the
-generation's start, ``open``: the settings of the generation in progress), ``generations.jsonl`` (one summary line
-per generation). A bot's name is the first 10 hex of ``version.params_sha256`` of its spec without ``name``; a script
-spec is kept as given. A game's key is ``(a, b, map, seed, max_round, version)``; a key in ``games.jsonl`` is never
-played again.
+``a, b, map, seed, max_round, version, gen, result``; a line cut by a kill mid-write is dropped by :func:`load`),
+``state.json`` (generation, champion, the RNG state at the generation's start, ``open``: the settings of the
+generation in progress), ``generations.jsonl`` (one summary line per generation). A bot's name is the first 10 hex
+of ``version.params_sha256`` of its spec without ``name``; a script spec is kept as given. A game's key is ``(a, b,
+map, seed, max_round, version)``; a key in ``games.jsonl`` is never played again. ``version`` is :func:`code_hash`
+(``version.league_code_hash`` with the decision code, the plans, ``tools/league_lib`` and the engine's build stamp);
+``step`` refuses to start while one of those files has uncommitted changes.
+
+**Arena** (``league_lib.arena.play``): ``a`` is slot 0; it plays the left side on an even seed and the right on an
+odd one, the engine seed is ``seed // 2``. A result with ``why == "error"`` and an error naming a seat (``seat N
+...``) is that seat's loss and is stored; any other error result, or an exception raised by ``play``, is a harness
+error: never stored, the run stops and prints it. ``main`` re-runs itself through ``version.game_cmd`` /
+``game_env`` when string hashes are not fixed, so the pool's workers (spawned from that process) have them fixed.
 
 **Generation** (:func:`schedule`, a pure function of the files: a stopped run resumes with the same games in the
 same order, and the worker count changes nothing). From the generation's RNG state: ``children`` children
-(:func:`mutate`); a batch is ``batch // 2`` pairings ``(opponent, map, seed)``, each played on both sides (the
-candidate is ``a`` at the even seed, ``b`` at seed + 1); opponents are drawn from the league without the champion
-with weight ``max((1 - w)^2, 0.05)``, ``w = (score + 1) / (games + 2)`` of the champion's games against that member
-before this generation plus the family's (champion and children) games of this generation's earlier batches; maps
-uniformly; seeds even, never repeated in the generation. Generation 0 starts with a self-check: the champion
-against an exact copy of itself on the first batch's maps and seeds; its score must lie inside ``stats.wilson`` or
-the run stops. Every batch is played by the champion and every child still in; per child the pairs (champion's
-score, child's score) on the same game give ``stats.pair_wdl``; ``SPRT(0, 70.4, 0.05, 0.05)`` (0.5 vs 0.6) runs on
-its discordant pairs only (the child's wins and losses of a pair): H1 = promotable, H0 = dropped, ``cap`` games without a decision = dropped; of the promotable the highest LLR
-is promoted; else the lower half by LLR is dropped (successive halving) and the next batch is drawn. A promoted
-child plays one holdout batch of fresh seeds with the champion (printed, it does not change the promotion). The old
-champion stays as ``past``.
+(:func:`mutate`). The test opponents are the members of kind ``script``; a cell is (opponent, map, side); a batch
+is every (opponent, map) the same number of times, each with a fresh even seed s, played by the candidate as ``a``
+on s and s + 1 (both sides), so every cell is covered equally; child and champion play the same list. Generation 0
+starts with the mirror check: the champion against an exact copy of itself on seeds 2k and 2k + 1 per map; the two
+games must be equal by side (winner side, lives and money per side), else the run stops. Per child, a pair is its
+game and the champion's on the same key: a child win when the child won (``winner == 0``) and the champion did not,
+or both have the same winner and the child's ``score[0]`` beats the champion's by more than ``margin``; a loss in
+the mirror cases; else concordant. ``SPRT(0, 70.4, 0.05, 0.05)`` (0.5 vs 0.6) runs on the discordant pairs: H0 or
+``cap`` games = dropped; of the children at H1 the highest LLR plays a holdout batch (fresh seeds, the same cells)
+with the champion and is promoted when its discordant wins there are at least its losses, else dropped (the other
+H1 children go on). Then the lower half by LLR is dropped (successive halving) and the next batch is drawn. The old
+champion stays in the league as ``past`` (not a test opponent).
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import importlib
 import io
 import json
 import math
 import multiprocessing as mp
+import os
 import shutil
+import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -60,6 +73,8 @@ from bloonsim.league import version as V  # noqa: E402
 SPRT = S.SPRT(elo0=0.0, elo1=400.0 * math.log10(0.6 / 0.4), alpha=0.05, beta=0.05)
 SIGMA = 0.25  # the log-normal step's sd (an additive step of SIGMA * (hi - lo) for a parameter at or below 0)
 DEFAULTS = {"children": 8, "batch": 16, "cap": 128}
+CODE_GLOBS = ("bloonsim/decision_core/*.py", "bloonsim/decision_core/plans/*.json", "tools/league_lib/*.py")
+TEST_KINDS = ("script",)
 
 
 def store() -> Path:
@@ -72,9 +87,43 @@ def named(spec: dict) -> dict:
     return dict(spec, name=V.params_sha256({k: v for k, v in spec.items() if k != "name"})[:10])
 
 
-def score(r: dict, side: int) -> float:
-    w = r.get("winner")
-    return 0.5 if w not in (0, 1) else float(w == side)
+def code_files(root: Path) -> list:
+    return sorted(set(V.league_code_files(root)) | {str(p.relative_to(root)) for g in CODE_GLOBS for p in root.glob(g)})
+
+
+def code_hash(root: Path, stamp: dict) -> str:
+    """sha256 of ``version.league_code_hash(root)``, the :data:`CODE_GLOBS` files (path and contents) and the engine
+    build stamp ``stamp``: a commit that changes none of them (docs) keeps the hash, so no game is replayed."""
+    h = hashlib.sha256(V.league_code_hash(root).encode())
+    for rel in sorted({str(p.relative_to(root)) for g in CODE_GLOBS for p in root.glob(g)}):
+        h.update(rel.encode() + b"\0" + (root / rel).read_bytes() + b"\0")
+    h.update(json.dumps(stamp, sort_keys=True).encode())
+    return h.hexdigest()
+
+
+def won(r: dict) -> bool:
+    return r.get("winner") == 0
+
+
+def outcome(rc: dict, rh: dict, margin: float) -> int:
+    """+1 / -1 / 0: the child's game ``rc`` against the champion's ``rh`` on the same key (module docstring)."""
+    if won(rc) != won(rh):
+        return 1 if won(rc) else -1
+    if rc.get("winner") != rh.get("winner"):
+        return 0
+    d = (rc.get("score") or [0])[0] - (rh.get("score") or [0])[0]
+    return 1 if d > margin else -1 if d < -margin else 0
+
+
+def mirrored(r1: dict, r2: dict) -> bool:
+    """Seeds 2k and 2k + 1 of a spec against itself: the same game with the slots swapped."""
+    w1, w2 = r1.get("winner"), r2.get("winner")
+    return ((w1 is None and w2 is None) or (w1 in (0, 1) and w2 == 1 - w1)) and all(
+        r1.get(k) == (r2.get(k) or [])[::-1] for k in ("lives", "money"))
+
+
+def harness_error(r: dict) -> bool:
+    return r.get("why") == "error" and not any(str(e).startswith("seat ") for e in r.get("errors") or [])
 
 
 # ---------------------------------------------------------------------------------------------------------- store
@@ -137,131 +186,121 @@ def mutate(spec: dict, table: list, rng, n: int) -> list:
 
 
 # --------------------------------------------------------------------------------------------------- the schedule
+def cells(lg: dict) -> list:
+    """The (opponent, map) of a batch: the test opponents by every map."""
+    return [(m["spec"]["name"], mp_) for m in lg["members"] if m["kind"] in TEST_KINDS for mp_ in lg["maps"]]
+
+
 def schedule(run: dict, cfg: dict):
-    """(games to play, None, log) while the generation waits for games, else ([], outcome, log)."""
+    """(games to play as (key, a spec, b spec), None, log) while the generation waits for games, else ([], outcome,
+    log)."""
     st, lg, res = run["state"], run["league"], run["res"]
     g, champ = st["gen"], st["champion"]
     spec = {m["spec"]["name"]: m["spec"] for m in lg["members"]}
     rng = np.random.Generator(np.random.PCG64())
     rng.bit_generator.state = st["rng"]
     kids = mutate(spec[champ], lg["table"], rng, cfg["children"])
-    opps = [n for n in spec if n != champ]
-    rec = {o: [0.0, 0] for o in opps}
-    for x in run["lines"]:
-        if x["gen"] < g and champ in (x["a"], x["b"]) and x["a"] != x["b"]:
-            o, side = (x["b"], 0) if x["a"] == champ else (x["a"], 1)
-            if o in rec:
-                rec[o][0] += score(x["result"], side)
-                rec[o][1] += 1
-    used, keys, log = set(), [], [f"gen {g} commit {run['version'][:12]} champion {champ} children "
-                                    + " ".join(k["name"] for k in kids)]
+    sp = {**spec, **{k["name"]: k for k in kids}}
+    cl, R, v, mg = cells(lg), cfg["max_round"], run["version"], cfg.get("margin", 0.0)
+    reps = cfg["batch"] // 2 // len(cl)
+    used, keys = set(), []
+    log = [f"gen {g} code {v[:12]} champion {champ} children " + " ".join(k["name"] for k in kids)]
 
-    def draw():
-        w = np.array([max((1.0 - (rec[o][0] + 1) / (rec[o][1] + 2)) ** 2, 0.05) for o in opps])
-        out = []
-        for _ in range(cfg["batch"] // 2):
-            o, m = opps[int(rng.choice(len(opps), p=w / w.sum()))], lg["maps"][int(rng.integers(len(lg["maps"])))]
+    def seed():
+        s = 2 * int(rng.integers(2 ** 30))
+        while s in used:
             s = 2 * int(rng.integers(2 ** 30))
-            while s in used:
-                s = 2 * int(rng.integers(2 ** 30))
-            used.add(s)
-            out.append((o, m, s))
+        used.add(s)
+        return s
+
+    def draw(what):
+        out = [(o, m, seed()) for _ in range(reps) for o, m in cl]
+        log.append(f" {what} games (opponent, map, seed; the candidate is a on seed and seed + 1) {out}")
         return out
 
-    def games(c, pairs, copy=False):
-        R, v = cfg["max_round"], run["version"]
-        return [k for o, m, s in pairs for k in ((c, c if copy else o, m, s, R, v), (c if copy else o, c, m, s + 1, R, v))]
+    def games(c, pairs):
+        return [(c, o, m, x, R, v) for o, m, s in pairs for x in (s, s + 1)]
 
-    sp = {**spec, **{k["name"]: k for k in kids}}
-
-    def play(groups):  # the missing games of these key lists, in order, as (key, a spec, b spec); [] when all are in
+    def play(groups):  # the missing games of these key lists, in order; [] when all are in
         for ks in groups:
             keys.extend(k for k in ks if k not in keys)
         return [(k, sp[k[0]], sp[k[1]]) for k in dict.fromkeys(k for ks in groups for k in ks) if k not in res]
 
-    def scores(ks):
-        return [score(res[k], k[3] % 2) for k in ks]
+    def wdl(ck, kk):
+        o = [outcome(res[a], res[b], mg) for a, b in zip(kk, ck)]
+        return S.WDL(o.count(1), o.count(0), o.count(-1))
 
-    pairs = draw()
-    log.append(f" batch 1 games {pairs}")
     if g == 0:
-        ks = games(champ, pairs, copy=True)
-        if todo := play([ks]):
+        mk = [((champ, champ, m, s, R, v), (champ, champ, m, s + 1, R, v)) for m in lg["maps"] for s in [seed()]]
+        if todo := play([[k for p in mk for k in p]]):
             return todo, None, log
-        x = S.WDL.of(scores(ks))
-        lo, hi = S.wilson(x.w + 0.5 * x.d, x.n)
-        ok = lo <= 0.5 <= hi
-        log.append(f" self-check champion vs copy {S.fmt_rate(S.rate(x))}: {'PASS' if ok else 'STOP'}")
-        if not ok:
-            return [], {"stop": "self-check", "keys": keys}, log
-    alive, hist, b, best = list(range(len(kids))), {i: ([], []) for i in range(len(kids))}, 1, None
+        bad = [p for p in mk if not mirrored(res[p[0]], res[p[1]])]
+        log.append(f" mirror check, champion against a copy on {[(k[2], k[3]) for k, _ in mk]}: "
+                   + ("PASS" if not bad else "STOP"))
+        for k1, k2 in bad:
+            log.append(f"  {list(k1)}: {json.dumps(res[k1], sort_keys=True)}")
+            log.append(f"  {list(k2)}: {json.dumps(res[k2], sort_keys=True)}")
+        if bad:
+            return [], {"stop": "mirror check", "keys": keys}, log
+    alive, ck_all, kk_all, b, best, test = list(range(len(kids))), [], {i: [] for i in range(len(kids))}, 1, None, None
+    lo, hi = SPRT.bounds
+    pairs = draw("batch 1")
     while True:
         ck = games(champ, pairs)
         kk = {i: games(kids[i]["name"], pairs) for i in alive}
         if todo := play([ck] + list(kk.values())):
             return todo, None, log
-        cs = scores(ck)
-        for i in alive:
-            hist[i][0].extend(cs)
-            hist[i][1].extend(scores(kk[i]))
-        for ks in [ck] + list(kk.values()):
-            for k, sc in zip(ks, scores(ks)):
-                o = k[1 - k[3] % 2]
-                rec[o][0] += sc
-                rec[o][1] += 1
-        lo, hi = SPRT.bounds
+        ck_all = ck_all + ck
         nxt, ok = [], []
         for i in alive:
-            x = S.pair_wdl(*hist[i])
+            kk_all[i] += kk[i]
+            x = wdl(ck_all, kk_all[i])
             dx = S.WDL(x.w, 0, x.l)  # the discordant pairs only: a concordant pair says nothing about the difference
             llr, d = SPRT.llr(dx), SPRT.decide(dx)
-            d = d or ("cap" if len(hist[i][0]) >= cfg["cap"] else None)
+            d = d or ("cap" if len(kk_all[i]) >= cfg["cap"] else None)
             log.append(f"  child {kids[i]['name']} discordant {x.w}-{x.l} concordant {x.d} llr {llr:+.3f} "
                        f"[{lo:+.3f}, {hi:+.3f}] -> {d or 'continue'}")
             (ok if d == "H1" else nxt if d is None else []).append((-llr, i))
+        ok.sort()
         if ok:
-            best = kids[min(ok)[1]]
-            break
+            i = ok[0][1]
+            hp = draw("holdout")
+            hc, hk = games(champ, hp), games(kids[i]["name"], hp)
+            if todo := play([hc, hk]):
+                return todo, None, log
+            h, x = wdl(hc, hk), wdl(ck_all, kk_all[i])
+            ch = {k: [spec[champ]["params"].get(k), w] for k, w in kids[i]["params"].items()
+                  if spec[champ]["params"].get(k) != w}
+            words = (f"{kids[i]['name']}: selection discordant {x.w}-{x.l} concordant {x.d}; holdout discordant "
+                     f"{h.w}-{h.l} concordant {h.d}; params " + ", ".join(f"{k} {a} -> {w}" for k, (a, w) in ch.items()))
+            test = {"child": kids[i]["name"], "selection": [x.w, x.d, x.l], "holdout": [h.w, h.d, h.l], "changes": ch}
+            if h.w >= h.l:
+                best = kids[i]
+                log.append(" promote " + words)
+                break
+            log.append(" holdout drops " + words)
+            nxt += ok[1:]
         nxt.sort()
         alive = [i for _, i in nxt[:math.ceil(len(nxt) / 2)]]
         if len(nxt) > len(alive):
             log.append(f"  halving drops {' '.join(kids[i]['name'] for _, i in nxt[len(alive):])}")
         if not alive:
+            log.append(" no child promoted")
             break
         b += 1
-        pairs = draw()
-        log.append(f" batch {b} games {pairs}")
-    out = {"kids": kids, "promoted": best, "rng": rng.bit_generator.state, "keys": keys}
-    if best:
-        pairs = draw()
-        log.append(f" holdout games {pairs}")
-        ck, bk = games(champ, pairs), games(best["name"], pairs)
-        if todo := play([ck, bk]):
-            return todo, None, log
-        sel = next(S.pair_wdl(*hist[i]) for i in range(len(kids)) if kids[i] is best)
-        hold = S.pair_wdl(scores(ck), scores(bk))
-        sc = lambda ks: sum(scores(ks)) / len(ks)  # noqa: E731
-        out["rng"] = rng.bit_generator.state
-        out["test"] = {"selection": [sel.w, sel.d, sel.l, sel.score], "holdout": [hold.w, hold.d, hold.l, hold.score],
-                       "holdout_child": sc(bk), "holdout_champion": sc(ck)}
-        ch = {k: [spec[champ]["params"].get(k), v] for k, v in best["params"].items() if spec[champ]["params"].get(k) != v}
-        log.append(f" promote {best['name']}: selection discordant {sel.w}-{sel.l} concordant {sel.d}; holdout "
-                   f"discordant {hold.w}-{hold.l} concordant {hold.d} (child {sc(bk):.3f}, champion {sc(ck):.3f});"
-                   f" params " + ", ".join(f"{k} {a} -> {v}" for k, (a, v) in ch.items()))
-    else:
-        log.append(" no child promoted")
-    return [], out, log
+        pairs = draw(f"batch {b}")
+    return [], {"kids": kids, "promoted": best, "test": test, "rng": rng.bit_generator.state, "keys": keys}, log
 
 
 # ------------------------------------------------------------------------------------------------------ reporting
 def record(run: dict, name: str) -> dict:
-    """{opponent: {map: WDL}} of ``name``'s games (self-play games left out)."""
+    """{opponent: {map: WDL}} of ``name``'s games as ``a`` (self games left out)."""
     out: dict = {}
     for x in run["lines"]:
-        if name in (x["a"], x["b"]) and x["a"] != x["b"]:
-            o, side = (x["b"], 0) if x["a"] == name else (x["a"], 1)
-            m = out.setdefault(o, {})
-            m[x["map"]] = m.get(x["map"], S.WDL()).add(score(x["result"], side))
+        if x["a"] == name and x["b"] != name:
+            m = out.setdefault(x["b"], {})
+            w = x["result"].get("winner")
+            m[x["map"]] = m.get(x["map"], S.WDL()).add(1.0 if w == 0 else 0.0 if w == 1 else 0.5)
     return out
 
 
@@ -269,23 +308,24 @@ def tot(per_map: dict):
     return S.WDL(*(sum(getattr(x, f) for x in per_map.values()) for f in ("w", "d", "l")))
 
 
-def report(run: dict, out: dict, kids: list) -> list:
+def report(run: dict, out: dict) -> list:
     """The generation's lines: per participant and opponent kind W-D-L; how the games ended."""
     kind = {m["spec"]["name"]: m["kind"] for m in run["league"]["members"]}
-    role = {run["state"]["champion"]: "champion", **{k["name"]: "child " + k["name"] for k in kids}}
-    wdl, ends = {}, {"death": 0, "cap": 0, "errors": 0, "rounds": []}
+    role = {run["state"]["champion"]: "champion", **{k["name"]: "child " + k["name"] for k in out.get("kids", [])}}
+    wdl, ends = {}, Counter()
+    rd = []
     for k in out["keys"]:
-        r, side = run["res"][k], k[3] % 2
-        o = "self" if k[0] == k[1] else kind.get(k[1 - side], "?")
-        t = (role.get(k[side], k[side]), o)
-        wdl[t] = wdl.get(t, S.WDL()).add(score(r, side))
-        ends[r.get("why")] = ends.get(r.get("why"), 0) + 1
-        ends["errors"] += bool(r.get("errors"))
-        ends["rounds"].append(r.get("round") or 0)
+        r = run["res"][k]
+        t = (role.get(k[0], k[0]), "self" if k[0] == k[1] else kind.get(k[1], "?"))
+        w = r.get("winner")
+        wdl[t] = wdl.get(t, S.WDL()).add(1.0 if w == 0 else 0.0 if w == 1 else 0.5)
+        ends[r.get("why")] += 1
+        ends["with errors"] += bool(r.get("errors"))
+        rd.append(r.get("round") or 0)
     lines = [f"  {p} vs {o}: {x.w}-{x.d}-{x.l}" for (p, o), x in sorted(wdl.items())]
-    rd = ends.pop("rounds")
-    lines.append(f"  ends: deaths {ends.pop('death')}, round cap {ends.pop('cap')}, games with errors "
-                 f"{ends.pop('errors')}, mean round {sum(rd) / max(1, len(rd)):.2f}" + (f", other {ends}" if ends else ""))
+    lines.append(f"  ends: deaths {ends.pop('death', 0)}, round cap {ends.pop('cap', 0)}, player errors "
+                 f"{ends.pop('error', 0)}, games with errors {ends.pop('with errors', 0)}, mean round "
+                 f"{sum(rd) / max(1, len(rd)):.2f}" + (f", other {dict(ends)}" if ends else ""))
     return lines
 
 
@@ -296,15 +336,17 @@ def _play(job):
 
 
 def step(run: dict, play, workers: int, cfg: dict) -> bool:
-    """One generation (resumes the one in progress). False when the self-check stopped the run."""
+    """One generation (resumes the one in progress). False when the run stops (mirror check, harness error)."""
     st, d = run["state"], run["dir"]
+    n = len(cells(run["league"]))
+    if not n or cfg["batch"] % (2 * n):
+        raise SystemExit(f"--batch {cfg['batch']}: a multiple of 2 x {n} (opponents x maps, each on both sides)")
     if st.get("open") is None:
         st["open"] = cfg
         V.write_json(d / "state.json", st)
     elif st["open"] != cfg:
         print(f"generation {st['gen']} in progress: its settings {st['open']} are kept")
     cfg, g = st["open"], st["gen"]
-    spec = {m["spec"]["name"]: m["spec"] for m in run["league"]["members"]}
     t0, played, replayed, shown = time.time(), 0, 0, 0
     pool = mp.get_context("spawn").Pool(workers) if workers > 1 else None
     try:
@@ -318,6 +360,9 @@ def step(run: dict, play, workers: int, cfg: dict) -> bool:
             jobs = [(play, sa, sb, k[2], k[3], k[4]) for k, sa, sb in todo]
             with open(d / "games.jsonl", "a") as f:
                 for (k, _, _), r in zip(todo, pool.imap(_play, jobs) if pool else map(_play, jobs)):
+                    if harness_error(r):
+                        print(f"HARNESS ERROR (not stored, the run stops) {list(k)}: {json.dumps(r, sort_keys=True)}")
+                        return False
                     replayed += k in run["res"]
                     line = {"a": k[0], "b": k[1], "map": k[2], "seed": k[3], "max_round": k[4], "version": k[5],
                             "gen": g, "result": r}
@@ -326,25 +371,26 @@ def step(run: dict, play, workers: int, cfg: dict) -> bool:
                     run["lines"].append(line)
                     run["res"][k] = r
                     played += 1
+    except Exception as e:  # noqa: BLE001 - raised by play: a harness error
+        print(f"HARNESS ERROR (play raised; not stored, the run stops): {type(e).__name__}: {e}")
+        return False
     finally:
         if pool:
-            pool.close()
-            pool.join()
+            pool.terminate()
     wall = time.time() - t0
-    for x in report(run, out, out.get("kids", [])):
+    for x in report(run, out):
         print(x)
     print(f"  found {len(out['keys']) - played} / played {played} / replayed {replayed}"
           + (f"; {played / wall * 3600 / workers:.0f} games per hour per process" if played and wall > 0 else ""))
     if out.get("stop"):
         print(f"STOP: {out['stop']}")
         return False
-    lg, best = run["league"], out["promoted"]
-    old = st["champion"]
+    lg, best, old = run["league"], out["promoted"], st["champion"]
     if best:
         for m in lg["members"]:
             if m["spec"]["name"] == old:
                 m["kind"] = "past"
-        if best["name"] not in spec:
+        if best["name"] not in {m["spec"]["name"] for m in lg["members"]}:
             lg["members"].append({"spec": best, "kind": "champion", "gen": g + 1, "parent": old})
         st["champion"] = best["name"]
     V.write_json(d / "league.json", lg)
@@ -353,9 +399,7 @@ def step(run: dict, play, workers: int, cfg: dict) -> bool:
     if not last or json.loads(last[0])["gen"] != g:
         rec = {o: [x.w, x.d, x.l, x.n] for o, x in ((o, tot(m)) for o, m in record(run, st["champion"]).items())}
         summ = {"gen": g, "champion": st["champion"], "previous": old, "promoted": best["name"] if best else None,
-                "changes": {k: [spec[old]["params"].get(k), v] for k, v in best["params"].items()
-                            if spec[old]["params"].get(k) != v} if best else {},
-                "test": out.get("test"), "games": len(out["keys"]), "record": rec}
+                "test": out["test"], "games": len(out["keys"]), "record": rec}
         with open(gl, "a") as f:
             f.write(json.dumps(summ, sort_keys=True) + "\n")
     st.update(gen=g + 1, rng=out["rng"], open=None)
@@ -363,20 +407,22 @@ def step(run: dict, play, workers: int, cfg: dict) -> bool:
     return True
 
 
-def budget(children: int, batch: int, cap: int, first: bool) -> int:
+def budget(children: int, batch: int, cap: int, first: bool, n_maps: int = 2) -> int:
     """The most games one generation plays: batch * sum over the batches of (children still in + the champion),
-    halving after each batch, cap / batch batches; plus the holdout (2 * batch) and at generation 0 the self-check."""
-    n, total = children, 0
-    for _ in range(math.ceil(cap / batch)):
+    halving after each batch, cap / batch batches; plus a holdout (2 * batch) after every batch but the last (each
+    can fail), and at generation 0 the mirror check (2 per map)."""
+    n, total, k = children, 0, math.ceil(cap / batch)
+    for _ in range(k):
         total += batch * (n + 1)
         n = math.ceil(n / 2)
-    return total + 2 * batch + (batch if first else 0)
+    return total + 2 * batch * k + (2 * n_maps if first else 0)
 
 
-def run_steps(run: str, gens: int, play, workers: int, cfg: dict, version: str) -> None:
+def run_steps(run: str, gens: int, play, workers: int, cfg: dict, version: str) -> bool:
     for _ in range(gens):
         if not step(load(run, version), play, workers, cfg):
-            return
+            return False
+    return True
 
 
 # ------------------------------------------------------------------------------------------------------ the fake
@@ -394,17 +440,41 @@ def fake_strength(spec: dict) -> float:
 
 
 def fake_play(a: dict, b: dict, map_name: str, seed: int, max_round: int) -> dict:
-    """A game won by ``a`` with probability logistic(strength a - strength b), drawn from a hash of the names, map
-    and seed."""
-    import hashlib
-    h = hashlib.sha256(json.dumps([a["name"], b["name"], map_name, seed]).encode()).digest()
-    u = int.from_bytes(h[:8], "big") / 2.0 ** 64
-    w = 0 if u < 1.0 / (1.0 + math.exp(fake_strength(b) - fake_strength(a))) else 1
-    return {"winner": w, "why": "death" if h[8] % 2 else "cap", "a_side": 0, "tick": 0, "round": 5 + h[9] % 10,
-            "lives": [0, 0], "money": [0, 0], "seconds": 0.0, "errors": []}
+    """The arena's sides with a hidden strength: ``a`` is left on an even seed; the left player wins with probability
+    logistic(strength left - strength right), drawn from a hash of (left, right, map, seed // 2); the winner keeps
+    1-20 lives (its ``score``), the loser 0."""
+    even = seed % 2 == 0
+    left, right = (a, b) if even else (b, a)
+    h = hashlib.sha256(json.dumps([left["name"], right["name"], map_name, seed // 2]).encode()).digest()
+    lw = int.from_bytes(h[:8], "big") / 2.0 ** 64 < 1.0 / (1.0 + math.exp(fake_strength(right) - fake_strength(left)))
+    by_side = [1 + h[10] % 20, 0] if lw else [0, 1 + h[10] % 20]
+    lives = by_side if even else by_side[::-1]
+    return {"winner": 0 if lw == even else 1, "why": "death" if h[8] % 2 else "cap", "a_side": "left" if even else
+            "right", "tick": 0, "round": 5 + h[9] % 10, "lives": lives, "money": [lives[0] * 10, lives[1] * 10],
+            "score": [float(x) for x in lives], "seconds": 0.0, "errors": []}
 
 
-class _Stop(Exception):
+def fake_slot0(a, b, map_name, seed, max_round):  # slot 0 always wins: fails the mirror check
+    return dict(fake_play(a, b, map_name, seed, max_round), winner=0)
+
+
+def fake_game_error(a, b, map_name, seed, max_round):  # an error naming no seat: a harness error
+    return dict(fake_play(a, b, map_name, seed, max_round), why="error", errors=["game: RuntimeError: boom"])
+
+
+def fake_seat_error(a, b, map_name, seed, max_round):  # seat 1 raised: its loss, stored
+    return dict(fake_play(a, b, map_name, seed, max_round), why="error", winner=0, errors=["seat 1 act: KeyError: x"])
+
+
+def fake_raise(a, b, map_name, seed, max_round):
+    raise RuntimeError("the arena itself failed")
+
+
+def worker_hashes(_):
+    return sys.flags.hash_randomization, os.environ.get("PYTHONHASHSEED")
+
+
+class _Stop(BaseException):  # a kill: not caught by step
     pass
 
 
@@ -412,8 +482,8 @@ def fake() -> int:
     seeds = [{"kind": "bot", "params": {t["name"]: t["default"] for t in FAKE_TABLE}, "plan": None},
              {"kind": "script", "name": "rush_weak", "strength": -5.0},
              {"kind": "script", "name": "rush_strong", "strength": -2.0}]
-    cfg = dict(DEFAULTS, max_round=20)
-    runs = {"A": 1, "B": 4, "C": 1, "D": 1}
+    cfg = dict(DEFAULTS, max_round=20, margin=0.0)
+    runs = {"A": 1, "B": 4, "C": 1, "D": 1, "M": 1, "H": 1, "E": 1, "P": 1}
     for r in runs:
         shutil.rmtree(store() / f"_fake_{r}", ignore_errors=True)
         init(f"_fake_{r}", ["park", "snowy_castle"], FAKE_TABLE, seeds)
@@ -443,38 +513,88 @@ def fake() -> int:
                     h.truncate(f.stat().st_size - 40)
             run_steps(f"_fake_{r}", 23, fake_play, 1, cfg, "fake")
     wall = time.time() - t0
+    for r, fn in (("M", fake_slot0), ("H", fake_game_error), ("E", fake_raise), ("P", fake_seat_error)):
+        logs[r] = io.StringIO()
+        with contextlib.redirect_stdout(logs[r]):
+            run_steps(f"_fake_{r}", 1, fn, 1, cfg, "fake")
+    with mp.get_context("spawn").Pool(2) as pool:
+        hashes = pool.map(worker_hashes, range(2))
+    tree = store() / "_fake_tree"  # the code hash over a copy of the hashed files plus a doc
+    shutil.rmtree(tree, ignore_errors=True)
+    for rel in code_files(ROOT) + ["docs/README.md"]:
+        if (ROOT / rel).is_file():
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / rel, tree / rel)
+    h0 = code_hash(tree, {})
+    (tree / "docs").mkdir(parents=True, exist_ok=True)
+    (tree / "docs/README.md").write_text("a doc-only change\n")
+    h1 = code_hash(tree, {})
+    (tree / "bloonsim/decision_core/plan.py").write_text("# a decision code change\n")
+    h2 = code_hash(tree, {})
     files = {r: {f: (store() / f"_fake_{r}" / f).read_bytes() for f in
-                 ("games.jsonl", "league.json", "state.json", "generations.jsonl")} for r in runs}
+                 ("games.jsonl", "league.json", "state.json", "generations.jsonl")} for r in "ABCD"}
     a = load("_fake_A", "fake")
     gens = [json.loads(x) for x in files["A"]["generations.jsonl"].decode().splitlines()]
+    kind = {m["spec"]["name"]: m["kind"] for m in a["league"]["members"]}
     spec = {m["spec"]["name"]: m["spec"] for m in a["league"]["members"]}
     s = [fake_strength(spec[gens[0]["previous"]])] + [fake_strength(spec[x["champion"]]) for x in gens]
     keys = [tuple(x[k] for k in ("a", "b", "map", "seed", "max_round", "version")) for x in a["lines"]]
-    print("\n".join(logs["A"].getvalue().splitlines()[:30]))
-    print("...")
-    print("\n".join(logs["A"].getvalue().splitlines()[-30:]))
-    print("run C around the stop:")
-    c = logs["C"].getvalue().splitlines()
+    test = [x for x in a["lines"] if x["a"] != x["b"]]
+    per = {}
+    for x in test:
+        per.setdefault(x["a"], Counter())[(x["b"], x["map"], x["result"]["a_side"])] += 1
+    n_cells = len(cells(a["league"])) * 2
+    even = all(len(c) == n_cells and len(set(c.values())) == 1 for c in per.values())
+    both = {(x["a"], x["b"], x["map"], x["seed"] // 2): set() for x in test}
+    for x in test:
+        both[(x["a"], x["b"], x["map"], x["seed"] // 2)].add(x["result"]["a_side"])
+    la = logs["A"].getvalue()
+    c, dl = logs["C"].getvalue().splitlines(), logs["D"].getvalue().splitlines()
     i = c.index("-- stopped --")
-    print("\n".join(c[i - 3:i + 4]))
-    print(next(x for x in c[i:] if "found" in x))
-    dl = logs["D"].getvalue().splitlines()
-    print("run D after its last line was cut: " + next(x for x in dl[dl.index("-- stopped --"):] if "found" in x))
-    print("\n".join(x for x in logs["A"].getvalue().splitlines() if x.startswith(" promote")))
-    print(f"4 runs x 30 generations in {wall:.1f} s; {len(keys)} games in A; promotions "
-          f"{sum(1 for x in gens if x['promoted'])}; budget per generation {budget(**DEFAULTS, first=False)} "
-          f"(generation 0: {budget(**DEFAULTS, first=True)}); most played {max(x['games'] for x in gens)}, "
-          f"mean {len(keys) / len(gens):.0f}")
+    k0 = next(k for k in keys if k[0] != k[1])
+    print("\n".join(la.splitlines()[:20]))
+    print("...")
+    print("one pairing: " + "; ".join(f"{list(k)} a plays {a['res'][k]['a_side']}" for k in keys
+                                      if k[:3] == k0[:3] and k[3] // 2 == k0[3] // 2))
+    print("run C after the stop: " + next(x for x in c[i:] if "found" in x).strip())
+    print("run D after its last line was cut: " + next(x for x in dl[dl.index("-- stopped --"):] if "found" in x).strip())
+    print("\n".join(x for x in la.splitlines() if x.startswith((" promote", " holdout drops"))))
+    print("mirror STOP run:\n" + "\n".join(x for x in logs["M"].getvalue().splitlines() if "mirror" in x or
+                                            x.startswith("  [") or "STOP" in x))
+    print("harness runs: " + " | ".join(next(x for x in logs[r].getvalue().splitlines() if "HARNESS" in x)[:150]
+                                         for r in "HE"))
+    print(f"worker hashes (hash_randomization, PYTHONHASHSEED): {hashes}; code hash {h0[:12]} doc change {h1[:12]} "
+          f"code change {h2[:12]}")
+    print(f"A/B/C/D x 30 generations in {wall:.1f} s; {len(keys)} games in A; promotions "
+          f"{sum(1 for x in gens if x['promoted'])}, holdout drops {la.count(' holdout drops ')}; budget per generation "
+          f"{budget(**DEFAULTS, first=False)} (generation 0: {budget(**DEFAULTS, first=True)}); most played "
+          f"{max(x['games'] for x in gens)}, mean {len(keys) / len(gens):.0f}")
     print("champion strength by generation: " + " ".join(f"{v:.2f}" for v in s))
-    checks = [("champion's hidden strength rises", s[-1] > s[0]),
-              ("stopped in generation 7 and resumed: identical files", files["A"] == files["C"]),
-              ("last games.jsonl line cut mid-line, resumed: identical files", files["A"] == files["D"]),
-              ("--workers 1 and 4: identical files", files["A"] == files["B"]),
-              ("no game key twice", len(keys) == len(set(keys))),
-              ("self-check ran and passed", "self-check champion vs copy" in logs["A"].getvalue()
-               and "STOP" not in logs["A"].getvalue()),
-              ("every promotion has a holdout line", all(x["test"] and x["test"]["holdout"] for x in gens
-                                                         if x["promoted"]))]
+    stored = lambda r: (store() / f"_fake_{r}" / "games.jsonl").read_text().splitlines()  # noqa: E731
+    checks = [
+        ("champion's hidden strength rises", s[-1] > s[0]),
+        ("stopped in generation 7 and resumed: identical files", files["A"] == files["C"]),
+        ("last games.jsonl line cut mid-line, resumed: identical files", files["A"] == files["D"]),
+        ("--workers 1 and 4: identical files", files["A"] == files["B"]),
+        ("no game key twice", len(keys) == len(set(keys))),
+        ("the candidate is a and plays both sides of every pairing", all(v == {"left", "right"} for v in both.values())),
+        ("every candidate covers every (opponent, map, side) cell equally", even),
+        ("test opponents are scripts only", all(kind[x["b"]] == "script" for x in test)),
+        ("mirror check passed on the fake", "mirror check" in la and "PASS" in la.split("mirror check")[1][:200]),
+        ("an asymmetric arena stops at the mirror check", "STOP: mirror check" in logs["M"].getvalue()),
+        ("every promotion passed its holdout (wins >= losses)",
+         all(x["test"]["holdout"][0] >= x["test"]["holdout"][2] for x in gens if x["promoted"])),
+        ("pair outcomes: win / loss / margin", [outcome(*p, m) for *p, m in (
+            ({"winner": 0}, {"winner": 1}, 0), ({"winner": 1}, {"winner": 0}, 0),
+            ({"winner": 0, "score": [5]}, {"winner": 0, "score": [4.5]}, 0),
+            ({"winner": 0, "score": [5]}, {"winner": 0, "score": [4.5]}, 1),
+            ({"winner": 1, "score": [1]}, {"winner": 1, "score": [3]}, 1))] == [1, -1, 1, 0, -1]),
+        ("harness error result: run stops, nothing stored", not stored("H") and "HARNESS ERROR" in logs["H"].getvalue()),
+        ("play raising: run stops, nothing stored", not stored("E") and "HARNESS ERROR" in logs["E"].getvalue()),
+        ("seat error: stored as that seat's loss", len(stored("P")) > 0 and "HARNESS" not in logs["P"].getvalue()),
+        ("workers have fixed string hashes", all(x == (0, "0") for x in hashes)),
+        ("a doc-only change keeps the code hash, a code change does not", h0 == h1 != h2),
+    ]
     for name, ok in checks:
         print(f"{'PASS' if ok else 'FAIL'} {name}")
     return 0 if all(ok for _, ok in checks) else 1
@@ -483,6 +603,10 @@ def fake() -> int:
 # ------------------------------------------------------------------------------------------------------- the CLI
 def main(argv: list | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    from bloonsim.league import game as G
+    if G.hash_seed_problem() is not None:  # once, at start: this process and its pool's workers get fixed hashes
+        return subprocess.run(V.game_cmd(ROOT, "tools/league_lib/loop.py", *argv), env=V.game_env(),
+                              check=False).returncode
     if argv[:1] == ["--fake"]:
         return fake()
     ap = argparse.ArgumentParser(prog="loop")
@@ -498,28 +622,35 @@ def main(argv: list | None = None) -> int:
         if c in ("step", "plan"):
             for k, v in DEFAULTS.items():
                 p.add_argument(f"--{k}", type=int, default=v)
+            p.add_argument("--workers", type=int, default=1)
+        if c == "plan":
+            p.add_argument("--seconds-per-game", type=float, default=None)
         if c == "step":
             p.add_argument("--generations", type=int, default=1)
-            p.add_argument("--workers", type=int, default=1)
             p.add_argument("--max-round", type=int, required=True)
+            p.add_argument("--margin", type=float, default=0.0)
             p.add_argument("--arena", default="league_lib.arena:play")
     a = ap.parse_args(argv)
     if a.cmd == "init":
         init(a.run, a.maps, json.loads(Path(a.table).read_text()), json.loads(Path(a.league).read_text()), a.seed)
         return 0
-    ver = V.git_head(ROOT) or "unknown"
-    run = load(a.run, ver)
     if a.cmd == "plan":
+        run = load(a.run, "")
+        mx = budget(a.children, a.batch, a.cap, run["state"]["gen"] == 0, len(run["league"]["maps"]))
         mean = {}
         for r in (a.run, "_fake_A"):  # this run's mean games per generation, and the fake run's
             f = store() / r / "generations.jsonl"
-            g = [json.loads(x)["games"] for x in f.read_text().splitlines()] if f.is_file() else []
-            mean[r] = f"{sum(g) / len(g):.0f} over {len(g)} generations" if g else "none yet"
-        print(f"next generation ({run['state']['gen']}) plays at most "
-              f"{budget(a.children, a.batch, a.cap, run['state']['gen'] == 0)} games; mean per generation: this run "
-              f"{mean[a.run]}, the fake run _fake_A {mean['_fake_A']} (defaults)")
+            mean[r] = [json.loads(x)["games"] for x in f.read_text().splitlines()] if f.is_file() else []
+        mins = (lambda n: f" = {n * a.seconds_per_game / 60 / a.workers:.0f} min on {a.workers} processes"
+                if a.seconds_per_game else "")
+        print(f"next generation ({run['state']['gen']}) plays at most {mx} games{mins(mx)}")
+        for r, g in mean.items():
+            if g:
+                print(f"  mean per generation in {r}: {sum(g) / len(g):.0f} games over {len(g)} generations"
+                      f"{mins(sum(g) / len(g))}")
         return 0
     if a.cmd == "table":
+        run = load(a.run, "")
         r = record(run, run["state"]["champion"])
         maps = run["league"]["maps"]
         print(f"champion {run['state']['champion']}: wins-draws-losses / games, total then " + " ".join(maps))
@@ -527,16 +658,21 @@ def main(argv: list | None = None) -> int:
             o = m["spec"]["name"]
             x = r.get(o, {})
             t = tot(x)
-            cells = " ".join(f"{y.w}/{y.n}" for y in (x.get(mp_, S.WDL()) for mp_ in maps))
-            print(f"{o:>14} {m['kind']:>8}  {t.w}-{t.d}-{t.l}/{t.n}  {cells}")
+            cells_ = " ".join(f"{y.w}/{y.n}" for y in (x.get(mp_, S.WDL()) for mp_ in maps))
+            print(f"{o:>14} {m['kind']:>8}  {t.w}-{t.d}-{t.l}/{t.n}  {cells_}")
         return 0
-    if a.batch % 2:
-        raise SystemExit("--batch is a number of games: even (each pairing is played on both sides)")
+    changes = V.git_changes(ROOT)
+    if changes is None:
+        raise SystemExit(f"git status failed in {ROOT}, not started")
+    dirty = [ln for ln in changes if ln.split(None, 1)[-1].split(" -> ")[-1] in code_files(ROOT)]
+    if dirty:
+        raise SystemExit(f"uncommitted changes in the hashed code, not started: {dirty}")
+    from bloonsim.fast import build_info
+    ver = code_hash(ROOT, build_info())
     mod, fn = a.arena.split(":")
     play = getattr(importlib.import_module(mod), fn)
-    cfg = {"children": a.children, "batch": a.batch, "cap": a.cap, "max_round": a.max_round}
-    run_steps(a.run, a.generations, play, a.workers, cfg, ver)
-    return 0
+    cfg = {"children": a.children, "batch": a.batch, "cap": a.cap, "max_round": a.max_round, "margin": a.margin}
+    return 0 if run_steps(a.run, a.generations, play, a.workers, cfg, ver) else 1
 
 
 if __name__ == "__main__":
