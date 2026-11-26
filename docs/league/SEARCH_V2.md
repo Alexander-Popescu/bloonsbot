@@ -1,8 +1,9 @@
 # The plan, the reaction and the plan search
 
 From the code: §1-3 (`bloonsim/decision_core/plan.py`, `react.py`, `player.py`), §7 and the farm chain (§4,
-Spots) at 07e7a3c3 (`rush-cost`; file:line below are of that commit); the rest of the search, `tools/ladder_lib/search.py`, at
-fbe37023 (`rush-cost`, `order-search` merged); the other spot facts at d652748f (`spot-facts`); `tools/mismatch.py`
+Spots) at 07e7a3c3 (`rush-cost`; file:line below are of that commit); the rest of the search (§4, §5's search
+commands, §7's `search.py` rows), `tools/ladder_lib/search.py`, at 55da7db4 (`order-search`; its `search.py:`
+references are of that commit); the other spot facts at d652748f (`spot-facts`); `tools/mismatch.py`
 at 41bf7904. Older designs (search v1 / v2, the line search, method D): this file's git history and
 `archive/search_v2/`.
 
@@ -41,7 +42,7 @@ at 41bf7904. Older designs (search v1 / v2, the line search, method D): this fil
     an end is further past the line (start - spare(start) is at least `HALF_LIVES` when start is), so it ranks
     below every end at or above half.
   - Who passes `start`: `react.defend` the think's lives (`react.py:486`, `:491`); the search's value games our
-    lives at the value game's start (`search.py:476`, `:507-508`).
+    lives at the match's start (`search.py:433`, `:464`, `:506-507`).
 
 ## 2. The reaction (`react.py`)
 
@@ -167,55 +168,132 @@ Every call (`act`, `player.py:275`), in order:
    (up to `JITTER_PX` offset where it keeps the other planned spots legal); an economy step through `money_step`
    (no think this call: one runs now, and its answer is played instead when it has one).
 
-## 4. The search (`search.py` at fbe37023)
+## 4. The search (`search.py` at 55da7db4)
 
-- `Game(map, side, K, params, prefix)`: both loadouts `BOT_TOWERS` + the bot's powers, seed 1, the rules of the
-  pool's first ladder seat (`arena()`), core `cpp_full`, his lives raised. `setup`: `arm` (every non-farm tower on
-  the prefix's board at round K's start placed on his side from tick 0, round 1: one Apprentice 0/0, so a round
-  ends when his round bloons clear), the peer, the value root (his cash 1e9, our powers set as spent). Fixed: the
-  prefix's (round K-1 result's) items done by round K's start in a value game, first in their lists; `prev` the
-  prefix with them first, `base` them alone.
-- The peer (`peer`): our seat from round K's start, round K by the prefix, K+1 and K+2 by `invest` (each `CHUNK`
-  ticks the economy purchase with the shortest payback, the wait for cash included). Per round its length and his
-  eco stream (`stream`: the unlocked send with income change > 0 and least cost / income change, as many as the
-  round's starting income x its payouts pays, at the ticks `queue` takes them). The saver: from round K's start,
-  no plan, no eco, its reaction holding the peer's K and K+1 eco streams; at round K+2's start cash, income, timer.
-- `value(plan)`: one game from the match start, the plan by `react.run` with the reaction (`towers`), the peer's
-  eco stream sent at us from the start of rounds K and K+1. At round K+2's start three games: (1) the peer's round
-  K+2 stream; (2) a rush at the round's start; (3) a rush at half the peer's round K+2 length; no eco in (2), (3).
-  Rush budget: the saver's cash + its income x the payouts by the rush tick. `rush`, per plan and game on its own
-  board at the rush tick: per set of `react.rushes`' rows (single sets only, no mix), as many as the budget pays,
-  its Bloon Boost after, scheduled by `queue` to the round's end, forked on the towers standing then alone
-  (`react.run`, no reaction, `whole`); the set taking most lives (ties: most sends taken). A game runs to round
-  K+3's start, then until his sent bloons are gone; one (rush tick, schedule) is played once.
-- A game's end (`end`): lives, purchases, his sends, and `eco` (`plan.economy` from the ticks into the round) +
-  `credit`: min(1, spendable cash (cash less `react.owed`) / price) x the gain of the plan's first open economy
-  item (after `plan.fit`: `eco` with it bought now and its price added less `eco` as is, both played the ticks it
-  takes to land); 0 with no open priced item or no positive gain. Value: dead in a game, `score(0, 0, earliest
-  death tick)`; else `score(mean economy of the three, fewest lives left)`.
-- Enumeration (`candidates`): from `base`, every sequence of `N_MOVES` moves F (next farm at its first free spot),
-  T (next path-0 tier of the first farm under tier 4, other path at most 2), E (an eco item of the round's eco set
-  at `ECO_STEPS[0]` more income, merged into a free eco item it follows); a sequence with an impossible move is left
-  out. Each with every defence opening: none, or one tower of each defence type at its first free spot by round K+1
-  or K+2. These and `prev` are valued.
-- Spot pass (`spot_pass`, on the enumeration's best): each free defence buy item in turn at each of its first
-  `N_SPOTS` free spots (`spots`: the type's pass winner first, then the spot table's order, none overlapping the
-  plan's towers), the best kept and made its type's first spot (`pref`); the best `N_TOP` are valued again with
-  their towers there (`relocate`). Farms are not in the pass. Where the spots come from: Spots, below.
-- Refine: the beam starts as the best `WIDTH` valued plus the best of each defence opening. A layer values (by
-  `WORKERS` processes) every new child of the beam's plans under `MAX_ITEMS` items: one item inserted after the
-  fixed items (a tier after its tower's items) or one free item removed (an eco item, a tower's last item);
-  economy: next farm, each open farm tier (at most 4, other path at most 2), an eco item at every place at each of
-  `ECO_STEPS` more income (an economy child with an eco item at or below an eco target before it is dropped); defence:
-  each defence type at its first free spot, each open tier of a listed tower, each without a round, by K+1, by
-  K+2. Stop: no new child, or the layer's best beats the best valued before it by less than `MIN_GAIN`. Next beam: the layer's best
-  `WIDTH` plus the best of each defence timing (round of the first defence item with one); same lists, one node.
-  Then the spot pass on the best valued plan; its plan is returned.
-- Saved: `game_data/league/ladder/<version>/own/r<K>/search/<map>_<side>.json` (`plan-search/3`: value, the three
-  games, `prev`'s value, fixed counts, nodes, width, `steps` per side, `early` (the best plan with a defence item by
-  round 1 or 2), the spot table and notes, wall seconds, commit / dirty / argv); reused only at the same commit and
-  uncommitted changes; `search` writes each side to `decision_core/plans/<map>.json`. A mirrored map is searched on
-  `left`; the other side gets mirrored spots (`other_side`, `equivalent_spot`; no legal spot: the item left out).
+- The command (`main_search_one`, `search.py:888-940`): `search-one --version V --round K --map M [--side left|right]
+  [--seed FILE]` (`--side` default `left`). K > 1: the prefix is this version's round K-1 result of the map side
+  (its `steps[side]`; no file: exit 2); K = 1: the empty plan (`:904-910`). `Game(M, side, K, LadderParams(),
+  prefix)`, `setup`, a pool of `WORKERS` spawned processes, each building and setting up the same game (`pool`,
+  `:766-771`; `_init`, `:535`), `search`, then the result file written with `done` true and printed (`show_lines`).
+  `--seed FILE`: another map side's result file (this round's), put on this side by `seeded` and then `after_base`
+  (`:936`); the first stage values it in place of the enumeration.
+- `Game(map, side, K, lp, prefix)` (`:124-156`): the game data, mode and ruleset of the pool's first ladder seat
+  (`arena`, `:111`), both loadouts `BOT_TOWERS` + `bot_powers_for` (his gives a rush its Bloon Boost), seed 1, map
+  sides (side, the other), visibility `memory`, core `cpp_full`, `rc_transit`; his lives raised (`raise_lives`). Two
+  `AtomSource` tables, `N_COVER` coverage spots, no targeting atoms: `src` ours (Spots, below), `his_spots` his
+  side's. `income0`: our income at the start.
+- `setup` (`:158-185`): the peer (below); `start`, the root with every power of ours set as spent. K > 1: `lead0` =
+  `lead(prefix, K)` and `saver0` = `saver(prefix, K)`, the value games' common start and the saver's game, each
+  played once with the prefix to round K's start; every valuation goes on from copies of them (`:173-174`). K = 1:
+  both None, and the prefix (empty from `search-one`) is played to round 1's start (`:175`). Fixed: the prefix's
+  items done (`plan.done`) on that round-K-start board, each list's done items in their order (`frozen`: their
+  counts); `base` = them alone (the enumeration's start), `prev` = them first, then the prefix's other items in
+  order (a candidate). `pref` (per defence type, the spot pass's spot) starts empty.
+- The peer (`peer`, `:287-308`), played once in `setup`: in our seat from the match's start with the game's
+  starting cash, no plan, the reaction on every think holding only when its fork loses no lives (`react.run`'s
+  `zero`), buying from the bot's loadout; the other seat has cash 1e9 and is made after every chunk the field of
+  ours (`board`, `:188`: each of our non-farm towers at his spot of the same rank in his side's spot table; `sync`,
+  `:201`: a missing tower placed, else its next tier, one action a tower). In each round m of 1 to K+2 its plan is
+  `eco_step` of our seat at the round's start. Kept: each round's length in ticks (`peers[m]["ticks"]`), used for
+  `lead`'s round estimates, the rush's queue window and the late rush's tick; printed: per round cash, income,
+  ticks, eco target, and the lives lost.
+- `eco_step(r, who)` (`:214-228`), the test opponent's eco target for a round, set at the round's start: the set
+  `plan.eco_set` gives for `who` (None: no step); one `eco` step to income + floor(income x payouts / the set's plain
+  cost) x its income change, income now, payouts the fires of `give_cash_timer` in the round's length
+  (`ledger.round_ticks`) from his income timer now (`payouts`, `:280`).
+- A game (`play`, `go`, `fwd`, `:230-259`): `react.run` with our plan (`steps`), our reaction (`towers`), the
+  game's `line` (dropped steps and hush, carried from call to call as live), `until_round`; to an estimated tick at
+  once, then `CHUNK` ticks a call, each call ending at the first chunk in the target round. He is `rival`, from his
+  own cash and income: with `eco` his plan each round's `eco_step` (computed at the round's start) and `zero`
+  thinks, the eco peer; without `eco` no plan and the bot's own lives rule (`react.defend`), the saver.
+- `lead(plan, upto, frm)` (`:382-398`): `plan` from the match's start, or from a copy of `frm`, to round `upto`'s
+  start, he the eco peer; each round played at once to its start tick + the peer's length - `CHUNK`: (rollout, each
+  round's start tick, our lives at each round's end, line). `saver(plan, upto, frm)` (`:400-412`): he with his real
+  lives (`LIVES_OFFSET` taken off), no eco, against `plan`, from the match's start or a copy of `frm`, to round
+  `upto`'s start. From a copy the line is `carried` (`:414-423`): the prefix line's hush; each dropped prefix step
+  dropped in `plan` (its first equal step of the same list not already dropped; none: nothing).
+- The value (`value`, `:425-507`), `lives0` our lives at the match's start:
+  1. `lead(plan, K+2, lead0)`: the common start `base`, at round K+2's start (`:435`).
+  2. `saver(plan, K+2, saver0)`: his cash, income, income timer, lives, purchases; the sample is some ticks into
+     round K+2, so the payouts in those ticks are taken back (cash less income x their count, the timer moved
+     back): his cash and timer at the round's true start (`:437-448`).
+  3. Three games from copies of `base` (`:466`): `stream` at tick 0 of the round, `rush` at 0, `rush late` at half
+     the peer's round K+2 length. In `stream` he plays the eco peer on (his plan: `eco_step` on the game's board
+     at the round's start); in the two rushes his plan is empty (no eco), his thinks `zero`. A rush game is played
+     to the rush tick; budget = the saver's cash + his income x the payouts from his timer in the ticks to the rush
+     tick (`:475`); there the candidates (`rush`, below), each on a copy funded with the budget (added to his own
+     cash) and its schedule submitted (`send`, `:336`: at its ticks into the round, one past: now).
+  4. Each runs to round K+3's start, then `CHUNK` ticks a call while a bloon he sent is on our track, in our queue
+     or on its way (`:486-489`). A (rush tick, schedule) is played once in a value (`done`, `:479`).
+  5. A game's economy: the mean of `plan.economy` (`eco`, `:262`: cash + the towers' sale, income and farm output
+     from the ticks into the round) at round K+2's start, every `THINK_TICKS` after it (the `answer` after each
+     chunk) and at the game's end (`:453-461`, `:490`). Its end (`end`, `:509-526`): `lost`, lives left (`scored`),
+     `dead` (over or no lives), `tick`, `eco` (0 dead), first and last samples, terms, each side's purchases, his
+     sends.
+  6. Of a rush game's candidates the one whose game ranks lower counts (`:463-464`, `:496`): dead, `score(0, 0,
+     lives0, tick)`; alive, `score(eco, lives left, lives0)`; the game keeps every candidate and the counted tag.
+  7. The value (`:505-507`): dead in any game, `score(0, 0, lives0, the earliest death tick)`; else `score(the
+     mean economy of the three, the fewest lives left of the three, lives0)`: ranked by the worst game's lives level
+     (`plan.score`: past `spare(lives0)` each life lost below any economy), then by the mean economy.
+- The rush (`rush`, `:344-380`), per rush game on its own board at the rush tick: per row of `react.rushes(board,
+  him, budget)` (one set a row, plain / camo / regrow / both, of the `RUSH_N` sets with most RBE and the largest of
+  each immunity) budget // its cost sends of the row's set, then the row's Bloon Boost; scheduled by `queue`
+  (`:318-334`: on a copy, his cash raised, each action submitted every tick from its time until the engine takes
+  it, to the peer's round K+2 length into the round); forked on the towers standing then alone (`react.run`, `by`
+  him, `whole`, the round length + `RUSH_TICKS` ticks, no plan, no reaction). Candidate A: the row taking most
+  lives there (ties: most sends taken); candidate B: the row whose taken sends cost most (ties: most RBE taken),
+  only when it is not A's row. No row: one candidate with no send.
+- The candidates (`candidates`, `:590-623`): from `base`, every sequence of `N_MOVES` moves of F (the next farm at
+  its first free spot, `free`, `:571`), T (the next path-0 tier of the first farm of the list whose path 0 is under
+  4 and whose lower path is at most 2 after it), E (`eco_item`, `:582-587`: an eco item at the list's end of
+  `ECO_STEPS[0]` more income than the highest eco target before it, else `income0`; merged into a free eco item
+  right before it: the summed target); a sequence with an impossible move is left out. Each with every defence
+  opening: none, or one tower of each non-farm type at its first free spot with round K+1 or K+2. Equal plans are
+  one.
+- `seeded` (`:784-801`): another side's plan (its file's `steps[side]`) on this side: the n-th tower of a type (in
+  its order, economy then defence) at index n of this side's spot table of the type (a farm: the farm chain), its
+  upgrades with it; a tower past the table dropped with its upgrades (printed); eco items copied. `after_base`
+  (`:804-825`): the seed after `base`: the seed's n-th tower of a type is the base's n-th of that type when the
+  base has one; then each seed item in its order but one the base holds (a buy or upgrade equal in kind, tower,
+  spot, path and tier; an eco item of no more income than the base's highest).
+- `children(plan)` (`:626-677`), every change after the fixed items of each list:
+  - one free item removed (`cut`): an eco item, or a tower's last item in its list;
+  - economy, inserted at every place after the fixed items (a tier: after its tower's items, `into`): the next
+    farm at its first free spot; each open tier of each tower of the economy list (no round; a path's next tier
+    when after it the higher path is at most 4 and the lower at most 2); an eco item at every place after the
+    fixed items at each of `ECO_STEPS` more income (`eco_item`);
+  - defence, inserted the same way: each non-farm type at its first free spot, and each open tier of each tower of
+    the defence list, each without a round, with round K+1 and with round K+2;
+  - an economy child with an eco item whose target is at or below the highest eco target before it in its list
+    (the fixed items counted) is dropped at creation (`live`, `:672-675`).
+- The stages (`search`, `:695-763`):
+  1. Valued: the candidates (with `--seed`: the seed alone) and `prev` (`:731-732`).
+  2. The spot pass on the best (`spot_pass`, `:711-722`): each free defence buy item in turn, by its place in the
+     list, valued at each of the first `N_SPOTS` of `spots` (`:563`: the type's `pref` first, then the spot
+     table's order, none overlapping another tower of the plan); the best of its spot and these kept and that spot
+     made the type's `pref`. Farms are not in the pass. The plan it returns is not used at this stage; its plans
+     are among the valued.
+  3. The best `N_TOP` of stage 1 valued again with each free defence tower at its type's `pref` where no other
+     tower overlaps (`relocate`, `:724-729`); the best of all valued saved, `done` false (`:743`).
+  4. The first beam (`:744`): the best `WIDTH` of all valued plans + the best of each defence opening (the
+     (tower, round) of every free defence item) not among them.
+  5. A layer (`:745-759`): the children of the beam's plans with fewer than `MAX_ITEMS` items, not yet valued,
+     valued by the pool; none: stop. Then the best of all valued saved, `done` false. Stop when the layer's best
+     beats the best valued before the layer by less than `MIN_GAIN`. Else the next beam: the layer's best `WIDTH`
+     + the layer's best of each defence timing (the round of the first defence item with a round, fixed items
+     counted; none) not among them.
+  6. The spot pass on the best of all valued (`:760-761`): its plan is the result, saved with `done` true by
+     `search-one` (`:938-939`).
+- The result file (`save`, `:915-934`): `game_data/league/ladder/<version>/own/r<K>/search/<map>_<side>.json`:
+  `schema` (`plan-search/3`), `map`, `side`, `k`, `towers`, `val`, `games` (the three games' ends), `prev` (`prev`'s
+  value), `done`, `fixed` (the fixed counts), `nodes` (plans valued), `width`, `steps` (per side), `early` (the best
+  valued plan with a defence item with round 1 or 2: value, words, games), `spots` (`spot_table()`), `notes`,
+  `wall_s`, and `code()` (`:863`): `commit`, `dirty`, `argv`, `date`, `worktree`.
+- A mirrored map (`mirrored`, `:103`: a stored side transform) is searched on `left` only (`:965-966`); `save`
+  writes each other side by `other_side` (`:828-851`): each buy item's spot mirrored (`mirror`, `:91`) and moved to
+  `placement.equivalent_spot` on that side's empty board, its tower's later items with it; no mirror or no legal
+  spot: the tower's items left out; the moves printed (`show_moves`). `plan-repair` writes the other side again
+  from the stored `left` plan (`:1046-1061`).
 
 ### Spots (`tools/ladder_lib/atoms.py`, `bloonsim/maps_ai/placement.py`, `bloonsim/maps_ai/spot_strength.json`)
 
@@ -272,9 +350,12 @@ Every call (`act`, `player.py:275`), in order:
 
 ## 5. Commands (`tools/ladder.py`)
 
-- `search-one --version V --round K --map M [--side]`: one map side (K > 1 needs this version's round K-1 result).
-  `search --version V --round K [--maps] [--procs N] [--rerun]`: `search-one` per map (default the "search" list of
-  `maps_ai/arena_maps.json`), child processes, 7200 s each, then the plan files. `search-show`, `plan-repair`.
+- `search-one --version V --round K --map M [--side] [--seed FILE]`: one map side (§4; K > 1 needs this version's
+  round K-1 result). `search --version V --round K [--maps] [--procs N] [--rerun]` (`search.py:943-988`):
+  `search-one` per map side (a mirrored map: `left` only; default maps the "search" list of
+  `maps_ai/arena_maps.json`), `--procs` (default 1) child processes, 7200 s each; a result on disk made at the same
+  commit and uncommitted changes is reused unless `--rerun` (`made_here`, `:875`); then each result's `steps` per
+  side to `decision_core/plans/<map>.json`. `search-show [--map]` prints results; `plan-repair --maps` (§4).
 - `rounds --from A --to B --version V [--procs 6] [--maps] [--rerun]`: per round the search, the recorded seats'
   ladder games (`run --version worktree --out-version V`), the table, `ROUND.txt` + `MANIFEST.json` (a round on disk
   at the same code is skipped), output in `rounds.log`.
@@ -308,7 +389,13 @@ own `EconomyPower_*` leaves the seat out of M5 only.
 | `RUSH_TICKS`, `RUSH_N`, `DELAY_TICKS`, `PANEL_DELAY_TICKS`, `KILL_MARGIN`, `KILL_AHEAD`, `KILL_N`, `KILL_LAG` | 3600, 3, 9, 50, 1.25, 2.0, 3, 450 | `react.py` |
 | `NEW_SPOTS`, `_EXTRA_LIVES` | 3, 1,000,000 | `react.py` |
 | `PERIOD_TICKS`, `URGENT_TICKS`, `RETRY_TICKS`, `JITTER_PX`, `MOVED_PX` | 60 (`THINK_TICKS`), 15 (`DELAY_TICKS` + 6), 240, 7.0 px, 12.0 px | `player.py` |
-| `WIDTH`, `MAX_ITEMS`, `WORKERS`, `ECO_STEPS`, `MIN_GAIN`, `N_MOVES`, `N_SPOTS`, `N_TOP`, `CHUNK`, `N_COVER` | 3, 16, 12, (10.0, 30.0, 60.0), 20.0, 4, 5, 10, 60, 12 | `search.py` |
+| `SCHEMA` | `plan-search/3` | `search.py:70` |
+| `WIDTH`, `MAX_ITEMS`, `WORKERS` | 3, 16, 12 | `search.py:72` |
+| `ECO_STEPS`, `N_MOVES`, `N_SPOTS`, `N_TOP` | (10.0, 30.0, 60.0), 4, 5, 10 | `search.py:75` |
+| `MIN_GAIN` (`plan.score` units) | 20.0 | `search.py:77` |
+| `CHUNK` (ticks a game call) | 60 | `search.py:79` |
+| `N_COVER` (overrides `LadderParams.N_COVER`) | 12 | `search.py:81`, `:151` |
+| a `search-one` child's time limit | 7200 s | `search.py:976` |
 | `FARM_SPOTS`, `FARM_MIN` | 8, 3 | `tools/ladder_lib/atoms.py` |
 | `FARM_KEEP_CLEAR` (levels) | Apprentice 3 + Chipper 2; 2 + 1; 1 + 1; none | `tools/ladder_lib/atoms.py` |
 | `COVER_SEP_PX`, `COVER_GRID_PX` | 24.0 px, 8.0 px | `tools/ladder_lib/params.py` |
