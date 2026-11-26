@@ -232,6 +232,7 @@ bool move_node_from(PyObject* d, TaskNode* n);
 bool mv_import(Projectile& p);
 PyObject* proj_priv_to_py(const Projectile& p);
 bool proj_term_on_tower_removed(const Projectile& p);  // bool(private.get("terminate_on_tower_removed"))
+void proj_terminate(Ctx& c, Side& side, Task& task);  // engine.projectiles.terminate (CProjectile::Terminate)
 void proj_priv_materialize(Projectile& p);  // [C4a] lazy private dict -> the full dict (for a key placed among them)
 enum HomingEvent : int { HE_POPPED = 0, HE_UPGRADED = 1, HE_ESCAPED = 2 };
 void homing_event(Ctx& c, Side& side, int kind, i64 bid, bool has_new, i64 new_bid);

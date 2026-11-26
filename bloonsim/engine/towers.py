@@ -595,7 +595,8 @@ def _fire_on_upgrade_target_mode(side: "SideState", gd: "GameData", ctx: "StepCo
 
 
 def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerState:
-    """Remove a tower and its dependants (children, and live tasks with TerminateOnTowerRemoved).
+    """Remove a tower and its dependants (children, and live tasks with TerminateOnTowerRemoved: terminated with their
+    terminate tasks).
 
     [s-sentry] A CreateTower sub-tower (Engineer sentry) is not removed with its parent: ``CBaseTower::SetParentTower``
     @0x1002b2070 subscribes it to CTowerRemovedEvent and ``HandleEvent(CTowerRemovedEvent)`` @0x1002b2098 only nulls
@@ -639,12 +640,16 @@ def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerS
     # @0x1001f33dc / @0x10016d408): statuses referencing it now, and statuses its surviving tasks apply later (a
     # Bloonchipper grab still returning when the chipper is sold shreds at the sold tower's position)
     gone = _gone_tower(getattr(ctx, "gd", None), t)
+    terminated = []
     for task in list(side.tasks.values()) + list(side.pending_tasks):
         if getattr(task, "owner_tower", None) != tower_id or not task.alive:
             continue
         priv = getattr(task, "private", None)
         if isinstance(priv, dict) and priv.get("terminate_on_tower_removed"):
-            task.alive = False
+            # CProjectile::HandleEvent(CTowerRemovedEvent) @0x100419ecc: TerminateOnTowerRemoved (+0x2a1) and the
+            # removed tower is the user tower -> Terminate (vtable +0x1b0, CProjectile::Terminate @0x10041acea), which
+            # runs the terminate tasks; run after this scan
+            terminated.append(task)
         elif getattr(task, "kind", None) == "randomfire":
             # [tv2-farm] the task holds a counted reference to its user tower (CWeaponTask::SetUserTower @0x100498c14
             # AddRef): it keeps firing from the removed tower. Trace btdb_20261017_030424: farm 634 sold at tick
@@ -652,6 +657,12 @@ def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerS
             task.user_tower = t
         elif isinstance(priv, dict):
             priv["gone_tower"] = gone
+    if terminated:
+        from bloonsim.engine.projectiles import terminate
+
+        for task in terminated:
+            task.private["gone_tower"] = gone
+            terminate(side, getattr(ctx, "gd", None), ctx, task)
     if side.bloons.statuses:
         # [WS4b/WS9] CShredBloon / CVac observe CTowerRemovedEvent
         on_tower_removed(side, tower_id, ctx=ctx, tower=t, gone=gone)

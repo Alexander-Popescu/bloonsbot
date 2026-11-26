@@ -442,6 +442,8 @@ def select_target(side: "SideState", gd: "GameData", ctx: "StepContext", x: floa
                 gkeys = g.keys
                 if not (mode in GLOBAL_MODES or (mode == "First" and math.isinf(r))):
                     win = grid_window(side, x, y, r)
+            elif code == 3:  # Strong: the windowed strength scan of scan_strength_window
+                gkeys, win = g.keys, grid_window(side, x, y, r)
             return _core.lib.target_scan(b, g.rows, st.hit_addon, st.rbe, route_lengths(side, gd, ctx), float(x),
                                          float(y), float(r), bool(camo_ok), bool(underground_ok), b.engine_flags,
                                          b.statuses, cf, code, gkeys, win, bool(g.x_major), C.GRID_COLS, C.GRID_ROWS)
@@ -456,6 +458,14 @@ def select_target(side: "SideState", gd: "GameData", ctx: "StepContext", x: floa
         glob = mode in GLOBAL_MODES or (mode == "First" and math.isinf(r))
         row = scan_distance_grid(side, gd, ctx, g, ok, "Last" if mode == "Last" else "First",
                                  None if glob else grid_window(side, x, y, r))
+        return None if row is None else int(side.bloons.id[row])
+    if mode == "Strong":
+        if rows.size == 0:
+            return None
+        g = get_grid(side, gd, ctx)
+        ok = np.zeros(g.n, dtype=np.bool_)
+        ok[rows] = True
+        row = scan_strength_window(side, gd, ctx, g, ok, grid_window(side, x, y, r))
         return None if row is None else int(side.bloons.id[row])
     return find_target(side, gd, ctx, rows, mode, origin, facing, arc)
 
@@ -604,6 +614,54 @@ def scan_strength_grid(side: "SideState", gd: "GameData", ctx: "StepContext", g:
             if okl[j]:
                 best = j
                 break
+    return best
+
+
+def scan_strength_window(side: "SideState", gd: "GameData", ctx: "StepContext", g: Grid, ok: np.ndarray,
+                         window: tuple[int, int, int, int]) -> int | None:
+    """``CBloonManager::GetStrongestBloon(pos, r)`` @0x100107fbe (the Strong target mode of a weapon): the strength
+    lists (+0x1888 cells, +0x3098 overflow; each sorted at the rebuild by RBE, :func:`scan_strength_grid`):
+
+    * the overflow list first: its first node passing the tests (+0x2fc / +0x2f8 / +0x2f9, ``(HitAddon + r)^2 >=
+      d^2``, the manager's CTargetingFilter) is the starting best, no compare (0x100108180-0x10010820a);
+    * then the window of :func:`grid_window`, x outer, y inner: per cell, walking the list, a node that beats the best
+      by the live ``BloonCompare_StrengthThenDistance`` @0x100109525 (higher RBE; equal RBE -> smaller distToEnd) and
+      passes the tests becomes the best and ends the cell; other nodes are skipped (0x100108280-0x100108340).
+
+    ``ok``: per row, the tests. Returns a row or None."""
+    b = side.bloons
+    n = g.n
+    if g.rows.size == 0:
+        return None
+    d2e = dist_to_end(side, gd, ctx, np.arange(n, dtype=np.int64)).tolist()
+    rbe = bloon_static(gd).rbe[b.type_idx[:n]].tolist()
+    alive = b.alive[:n].tolist()
+    okl = ok.tolist()
+
+    def beats(a: int, c: int) -> bool:  # BloonCompare_StrengthThenDistance(a, c)
+        if rbe[a] == rbe[c]:
+            return d2e[c] > d2e[a]
+        return rbe[a] > rbe[c]
+
+    def strength(seq: list[int]) -> list[int]:
+        return sorted(seq, key=lambda j: -rbe[j])  # stable: First order within equal RBE
+
+    keys = g.keys
+    rows = g.rows.tolist()
+    n_cells = int(np.searchsorted(keys, OVERFLOW_KEY, "left"))
+    best = None
+    for j in strength(rows[n_cells:]):
+        if alive[j] and okl[j]:
+            best = j
+            break
+    for cx in range(window[0], window[1] + 1):
+        for cy in range(window[2], window[3] + 1):
+            k = int(_cell_key(cx, cy, g.x_major))
+            lo, hi = int(np.searchsorted(keys, k, "left")), int(np.searchsorted(keys, k, "right"))
+            for j in strength(rows[lo:hi]):
+                if alive[j] and (best is None or beats(j, best)) and okl[j]:
+                    best = j
+                    break
     return best
 
 
