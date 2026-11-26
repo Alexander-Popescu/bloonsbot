@@ -94,7 +94,7 @@ def run(path: str, out: str, max_ticks: int | None, detail: Sequence[int] = (), 
                       f"{x.bloonset}{' camo' * bool(x.camo)}{' regrow' * bool(x.regrow)}" for x in kw.get("stream", ())]
                 cnt = {s: st.count(s) for s in dict.fromkeys(st)}
                 cur[0]["detail"].append({
-                    "callers": callers, "by": kw.get("by"), "start": kw.get("start", 0), "lag": kw.get("lag", 0),
+                    "callers": callers, "by": kw.get("by"), "late": [type(x).__name__ for x in kw.get("late", ())], "start": kw.get("start", 0), "lag": kw.get("lag", 0),
                     "ticks_arg": kw.get("ticks"), "ran": int(res[3].tick) - int(a[0].tick), "whole": kw.get("whole"),
                     "stream": cnt, "ours": [type(x).__name__ for x in kw.get("ours", ())], "counter": len(kw.get(
                         "counter", ())), "need": kw.get("need"), "answer": kw.get("answer") is not None,
@@ -138,6 +138,7 @@ def run(path: str, out: str, max_ticks: int | None, detail: Sequence[int] = (), 
             rec["kill_forks"] = self.kill_forks - k0
             if "detail" in rec:
                 rec["kill_rows"] = json.loads(json.dumps(self._kill_rows, default=str))
+                rec["rows"] = [R.row_words(r) for r in self.weighing]
                 Path(f"{out}.t{rec['tick']}.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
             cur[0] = outer
             if outer is None:
