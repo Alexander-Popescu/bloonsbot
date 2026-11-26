@@ -470,8 +470,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
            hush: int = -1) -> Answer | None:
     """Fork the position :data:`HOLD_TICKS` ahead, and on until every bloon he sent is popped or leaked (``run``'s
     ``sent``), with the plan's defence followed and no economy step played (the position without economy,
-    ``run``'s ``money``). It holds when the fork takes at most the lives one rush may
-    take (``plan.spare``: a third of the lives above half; at or below half: none), counting
+    ``run``'s ``money``). It holds when the fork takes at most what is left of the
+    match's spare (``plan.past``: the lives above the match's start lives less ``plan.spare`` of them), counting
     :data:`DEFEND_MARGIN` times the lives the fork loses (``plan.past``); ``zero``: only when the fork loses no
     lives (the plan search's test opponent). Fork ends are ordered by ``plan.score`` of
     the lives left after that margin (from the think's lives) and the economy. When it does not hold, the plan's open defence steps the cash covers (:func:`answers`
@@ -512,13 +512,13 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     At most 2 + the answers + their holders forks."""
     from bloonsim.economy.ledger import round_ticks
 
-    lives = int(state.players[int(me)].lives)
+    lives, start = int(state.players[int(me)].lives), int(gd.rules.start_lives)  # start: the match's lives
     after = lambda lost: lives - math.ceil(lost * DEFEND_MARGIN) if lost < lives else 0  # noqa: E731
-    holds = lambda lost: lost == 0 if zero else P.past(lost, lives) == 0  # noqa: E731
-    # the order of fork ends: ``plan.score`` of the lives left after the margin, from the think's lives, and the
-    # economy; dead, of the lives the fork's leak takes past zero, then the ticks to the death
+    holds = lambda lost: lost == 0 if zero else P.past(lost, lives, start) == 0  # noqa: E731
+    # the order of fork ends: ``plan.score`` of the lives left after the margin, from the match's start lives, and
+    # the economy; dead, of the lives the fork's leak takes past zero, then the ticks to the death
     rank = lambda lost, r, n: P.score(economy_of(r.state, me, gd) if after(lost) > 0 else 0.0,  # noqa: E731
-                                      after(lost) if after(lost) > 0 else min(0, lives - lost), lives, n)
+                                      after(lost) if after(lost) > 0 else min(0, lives - lost), start, n)
     new = lambda acts: tuple(x for x in acts if all(x != y for y, _t in pending))  # noqa: E731 - not on its way
 
     def own(acts: Sequence[Any]) -> P.Plan:
@@ -650,7 +650,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
                 f = (after(lost), 0.0, lost)
                 k = sum(P.done(steps, i, r.state, me, sold) for i in todo if i <= goal)
                 cash = float(r.state.players[int(me)].cash)
-                ends.append((0, -lost, n) if f[0] <= 0 else (1, -P.past(lost, lives), at is not None, -(at or 0), k, cash))
+                ends.append((0, -lost, n) if f[0] <= 0 else (1, -P.past(lost, lives, start), at is not None, -(at or 0), k, cash))
                 said = "dead" if f[0] <= 0 else f"lives {f[0]}, " + (
                     f"back on the plan after {at} ticks" if at is not None else
                     f"not back on the plan in {n} ticks ({k} of {sum(i <= goal for i in todo)} steps, cash {cash:,.0f})")
@@ -845,7 +845,7 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
     if opened or len(starts) > 1:  # his board without our sends, once a call: no kill when it does not hold
         lost = run(state, me, gd, by=me, whole=True, ticks=KILL_LAG + RUSH_TICKS,
                    answer=_answer(him, gd, his_towers, 0)[0])[1]
-        if P.past(lost, lives) > 0:
+        if P.past(lost, lives, int(gd.rules.start_lives)) > 0:
             return None
 
     sold = lambda level: tuple(SellTower(i) for i in level[0])  # noqa: E731
