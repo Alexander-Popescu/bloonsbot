@@ -538,8 +538,9 @@ class Importer:
         the last draw of the farm in that tick), the wait ``lerp(WaitTimeRange, u)`` from it, less the ticks run since
         the record's first frame; origin and landing spot as the engine's (the landing spot is a Lehmer draw from the
         same seed)."""
+        from bloonsim.engine.tasks import lookup_task
         from bloonsim.engine.tasks.core import RandomFireState, _lehmer_u, _lerp
-        from bloonsim.engine.towers import spec
+        from bloonsim.engine.towers import spec, weapon_ref
 
         for s, side in enumerate(fork.sides):
             for own, seed, t0 in self.rfires[s].values():
@@ -548,17 +549,25 @@ class Importer:
                     continue
                 found = None
                 for j, w in enumerate(spec(self.gd, t).weapons):
-                    stack = list(w.tasks) if w is not None else []
+                    stack = [((i,), x) for i, x in enumerate(w.tasks)] if w is not None else []
                     while stack and found is None:
-                        task = stack.pop(0)
+                        at, task = stack.pop(0)
                         if task.type == "RandomFire":
-                            found = (j, task)
-                        stack.extend(task.children)
+                            found = (j, task, at)
+                        stack.extend((at + (i,), x) for i, x in enumerate(task.children))
                     if found:
                         break
                 if found is None:
                     continue
-                j, task = found
+                j, task, at = found
+                # the task by its tower reference, as the engine's own RandomFire holds it (the C++ engine runs a
+                # referenced one; an embedded spec sends the fork to the Python engine until it has fired)
+                ref = (weapon_ref(t, j), at)
+                try:
+                    if lookup_task(self.gd, *ref) != task:
+                        ref = ((), ())
+                except (KeyError, IndexError, LookupError, TypeError):
+                    ref = ((), ())
                 p = task.params
                 rf = {"lehmer": seed + (1 if seed < 1 else 0), "path_only": bool(p.get("OnlyTargetPathLocations")),
                       "place_only": bool(p.get("OnlyTargetPlacementLocations")),
@@ -571,9 +580,9 @@ class Importer:
                     if not f32(wait) > f32(0.0):
                         break
                     wait = f32(f32(wait) - f32(DT))
-                st = RandomFireState(id=ctx.new_id(), owner_tower=t.id, owner_player=s, task_ref=((), ()),
+                st = RandomFireState(id=ctx.new_id(), owner_tower=t.id, owner_player=s, task_ref=ref,
                                      origin=(float(t.x), float(t.y)), rf=rf, wait=float(wait), weapon_slot=j,
-                                     spec=task)
+                                     spec=None if ref[0] else task)
                 side.tasks[st.id] = st
 
     def _power_modifiers(self, fork: "MatchState", ctx: Any) -> None:

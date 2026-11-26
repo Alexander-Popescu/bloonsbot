@@ -70,13 +70,26 @@ def run(path: str, out: str, max_ticks: int | None, detail: Sequence[int] = (), 
     side: dict = {}
 
     orig_run = R.run
+    from collections import Counter
+
+    from bloonsim.fast.rollout import Rollout
+
+    py_why: Counter = Counter()  # the Python engine's ticks of the decider thread's Rollouts, by reason label
+    orig_py = Rollout._python_tick
+
+    def py_w(self, why):
+        if not job():
+            py_why[getattr(why, "label", None) or "disabled: Python engine"] += 1
+        return orig_py(self, why)
+
+    Rollout._python_tick = py_w
 
     def run_w(*a, **kw):
         if job():
             return orig_run(*a, **kw)
         d = depth[0]
         depth[0] += 1
-        f0 = R.FORKS[0]
+        f0, p0 = R.FORKS[0], Counter(py_why)
         t0 = time.perf_counter()
         try:
             res = orig_run(*a, **kw)
@@ -84,7 +97,7 @@ def run(path: str, out: str, max_ticks: int | None, detail: Sequence[int] = (), 
             depth[0] -= 1
         if d == 0 and cur[0] is not None:  # ticks: the ticks the rollout ran (``run``'s res[2] stops at a death)
             cur[0]["forks"].append([phase[0], round(time.perf_counter() - t0, 4), int(res[3].tick) - int(a[0].tick),
-                                    R.FORKS[0] - f0 - 1])
+                                    R.FORKS[0] - f0 - 1, dict(py_why - p0)])  # last: Python ticks by reason
             if "detail" in cur[0]:  # what the fork is: its callers, the stream, sales, start, funding, result
                 fr, callers = sys._getframe(1), []
                 while fr is not None and len(callers) < 4:
@@ -190,7 +203,7 @@ def run(path: str, out: str, max_ticks: int | None, detail: Sequence[int] = (), 
 
     def brief(t: dict) -> dict:
         by: dict = {}
-        for ph, w, tk, nest in t["forks"]:
+        for ph, w, tk, nest, *_py in t["forks"]:
             b = by.setdefault(ph, {"n": 0, "ticks": [], "wall": 0.0, "nested": 0})
             b["n"] += 1
             b["ticks"].append(tk)
@@ -202,6 +215,7 @@ def run(path: str, out: str, max_ticks: int | None, detail: Sequence[int] = (), 
     res = {
         "trace": str(path), "size": Path(path).stat().st_size, "map": mp, "side": side.get("side"),
         "slot": side.get("slot", summ.get("player")), "plan_file": pf.is_file(), "plan_side": has_plan,
+        "python_ticks": dict(py_why.most_common()),  # the decider's Rollouts' Python engine ticks by reason
         "ticks": summ.get("ticks"), "frames": summ.get("frames"), "replay_wall_s": round(wall, 1),
         "decisions": len(rows), "acts": len(acts), "thinks": len(thinks),
         "forks": (summ.get("player_report") or {}).get("forks_run"),
