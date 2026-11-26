@@ -67,7 +67,8 @@ def _git(worktree: str | Path, *args: str) -> tuple[int, str]:
                              check=False)
     except (OSError, subprocess.SubprocessError) as e:
         return 1, f"{type(e).__name__}: {e}"
-    return out.returncode, (out.stdout if out.returncode == 0 else out.stderr).strip()
+    # rstrip only: a ``status --porcelain`` line starts with a space (" M path"), its path at column 3
+    return out.returncode, (out.stdout if out.returncode == 0 else out.stderr).rstrip()
 
 
 def git_head(worktree: str | Path) -> str | None:
@@ -76,8 +77,9 @@ def git_head(worktree: str | Path) -> str | None:
 
 
 def git_changes(worktree: str | Path) -> list[str] | None:
-    """Uncommitted changes to tracked files (``git status --porcelain --untracked-files=no`` lines); None when git
-    fails."""
+    """Uncommitted changes to tracked files (``git status --porcelain --untracked-files=no`` lines, the path from
+    column 3); None when git fails. Callers: ``worktree_ok``, ``queue`` submit / repin (empty or not),
+    ``ladder_lib.search`` (recorded), ``league_lib.loop`` (paths)."""
     rc, s = _git(worktree, "status", "--porcelain", "--untracked-files=no")
     if rc != 0:
         return None
