@@ -83,6 +83,8 @@ _REGEN = STATUS_FLAGS["Regen"]
 _MLD = STATUS_FLAGS["MultiLayerDamage"]
 #: distance along the route under which a new bloon counts as freshly spawned (natural or sent), not a child
 SPAWN_DISTANCE = 30.0
+#: track distance within which a new bloon of a child type of a bloon popped in the previous frame is its child
+CHILD_DISTANCE = 15.0
 #: :meth:`Importer.mirror_latency_s`: the median over this many most recent net-tick samples
 LATENCY_SAMPLES = 8
 #: [W2] the payout lags (ticks) :meth:`Importer.cash_estimate` chooses from, per match, by the summed error against
@@ -1233,6 +1235,14 @@ class Importer:
         nat = self.natural_ids[s]
         alive_now: set[int] = set()
         spawning = bool((fr.round or {}).get("spawning", 0))
+        # the bloons the previous frame listed as popped: their children appear in this frame at about their distance
+        # (PopBloon), new ids within SPAWN_DISTANCE like a fresh spawn, never natural nor sent (engine.bloons._pop)
+        from bloonsim.engine.bloons import tables
+        kids = tables(gd).children
+        parents = [[int(p["path_index"]), float(p["distance"]), list(kids[index[_BLOON_BY_FLAG[int(p["type"])]]])]
+                   for p in (self.prev[s].bloons if s in self.prev else ())
+                   if p["flags"][F.BLOON_FLAG_POPPED_BYTE] and not p["removed"]
+                   and _BLOON_BY_FLAG.get(int(p["type"])) in index]
         for b in fr.bloons:
             if b["removed"]:
                 continue
@@ -1245,7 +1255,11 @@ class Importer:
             dist = f32(float(b["distance"]))
             route = self.routes.resolve(s, int(b["path_index"]), float(dist), x, y)
             if bid not in prev_ids and self.n > 0 and float(dist) <= SPAWN_DISTANCE:
-                if head_spawned and head_spawned[0] == name and head_spawned[1] > 0:
+                par = next((p for p in parents if p[0] == int(b["path_index"]) and index[name] in p[2]
+                            and abs(float(dist) - p[1]) <= CHILD_DISTANCE), None)
+                if par is not None:
+                    par[2].remove(index[name])
+                elif head_spawned and head_spawned[0] == name and head_spawned[1] > 0:
                     self.sent_ids[s].add(bid)
                     head_spawned = (name, head_spawned[1] - 1)
                 elif spawning:
