@@ -146,7 +146,12 @@ None), so the extra test never runs on game data. Not changed.
 - OnCutOffEnd of a CollisionType None projectile fires all sub-tasks at +0x2e8 and Terminate then fires the
   terminate list; the sim fires the terminate list once at no bloon. In the 6.24 data the None projectiles are
   Bloonchipper ×4 (ReturnToSender with StartOnTarget: the sim never calls the cut-off for them), ClusterBombs frags,
-  CleansingBomb / CleansingFoam (no TasksToProcessOn* keys). The default of the terminate index list (+0x240) when
-  `TasksToProcessOnTerminate` is absent was not read (the sim takes all children for None), so whether the binary
-  fires those payloads once or twice is not settled here.
+  CleansingBomb / CleansingFoam (no TasksToProcessOn* keys). ReadTask fills the collision list (+0x228) and the
+  terminate list (+0x240) only from `TasksToProcessOnCollision` / `TasksToProcessOnTerminate` (the two index loops
+  around 0x1000b68d4 and 0x1000b6ad9); there is no default, so without the key the terminate list is empty and Terminate fires
+  nothing, while FireAt builds all sub-tasks as collision tasks when +0x228 is empty. For the files above the sim
+  gives the same result at the cut-off (all children once, at the cut-off point; their children do not use the
+  bloon). It differs when such a projectile terminates without a cut-off (lifetime, round end, tower removed): the
+  sim fires all children (`_child_lists` default for None, py 149-151), the binary none. No 6.24 None projectile
+  reaches that path as far as read here; not changed.
 - The `+0x2c8 = HasFixedAngle` mapping is inferred from the read order (no disassembly of 0x1000b646f).
