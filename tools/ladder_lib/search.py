@@ -763,12 +763,12 @@ def search(g: Game, pool: Any, save: Any, seed: Plan | None = None) -> tuple[Pla
     return win, vals
 
 
-def pool(g: Game) -> Any:
-    """``WORKERS`` daemon processes, each with ``g``'s game (``multiprocessing.Pool``: a worker exits when the task
+def pool(g: Game, n: int = WORKERS) -> Any:
+    """``n`` daemon processes, each with ``g``'s game (``multiprocessing.Pool``: a worker exits when the task
     pipe closes, so a stopped parent leaves none)."""
     import multiprocessing
 
-    return multiprocessing.get_context("spawn").Pool(WORKERS, _init, (g.map, g.side, g.k, g.prefix))
+    return multiprocessing.get_context("spawn").Pool(n, _init, (g.map, g.side, g.k, g.prefix))
 
 
 def plan_dict(plan: Plan) -> dict[str, list[dict]]:
@@ -898,7 +898,13 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--side", default=SIDES[0], choices=SIDES)
     ap.add_argument("--seed", default=None, metavar="FILE", help="another map side's result (this round's), moved "
                     "here (seeded, after_base): the first stage values it and prev, no enumeration")
+    ap.add_argument("--workers", type=int, default=WORKERS, help="processes valuing plans")
+    ap.add_argument("--log", default=None, metavar="FILE", help="the stage output written to this file instead")
     a = ap.parse_args(list(argv) if argv is not None else None)
+    if a.log:
+        import sys
+
+        sys.stdout = open(a.log, "w", buffering=1, encoding="utf-8")  # noqa: SIM115 - the run's whole output
 
     t0 = time.perf_counter()
     prefix = EMPTY
@@ -934,7 +940,7 @@ def main_search_one(argv: Sequence[str] | None = None) -> int:
         return res
 
     seed = None if a.seed is None else after_base(g, seeded(g, json.loads(Path(a.seed).read_text(encoding="utf-8"))))
-    with pool(g) as ex:
+    with pool(g, a.workers) as ex:
         best, vals = search(g, ex, save, seed)
     print("\n".join(show_lines(save(best, vals, True))))
     return 0
