@@ -51,10 +51,21 @@ def gate(path: Path, max_ticks: int | None = None) -> dict[str, Any]:
     acts, _ = DS.derive(ctx)
     ign = list(ctx.ignore)
     rows: dict[int, dict[str, Any]] = {}  # real round -> stats
-    st: dict[str, Any] = {"lives_first": None, "prev": None, "ticks": [], "bloon_first": {}}
+    st: dict[str, Any] = {"lives_first": None, "prev": None, "ticks": [], "bloon_first": {}, "over": None}
+
+    def frames():
+        """The trace's frames; notes the real game over: the first frame whose ``over2`` (the end-of-match flag,
+        ``live.run``) rises. The game stops processing the match there: later frames are not compared."""
+        was: dict[int, bool] = {}
+        for fr in tr.frames():
+            o = bool(fr.frame.get("over2"))
+            if o and was.get(fr.slot) is False and st["over"] is None:
+                st["over"] = fr.tick
+            was[fr.slot] = o
+            yield fr
 
     def observe(t: int, s: int, real: dict[str, Any], sim: dict[str, Any]) -> None:
-        if s != slot:
+        if s != slot or (st["over"] is not None and t >= st["over"]):
             return
         st["ticks"].append(t)
         rr, sr = real["round"], sim["round"]
@@ -81,11 +92,12 @@ def gate(path: Path, max_ticks: int | None = None) -> dict[str, Any]:
                 d = {k: (cr.get(k, 0), cs.get(k, 0)) for k in sorted(set(cr) | set(cs)) if cr.get(k) != cs.get(k)}
                 st["bloon_first"][rnd] = {"tick": t, "diff": d}
 
-    rep = D.run_diff(tr.frames(), lambda: Names.of_trace(tr), ctx.gd, DS.replay_config(ctx), acts,
+    rep = D.run_diff(frames(), lambda: Names.of_trace(tr), ctx.gd, DS.replay_config(ctx), acts,
                      offset=ctx.offset, tol=1e-5, ignore=ign, max_ticks=max_ticks, xform=None,
                      sim_xform=D.rect_inverse_xform(tr.match) if ctx.xform else None, scan=True, observe=observe)
-    ours = sorted((e for e in rep.scan.values() if e.slot == slot and not e.first.generic.startswith(NOT_GAMEPLAY)),
-                  key=lambda e: e.tick)
+    over = st["over"]
+    ours = sorted((e for e in rep.scan.values() if e.slot == slot and not e.first.generic.startswith(NOT_GAMEPLAY)
+                   and (over is None or e.tick < over)), key=lambda e: e.tick)
     ticks = st["ticks"]
     gaps = [(a, b) for a, b in zip(ticks, ticks[1:]) if b - a > 1]
     starts = sorted((row["t0"], r) for r, row in rows.items())
@@ -101,7 +113,7 @@ def gate(path: Path, max_ticks: int | None = None) -> dict[str, Any]:
     return {"trace": path.name, "session": path.parents[2].name if len(path.parents) > 2 else "", "slot": slot,
             "map": ctx.map_name, "client": ctx.local_slot is not None, "rounds": max(rows) if rows else 0,
             "per_round": per, "lives_first": st["lives_first"], "divergences": divs, "rejected": rejected,
-            "gaps": gaps, "frames": len(ticks), "ended": end, "bloon_first": st["bloon_first"],
+            "gaps": gaps, "frames": len(ticks), "ended": end, "over": over, "bloon_first": st["bloon_first"],
             "lives_reproduced": st["lives_first"] is None, "last_tick": rep.last_tick}
 
 
@@ -117,8 +129,8 @@ def report(r: dict[str, Any]) -> list[str]:
     lf = r["lives_first"]
     L.append("lives timeline: " + ("reproduced" if lf is None else
                                    f"first difference t{lf['tick']} round {lf['round']}: real {lf['real']} sim {lf['sim']}"))
-    if r["ended"]:
-        L.append(r["ended"])
+    L.append(f"real game over (over2): {'t' + str(r['over']) if r['over'] is not None else 'none in the trace'}; "
+             + (r["ended"] or "the sim's match did not end"))
     L.append("| round | lost real | lost sim | end tick | lives real/sim | cash real/sim | bloon-type frames differ |")
     L.append("|---|---|---|---|---|---|---|")
     for p in r["per_round"]:

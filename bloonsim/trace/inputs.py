@@ -692,6 +692,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             cur_pos: dict[int, tuple[float, float]] = {}
             ended = 0
             cursor_pull = False
+            sampled: list[tuple[float, float]] = []  # this frame's cursor samples (HoverCollect points)
             for k in fr.tasks:
                 cname = classes.get(k["vtable"], "")
                 if cname.endswith("CCollectCollectableTask"):
@@ -701,6 +702,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
                     if k["ptr"] not in hover_seen[s]:
                         hx, hy = _xy(xform, s, k)
                         add(t, s, A.HoverCollect(hx, hy))
+                        sampled.append((hx, hy))
                     if k["dead"] and not hover_seen[s].get(k["ptr"], False):
                         ended += 1
                 elif cname.endswith("CCollectableTask"):
@@ -726,14 +728,17 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             # A pull that ended this tick left its pickup at the cursor of that moment (MoveTarget 0x1003b7cda): one
             # more cursor sample there, so the running pull aims where the game's cursor was (it moves between the
             # HUD sample that made the task and the task's Process; trace 030424 t21163: 12.4 from the first sample,
-            # 11.5 from the second -> collected in the same tick)
+            # 11.5 from the second -> collected in the same tick). A spot equal to the sample that made a new task this
+            # frame is that same cursor sample (the HUD reads one cursor per tick, one claim per sample): a second
+            # HoverCollect there would claim a second pickup in the same tick (bottomless_pit trace 014307 t10200: two
+            # bananas within 20 of the cursor, the game collects one at 10200 and the next at 10201)
             if ended:
                 spots = []
                 for k in fr.tasks:
                     if (k["dead"] and classes.get(k["vtable"], "").endswith("CCollectableTask")
                             and pick_seen[s].get(k["ptr"]) is False):
                         xy = _xy(xform, s, k)
-                        if xy not in spots:
+                        if xy not in spots and xy not in sampled:
                             spots.append(xy)
                 for hx, hy in spots[:ended]:
                     add(t, s, A.HoverCollect(hx, hy))
