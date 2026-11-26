@@ -532,8 +532,8 @@ def _resort(a: Answer) -> tuple:
 def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[P.Step], sold: Any, rows: list,
            sales: bool = True, pending: Sequence[tuple[Any, int]] = (), zero: bool = False, hush: int = -1,
            memo: dict | None = None, deadline: float | None = None,
-           opening: tuple[int, int] | None = None, pr: Params = DEFAULT) -> Answer | None:
-    """Fork the position :data:`HOLD_TICKS` ahead, and on until every bloon he sent is popped or leaked (``run``'s
+           opening: tuple[int, int] | None = None, hold: int | None = None, pr: Params = DEFAULT) -> Answer | None:
+    """Fork the position :data:`HOLD_TICKS` (``hold``: that many ticks) ahead, and on until every bloon he sent is popped or leaked (``run``'s
     ``sent``), with the plan's defence followed and no economy step played (the position without economy,
     ``run``'s ``money``). A fork's lost lives are split by origin (``run``: those lost to bloons he sent, the rest
     to the round's own bloons). A line holds when it loses no more lives to the round's own bloons than the fewest
@@ -637,8 +637,9 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         the lives the fork lost, the economy) at the fork's end, whether the engine refused one of ``ours``
         (they are our first submissions in the fork: the lowest seqs), and the lives lost to his sent bloons."""
         n0, ours = len(state.action_results), new(ours)
-        lost, _his, n, r, _at, th = run(state, me, gd, ours=ours, steps=own(ours), sold=sold, ticks=ticks,
-                                        issued=pending, money=False, sent=True, pr=pr)
+        lost, _his, n, r, _at, th = run(state, me, gd, ours=ours, steps=own(ours), sold=sold,
+                                        ticks=hold if ticks is None else ticks, issued=pending, money=False,
+                                        sent=True, pr=pr)
         left = after(lost)
         eco = economy_of(r.state, me, gd, pr) if left > 0 else 0.0
         res = sorted((x for x in r.state.action_results[n0:] if int(x.player) == int(me)), key=lambda x: int(x.seq))
@@ -717,7 +718,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
                     break
                 buy = new(x for x in b.actions if type(x).__name__ != "SellTower")
                 waits.append((run(state, me, gd, late=buy, steps=own(buy), sold=sold, issued=pending, money=False,
-                                  sent=True, pr=pr), b))
+                                  sent=True, ticks=hold, pr=pr), b))
                 if holds(waits[-1][0][0], waits[-1][0][5]):  # the first in the order that holds: the one a think buys
                     break
             if waits:
