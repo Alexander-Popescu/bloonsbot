@@ -79,29 +79,10 @@ class ScriptPlayer:
                 "rush_sent": None if self.rush is None else dict(self.rush["sent"]), "notes": self.notes[-20:]}
 
     def _build(self, st: Any, me: int, it: Mapping[str, Any]) -> Any:
-        from bloonsim.decision_core import plan as P
-        from bloonsim.economy.sells import ECO_TOWERS
-        from bloonsim import constants as C
-        from bloonsim.maps_ai.placement import measured_spots, nearest_legal, placement_candidates
-        from bloonsim.match.actions import PlaceTower, UpgradeTower
+        from bloonsim.match.actions import UpgradeTower
 
         if "place" in it:
-            t, sd = str(it["place"]), st.sides[me]
-            spot = it.get("spot")
-            if spot is None and t in ECO_TOWERS:  # the map plan's spots of the type, the next not yet used
-                spots = [s.spot for s in P.load(str(sd.map_name), str(sd.map_side)).all
-                         if s.kind == "buy" and s.tower == t]
-                n = sum(x.type_name == t for x in sd.towers.values())
-                spot = spots[min(n, len(spots) - 1)] if spots else None
-            if spot is None:
-                pc = placement_candidates(st, self.gd, me, (t,))
-                if pc:
-                    return pc[0][1]
-                # no book / coverage spot: the type's best measured spot, else the field's centre
-                ms = measured_spots(self.gd, str(sd.map_name), str(sd.map_side), t)
-                spot = ms[0] if ms else (C.SIDE_WIDTH / 2.0, C.SIDE_HEIGHT / 2.0)
-            q = nearest_legal(sd, self.gd, t, float(spot[0]), float(spot[1]))
-            return None if q is None else PlaceTower(t, *q)
+            return place_action(st, self.gd, me, str(it["place"]), it.get("spot"))
         k = int(it["upgrade"])
         if k >= len(self.placed) or self.placed[k] not in st.sides[me].towers:
             return None
@@ -112,7 +93,6 @@ class ScriptPlayer:
         from bloonsim.decision_core import react as R
         from bloonsim.lab.answers import power_refused_now
         from bloonsim.match.actions import ActivatePower, SendBloons
-        from bloonsim.match.sends import quote
 
         st, me, gd = self.view.state, self.index, self.gd
         for r in getattr(obs, "action_results", None) or ():
@@ -147,17 +127,11 @@ class ScriptPlayer:
                 continue
             self.fired.add(k)
             if it.get("all_in"):
-                budget, c, g = max(0.0, cash) * float(it.get("share", 1.0)), bool(it.get("camo")), bool(it.get("regrow"))
-                dens = []
-                for s in gd.sends:
-                    q = quote(st, gd, me, s.name, c, g)
-                    if q.unlocked and q.modifiers_allowed and 0 < float(q.cost) <= budget:
-                        dens.append((float(q.cost) / max(1e-9, int(s.quantity) * float(s.interval)),
-                                     SendBloons(s.name, camo=c, regrow=g)))
-                order = [a for _d, a in sorted(dens, key=lambda v: -v[0])]
-                boost = ActivatePower(R.BLOON_BOOST) if power_refused_now(st, gd, me, R.BLOON_BOOST) is None else None
-                self.rush = {"round": rnd, "budget": budget, "left": budget, "order": order, "boost": boost, "sent": {}}
-                if not order:
+                budget = max(0.0, cash) * float(it.get("share", 1.0))
+                self.rush = all_in(st, gd, me, budget, bool(it.get("camo")), bool(it.get("regrow")))
+                self.rush["boost"] = (ActivatePower(R.BLOON_BOOST) if power_refused_now(st, gd, me, R.BLOON_BOOST)
+                                      is None else None)
+                if not self.rush["order"]:
                     self.notes.append(f"r{rnd} all-in: no rush row for ${budget:.0f}")
             else:
                 a = SendBloons(str(it["send"]), camo=bool(it.get("camo")), regrow=bool(it.get("regrow")))
@@ -174,15 +148,9 @@ class ScriptPlayer:
             cash, room = cash - c, room - 1
             self.sent, self.late = self.sent + 1, max(self.late, int(st.tick) - at)
         rush = self.rush
-        while rush is not None and room > 0:  # the all-in: the densest set paid, else a slower one
-            a = next((a for a in rush["order"] if cost(a) <= min(rush["left"], cash)), None)
-            if a is None:
-                break
-            c = cost(a)
-            out.append(a)
-            cash, room, rush["left"] = cash - c, room - 1, rush["left"] - c
-            k = f"{a.bloonset}{' camo' * a.camo}{' regrow' * a.regrow}"
-            rush["sent"][k] = rush["sent"].get(k, 0) + 1
+        if rush is not None:
+            acts, cash, room = rush_sends(rush, cost, cash, room)
+            out += acts
         if rush is not None and all(cost(a) > rush["left"] for a in rush["order"]):  # the budget pays no set: done
             if rush["boost"] is not None:
                 out.append(rush["boost"])
@@ -203,4 +171,61 @@ class ScriptPlayer:
         return out
 
 
-__all__ = ["ScriptPlayer"]
+def place_action(st: Any, gd: Any, me: int, t: str, spot: Any = None) -> Any:
+    """A ``build`` item's ``place`` of tower ``t`` (module docstring) as a ``PlaceTower``; None: no legal spot."""
+    from bloonsim import constants as C
+    from bloonsim.decision_core import plan as P
+    from bloonsim.economy.sells import ECO_TOWERS
+    from bloonsim.maps_ai.placement import measured_spots, nearest_legal, placement_candidates
+    from bloonsim.match.actions import PlaceTower
+
+    sd = st.sides[me]
+    if spot is None and t in ECO_TOWERS:  # the map plan's spots of the type, the next not yet used
+        spots = [s.spot for s in P.load(str(sd.map_name), str(sd.map_side)).all if s.kind == "buy" and s.tower == t]
+        n = sum(x.type_name == t for x in sd.towers.values())
+        spot = spots[min(n, len(spots) - 1)] if spots else None
+    if spot is None:
+        pc = placement_candidates(st, gd, me, (t,))
+        if pc:
+            return pc[0][1]
+        # no book / coverage spot: the type's best measured spot, else the field's centre
+        ms = measured_spots(gd, str(sd.map_name), str(sd.map_side), t)
+        spot = ms[0] if ms else (C.SIDE_WIDTH / 2.0, C.SIDE_HEIGHT / 2.0)
+    q = nearest_legal(sd, gd, t, float(spot[0]), float(spot[1]))
+    return None if q is None else PlaceTower(t, *q)
+
+
+def all_in(st: Any, gd: Any, me: int, budget: float, camo: bool, regrow: bool) -> dict[str, Any]:
+    """An all-in of ``budget`` (module docstring): ``{"round", "budget", "left", "order", "sent"}``, ``order`` every
+    set the game sells now with these modifiers and the budget pays, densest first (cost / (quantity x interval))."""
+    from bloonsim.decision_core import plan as P
+    from bloonsim.match.actions import SendBloons
+    from bloonsim.match.sends import quote
+
+    dens = []
+    for s in gd.sends:
+        q = quote(st, gd, me, s.name, camo, regrow)
+        if q.unlocked and q.modifiers_allowed and 0 < float(q.cost) <= budget:
+            dens.append((float(q.cost) / max(1e-9, int(s.quantity) * float(s.interval)),
+                         SendBloons(s.name, camo=camo, regrow=regrow)))
+    return {"round": P.clock(st)[0], "budget": budget, "left": budget,
+            "order": [a for _d, a in sorted(dens, key=lambda v: -v[0])], "sent": {}}
+
+
+def rush_sends(rush: dict[str, Any], cost: Any, cash: float, room: int) -> tuple[list[Any], float, int]:
+    """The all-in's sends of one call: while the queue has room, the densest set the budget left and the cash pay;
+    (the sends, the cash left, the room left). ``rush`` is updated (``left``, ``sent``)."""
+    out = []
+    while room > 0:
+        a = next((a for a in rush["order"] if cost(a) <= min(rush["left"], cash)), None)
+        if a is None:
+            break
+        c = cost(a)
+        out.append(a)
+        cash, room, rush["left"] = cash - c, room - 1, rush["left"] - c
+        k = f"{a.bloonset}{' camo' * a.camo}{' regrow' * a.regrow}"
+        rush["sent"][k] = rush["sent"].get(k, 0) + 1
+    return out, cash, room
+
+
+__all__ = ["ScriptPlayer", "all_in", "place_action", "rush_sends"]

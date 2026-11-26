@@ -1,0 +1,435 @@
+"""What the network sees (:meth:`Env.obs`) and does (:meth:`Env.moves`, :meth:`Env.mask`, :meth:`Env.act`), and the
+player that plays it (:class:`NetPlayer`).
+
+One :class:`Env` per player and game (it keeps his cash of the last seconds and the all-in under way). It reads a
+``MatchState``: the simulator's (``Rollout.state``) or the live importer's (``live.importer.Importer.ms``).
+
+**Observation** (float32, about 0..1; ``Env.layout`` names the index ranges): round / 30; seconds into it / 60;
+our cash, income, lives, his cash as it was :data:`HIS_CASH_LAG` ticks ago, his income, lives (cash and income
+``log1p(x) / 10``, lives / 150); for each tower type a loadout can hold (``gd.player_towers``), for us then for him:
+count / 10, path-1 tiers / 20, path-2 tiers / 20, ``log1p(total cost) / 12``; the RBE of the live bloons on each of
+:data:`STRETCHES` equal stretches of our track (by distance / route length, ``log1p(rbe) / 10``); camo, lead,
+regrow, MOAB-class among them; room in our send queue (``plan._room`` / queue size); each of our powers ready
+(``BOT_POWERS``); the all-in under way; track length / 4000; for each of our tower types (``BOT_TOWERS``) the share
+of the track within its range from the spot its placement would take now.
+
+**Moves** (:meth:`Env.moves`, fixed by the game data): wait; place each ``BOT_TOWERS`` type at its next spot
+(``league.script.place_action``: an eco tower at the map plan's next spot of its type, else the book / coverage
+spot, the measured spot, the nearest legal); one tier on path 0 / 1 of the strongest and of the weakest (most /
+least total cost) of each type; sell the cheapest farm (``react._farm_sales``' first); send each set of the menu
+(plain); all-in plain / camo / regrow (``league.script.all_in``: the whole cash, continued at every decision until the
+budget pays no set); each ``BOT_POWERS`` power (a track power at ``opponent.instant.track_point``). A move the engine
+would refuse now (cash, tier, cooldown, no spot, set not on sale, queue full, an all-in under way) is masked.
+
+**NetPlayer**: the ``Player`` protocol (``bind_match``, ``reset``, ``act``) for ``league.game.make_player``'s spec
+``{"kind": "net", "name", "weights": path | null}``: a decision every :data:`DECIDE_TICKS`, each decision's actions
+landing a lag drawn from :data:`LAG_TICKS` later (``random.Random(seed)``); bananas are clicked at every decision.
+``weights`` null: a randomly initialised network is run and the move is drawn uniformly from the unmasked ones.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import time
+from typing import Any
+
+import numpy as np
+
+from bloonsim.league.game import BOT_POWERS, BOT_TOWERS
+
+#: a decision every this many ticks; its actions land this many ticks later (uniform, inclusive)
+DECIDE_TICKS = 60
+LAG_TICKS = (30, 90)
+#: his cash is seen this many ticks late
+HIS_CASH_LAG = 120
+STRETCHES = 8
+ALL_IN = ("plain", "camo", "regrow")
+
+
+def _lg(x: float, d: float = 10.0) -> float:
+    return math.log1p(max(0.0, float(x))) / d
+
+
+class Env:
+    """One player's observation, moves, mask and actions (module docstring)."""
+
+    def __init__(self, gd: Any) -> None:
+        from bloonsim.decision_core.danger import bloon_rbe
+
+        self.gd = gd
+        self.types = tuple(gd.player_towers)
+        self.tidx = {t: i for i, t in enumerate(self.types)}
+        self.sends = tuple(s.name for s in gd.sends)
+        rm = [bloon_rbe(n) for n in gd.bloon_order]
+        self.rbe = np.array([r for r, _m in rm], dtype=np.float64)
+        self.moab = np.array([m for _r, m in rm], dtype=bool)
+        self.lead = np.array([str(n).lower().startswith("lead") for n in gd.bloon_order], dtype=bool)
+        self.moves = self._moves()
+        self.index = {m: i for i, m in enumerate(self.moves)}
+        n_t = len(self.types)
+        parts = [("round, seconds", 2), ("our cash, income, lives; his cash (late), income, lives", 6),
+                 ("our towers by type: count, tiers 1, tiers 2, cost", 4 * n_t),
+                 ("his towers by type: count, tiers 1, tiers 2, cost", 4 * n_t),
+                 (f"RBE on {STRETCHES} stretches of our track", STRETCHES), ("camo, lead, regrow, MOAB-class", 4),
+                 ("queue room", 1), ("powers ready " + ", ".join(BOT_POWERS), len(BOT_POWERS)), ("all-in under way", 1),
+                 ("track length", 1), ("coverage of the next spot " + ", ".join(BOT_TOWERS), len(BOT_TOWERS))]
+        self.layout, k = [], 0
+        for name, n in parts:
+            self.layout.append((k, k + n, name))
+            k += n
+        self.n_obs = k
+        self._maps: dict[tuple, tuple] = {}  # (map, side) -> (track length, sample points, route lengths)
+        self._cov: dict[tuple, float] = {}
+        self.reset()
+
+    def reset(self) -> None:
+        self.hist: list[tuple[int, float]] = []  # (tick, his cash) at each obs
+        self.rush: dict[str, Any] | None = None
+        self._spot: dict[tuple, Any] = {}  # (type, our board) -> PlaceTower | None
+        self._q: dict[tuple, dict] = {}  # (our round) -> {(set, camo, regrow): cost | None}
+        self.t = {"obs": 0.0, "mask": 0.0, "act": 0.0}
+
+    # ---- moves ----
+    def _moves(self) -> tuple[tuple, ...]:
+        out: list[tuple] = [("wait",)]
+        out += [("place", t) for t in BOT_TOWERS]
+        out += [("up", t, w, p) for t in BOT_TOWERS for w in ("strong", "weak") for p in (0, 1)]
+        out += [("sell_farm",)]
+        out += [("send", s) for s in self.sends]
+        out += [("all_in", k) for k in ALL_IN]
+        out += [("power", p) for p in BOT_POWERS]
+        return tuple(out)
+
+    # ---- the map ----
+    def _map(self, st: Any, me: int) -> tuple:
+        from bloonsim.engine import paths
+
+        sd = st.sides[me]
+        key = (str(sd.map_name), str(sd.map_side))
+        if key not in self._maps:
+            routes = paths.side_routes(self.gd, sd.map_name, sd.map_side, st.config.unknowns.link_flag_underground_bit)
+            lens = {int(k): float(r.length) for k, r in routes.items()}
+            pts = []
+            for r in routes.values():
+                x, y = r.positions_at(np.arange(0.0, float(r.length), 8.0, dtype=np.float32))
+                pts.append(np.stack([x, y], axis=1))
+            rl = np.zeros(max(lens, default=0) + 1)
+            for k, v in lens.items():
+                rl[k] = v
+            self._maps[key] = (max(lens.values(), default=0.0), np.concatenate(pts) if pts else np.zeros((0, 2)), rl)
+        return self._maps[key]
+
+    def coverage(self, st: Any, me: int, a: Any) -> float:
+        """The share of our track's sample points within range of the placement ``a`` (0: none)."""
+        from bloonsim.maps_ai.placement import _tower_range
+
+        if a is None:
+            return 0.0
+        key = (a.tower, round(float(a.x)), round(float(a.y)))
+        if key not in self._cov:
+            pts = self._map(st, me)[1]
+            r = float(_tower_range(self.gd, a.tower) or 0.0)
+            d2 = ((pts - np.array([float(a.x), float(a.y)])) ** 2).sum(axis=1)
+            self._cov[key] = float((d2 <= r * r).mean()) if len(pts) else 0.0
+        return self._cov[key]
+
+    def spot(self, st: Any, me: int, t: str) -> Any:
+        """The ``PlaceTower`` of a new ``t`` now (``league.script.place_action``; None: no legal spot), kept while
+        our board's towers stay the same."""
+        from bloonsim.league.script import place_action
+
+        sd = st.sides[me]
+        key = (t, tuple((i, x.type_name, round(float(x.x)), round(float(x.y))) for i, x in sorted(sd.towers.items())))
+        if key not in self._spot:
+            try:
+                self._spot[key] = place_action(st, self.gd, me, t)
+            except ValueError:  # a map side with no measured spots
+                self._spot[key] = None
+        return self._spot[key]
+
+    # ---- the observation ----
+    def obs(self, st: Any, me: int) -> np.ndarray:
+        from bloonsim.decision_core import plan as P
+        from bloonsim.constants import SEND_QUEUE_SIZE
+        from bloonsim.lab.answers import power_refused_now
+
+        t0 = time.perf_counter()
+        x = np.zeros(self.n_obs, dtype=np.float32)
+        tick, he = int(st.tick), 1 - int(me)
+        rnd, dt = P.clock(st)
+        pm, ph = st.players[me], st.players[he]
+        self.hist = [h for h in self.hist if h[0] > tick - 4 * HIS_CASH_LAG] + [(tick, float(ph.cash))]
+        late = next((c for t, c in reversed(self.hist) if t <= tick - HIS_CASH_LAG), self.hist[0][1])
+        x[0], x[1] = rnd / 30.0, min(2.0, dt / 3600.0)
+        x[2:8] = (_lg(pm.cash), _lg(pm.income), int(pm.lives) / 150.0, _lg(late), _lg(ph.income), int(ph.lives) / 150.0)
+        n_t, k = len(self.types), 8
+        for p in (me, he):
+            v = np.zeros((n_t, 4))
+            for tw in st.sides[p].towers.values():
+                j = self.tidx.get(tw.type_name)
+                if j is None or getattr(tw, "kind", "tower") != "tower":
+                    continue
+                seq = tuple(tw.upgrade_seq)
+                v[j] += (1.0, seq.count(0), seq.count(1), float(tw.total_spent))
+            v[:, 0] /= 10.0
+            v[:, 1:3] /= 20.0
+            v[:, 3] = np.log1p(v[:, 3]) / 12.0
+            x[k:k + 4 * n_t] = v.ravel()
+            k += 4 * n_t
+        length, _pts, rl = self._map(st, me)
+        b = st.sides[me].bloons
+        n = int(b.n)
+        if n:
+            al = b.alive[:n]
+            ti = b.type_idx[:n][al]
+            if len(ti):
+                ln = rl[np.clip(b.route[:n][al], 0, len(rl) - 1)]
+                fr = np.where(ln > 0, b.distance[:n][al] / np.maximum(ln, 1e-9), 0.0)
+                bins = np.clip((fr * STRETCHES).astype(np.int64), 0, STRETCHES - 1)
+                x[k:k + STRETCHES] = np.log1p(np.bincount(bins, self.rbe[ti], STRETCHES)) / 10.0
+                x[k + STRETCHES:k + STRETCHES + 4] = (b.camo[:n][al].any(), self.lead[ti].any(),
+                                                      b.regrow[:n][al].any(), self.moab[ti].any())
+        k += STRETCHES + 4
+        x[k] = P._room(st, me) / float(SEND_QUEUE_SIZE)
+        k += 1
+        for p in BOT_POWERS:
+            x[k] = power_refused_now(st, self.gd, me, p) is None
+            k += 1
+        x[k], x[k + 1] = self.rush is not None, length / 4000.0
+        k += 2
+        for t in BOT_TOWERS:
+            x[k] = self.coverage(st, me, self.spot(st, me, t))
+            k += 1
+        self.t["obs"] += time.perf_counter() - t0
+        return x
+
+    # ---- the mask ----
+    def _quotes(self, st: Any, me: int) -> dict:
+        """{(set, camo, regrow): its price, None when not on sale} for our round (prices do not depend on it)."""
+        from bloonsim.match.sends import quote
+
+        key = int(st.sides[me].round.round)
+        if key not in self._q:
+            out = {}
+            for s in self.sends:
+                for c, g in ((False, False), (True, False), (False, True)):
+                    q = quote(st, self.gd, me, s, c, g)
+                    out[(s, c, g)] = float(q.cost) if q.unlocked and q.modifiers_allowed and float(q.cost) > 0 else None
+            self._q = {key: out}
+        return self._q[key]
+
+    def _tower(self, st: Any, me: int, t: str, which: str) -> Any:
+        tw = sorted(((float(x.total_spent), i) for i, x in st.sides[me].towers.items()
+                     if x.type_name == t and getattr(x, "kind", "tower") == "tower"))
+        if not tw:
+            return None
+        return tw[-1][1] if which == "strong" else tw[0][1]
+
+    def mask(self, st: Any, me: int) -> np.ndarray:
+        """Per move: True when the engine would take it now (module docstring)."""
+        from bloonsim.decision_core import plan as P
+        from bloonsim.decision_core import react as R
+        from bloonsim.lab.answers import power_refused_now, price_actions
+        from bloonsim.match.actions import UpgradeTower
+
+        t0 = time.perf_counter()
+        m = np.zeros(len(self.moves), dtype=bool)
+        cash, room = float(st.players[me].cash), P._room(st, me)
+        q = self._quotes(st, me)
+        farms = None
+        for i, mv in enumerate(self.moves):
+            k = mv[0]
+            if k == "wait":
+                ok = True
+            elif k == "place":
+                a = self.spot(st, me, mv[1])
+                c = None if a is None else price_actions(st, me, self.gd, (a,))
+                ok = c is not None and c <= cash
+            elif k == "up":
+                tid = self._tower(st, me, mv[1], mv[2])
+                c = None if tid is None else price_actions(st, me, self.gd, (UpgradeTower(tid, mv[3]),))
+                ok = c is not None and c <= cash
+            elif k == "sell_farm":
+                farms = R._farm_sales(st, me, self.gd) if farms is None else farms
+                ok = bool(farms)
+            elif k == "send":
+                c = q[(mv[1], False, False)]
+                ok = room > 0 and c is not None and c <= cash
+            elif k == "all_in":
+                f = (mv[1] == "camo", mv[1] == "regrow")
+                ok = self.rush is None and room > 0 and any(c is not None and c <= cash for (s, *g), c in q.items()
+                                                            if tuple(g) == f)
+            else:
+                ok = power_refused_now(st, self.gd, me, mv[1]) is None and self._power(st, me, mv[1]) is not None
+            m[i] = ok
+        self.t["mask"] += time.perf_counter() - t0
+        return m
+
+    def _power(self, st: Any, me: int, name: str) -> Any:
+        from bloonsim.match.actions import ActivatePower
+        from bloonsim.opponent.instant import track_point
+
+        pd = self.gd.powers.get(name)
+        if pd is None:
+            return None
+        if pd.placement_mode != "Tower":
+            return ActivatePower(name)
+        sd = st.sides[me]
+        xy = track_point(self.gd, sd.map_name, sd.map_side, name)
+        return None if xy is None else ActivatePower(name, float(xy[0]), float(xy[1]))
+
+    def move_of(self, st: Any, me: int, a: Any) -> str | None:
+        """The move an engine action ``a`` decided on ``st`` is, by kind and tower type (its name: the move's parts
+        joined by ``_``); ``unmapped <why>`` when none is; None for a banana click. A camo / regrow send is the all-in
+        of that modifier (the only moves that send one)."""
+        from bloonsim.decision_core import react as R
+
+        k = type(a).__name__
+        mv: tuple | None = None
+        if k in ("CollectAt", "HoverCollect"):
+            return None
+        if k == "PlaceTower":
+            mv = ("place", a.tower)
+        elif k == "UpgradeTower":
+            tw = st.sides[me].towers.get(int(a.tower_id))
+            t = None if tw is None else tw.type_name
+            w = next((w for w in ("strong", "weak") if t is not None and self._tower(st, me, t, w) == int(a.tower_id)),
+                     None)
+            mv = ("up", t, w, int(a.path)) if w else None
+            k += " of a tower neither strongest nor weakest of its type" if tw is not None else " of no standing tower"
+        elif k == "SellTower":
+            farms = R._farm_sales(st, me, self.gd)
+            mv = ("sell_farm",) if farms and farms[0][0] == int(a.tower_id) else None
+            k += " (not the cheapest farm)"
+        elif k == "SendBloons":
+            mv = ("all_in", "camo") if a.camo else ("all_in", "regrow") if a.regrow else ("send", a.bloonset)
+        elif k == "ActivatePower":
+            mv = ("power", a.power)
+        if mv is None or mv not in self.index:
+            return f"unmapped {k}" + ("" if mv is None else f" {mv}")
+        return "_".join(str(v) for v in mv)
+
+    # ---- the actions ----
+    def act(self, st: Any, me: int, move: int) -> list[Any]:
+        """The engine actions of move ``move`` (an index of :attr:`moves`) now, after the sends of an all-in under
+        way."""
+        from bloonsim.decision_core import plan as P
+        from bloonsim.decision_core import react as R
+        from bloonsim.league.script import all_in, rush_sends
+        from bloonsim.match.actions import SellTower, SendBloons, UpgradeTower
+
+        t0 = time.perf_counter()
+        mv, out = self.moves[int(move)], []
+        k = mv[0]
+        if k == "place":
+            a = self.spot(st, me, mv[1])
+            out = [a] if a is not None else []
+        elif k == "up":
+            tid = self._tower(st, me, mv[1], mv[2])
+            out = [] if tid is None else [UpgradeTower(tid, mv[3])]
+        elif k == "sell_farm":
+            farms = R._farm_sales(st, me, self.gd)
+            out = [SellTower(farms[0][0])] if farms else []
+        elif k == "send":
+            out = [SendBloons(mv[1])]
+        elif k == "all_in":
+            self.rush = all_in(st, self.gd, me, float(st.players[me].cash), mv[1] == "camo", mv[1] == "regrow")
+        elif k == "power":
+            a = self._power(st, me, mv[1])
+            out = [a] if a is not None else []
+        if self.rush is not None:  # the all-in's sends first, from the cash the move leaves
+            cost = lambda a: P.cost([a], st, me, self.gd)  # noqa: E731
+            cash = float(st.players[me].cash) - sum(P.cost([a], st, me, self.gd) for a in out
+                                                    if type(a).__name__ in ("PlaceTower", "UpgradeTower"))
+            sends, _c, _r = rush_sends(self.rush, cost, cash, P._room(st, me) - int(k == "send"))
+            out = sends + out
+            if all(cost(a) > self.rush["left"] for a in self.rush["order"]):
+                self.rush = None
+        self.t["act"] += time.perf_counter() - t0
+        return out
+
+
+def bananas(st: Any, me: int) -> list[Any]:
+    """A click on each of our pickups not within ``plan.Params.CLICK_RADIUS`` of an earlier click."""
+    from bloonsim.decision_core.plan import DEFAULT
+    from bloonsim.engine.collectables import collectables_of
+    from bloonsim.match.actions import CollectAt
+
+    clicks: list[tuple[float, float]] = []
+    for c in collectables_of(st.sides[me], me):
+        if not any(math.hypot(float(c.x) - x, float(c.y) - y) <= DEFAULT.CLICK_RADIUS for x, y in clicks):
+            clicks.append((float(c.x), float(c.y)))
+    return [CollectAt(x, y) for x, y in clicks]
+
+
+class NetPlayer:
+    """Module docstring."""
+
+    name = "net"
+
+    def __init__(self, gd: Any, spec: dict, seed: int) -> None:
+        from net_lib.mlp import MLP
+
+        self.gd, self.spec, self.seed = gd, dict(spec), int(seed)
+        self.env = Env(gd)
+        w = self.spec.get("weights")
+        self.uniform = w is None
+        self.net = MLP.random(self.env.n_obs, len(self.env.moves), self.seed) if w is None else MLP.load(w)
+        self.view: Any = None
+        self.index = 0
+        self.reset(None)
+
+    def bind_match(self, view: Any, index: int) -> None:
+        self.view, self.index = view, int(index)
+
+    def reset(self, info: Any) -> None:
+        self.env.reset()
+        self.rng = random.Random(self.seed)
+        self.next = 0
+        self.held: list[tuple[int, Any]] = []  # (the tick it is issued, action): the arena's act
+        self.t_forward = 0.0
+        self.decisions = 0
+        self.chosen: dict[str, int] = {}
+
+    def decide(self, st: Any, tick: int) -> list[tuple[int, Any]]:
+        """One decision on ``st``: ``(lag in ticks, action)`` of every action it takes (bananas: the panel-free
+        delay ``react.delay``; the move's: one lag of :data:`LAG_TICKS`)."""
+        from bloonsim.decision_core.react import delay
+
+        me, env = self.index, self.env
+        x = env.obs(st, me)
+        m = env.mask(st, me)
+        t0 = time.perf_counter()
+        p, _v = self.net.forward(x, m)
+        if self.uniform:
+            ok = np.flatnonzero(m)
+            j = int(ok[self.rng.randrange(len(ok))])
+        else:
+            j = int(np.searchsorted(np.cumsum(p), self.rng.random() * float(p.sum())))
+            j = min(j, len(p) - 1)
+        self.t_forward += time.perf_counter() - t0
+        self.decisions += 1
+        mv = "_".join(str(v) for v in env.moves[j])
+        self.chosen[mv] = self.chosen.get(mv, 0) + 1
+        lag = self.rng.randint(*LAG_TICKS)
+        return [(delay(a), a) for a in bananas(st, me)] + [(lag, a) for a in env.act(st, me, j)]
+
+    def act(self, obs: Any) -> list[Any]:
+        """The arena's call (every few ticks): a decision every :data:`DECIDE_TICKS`; each action is issued so that
+        it lands its lag after the decision (the arena adds ``react.delay``)."""
+        from bloonsim.decision_core.react import delay
+
+        tick = int(obs.tick)
+        if tick >= self.next and not bool(getattr(obs, "match_over", False)):
+            self.next = tick + DECIDE_TICKS
+            self.held += [(tick + max(0, lag - delay(a)), a) for lag, a in self.decide(self.view.state, tick)]
+        out = [a for t, a in self.held if t <= tick]
+        self.held = [(t, a) for t, a in self.held if t > tick]
+        return out
+
+    def stats(self) -> dict[str, Any]:
+        return {"decisions": self.decisions, "chosen": dict(sorted(self.chosen.items(), key=lambda kv: -kv[1]))}
+
+
+__all__ = ["ALL_IN", "DECIDE_TICKS", "Env", "LAG_TICKS", "NetPlayer", "bananas"]
