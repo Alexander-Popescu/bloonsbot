@@ -185,7 +185,7 @@ def debug(ms, me, gd):
         return
     c = top[0]
     full = R.funds(ms, me, gd)[-1]
-    lost, hurt, n, r, _at = R.run(ms, me, gd, ours=_sales(full), stream=c[3], by=me, lag=R.KILL_LAG, foe=True,
+    lost, hurt, n, r, _at, _th = R.run(ms, me, gd, ours=_sales(full), stream=c[3], by=me, lag=R.KILL_LAG, foe=True,
                                   ticks=R.KILL_LAG + R.RUSH_TICKS)
     rej = Counter(f"p{e.player} {dict(e.data)}"[:160] for e in r.state.events.events
                   if str(getattr(e.kind, "value", e.kind)) == "action_rejected")
@@ -425,7 +425,7 @@ def trace(recs, spec):
                 log.append((t, ln, dict(Counter(gd.bloon_order[b.type_idx[k]] + "*" * bool(b.sent[k])
                                                 for k in range(b.n) if b.alive[k])), len(s.towers),
                             {i: round(v) for i, v in (s.stats.get("damage_by_tower") or {}).items()}))
-        lost, hurt, n, r, _ = R.run(ms, me, gd, ours=res[0],
+        lost, hurt, n, r, _, _th = R.run(ms, me, gd, ours=res[0],
                                     stream=stream, by=me, lag=R.KILL_LAG, foe=True, answer=spy,
                                     ticks=ticks if stream else ticks_with, whole=not stream)
         if stream:

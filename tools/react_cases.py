@@ -193,7 +193,7 @@ def main() -> int:
             case.clear()
             case.update(send=one, n=n, cost=cost, n0=len(ms.action_results), him=int(him), lives=[], thinks=[],
                         split=a.split, defend=defend, t0=int(ms.tick))
-            lost, _h, ticks, rr, _at = R.run(ms, me, gd, stream=[one] * n, by=him, towers=BOT_TOWERS, steps=plan,
+            lost, _h, ticks, rr, _at, _th = R.run(ms, me, gd, stream=[one] * n, by=him, towers=BOT_TOWERS, steps=plan,
                                              sold=sold0, hush=hush0, ticks=R.RUSH_TICKS,
                                              answer=lambda r, _t: case["lives"].append((int(r.tick), int(r.lives(me)))))
             end = R._defence(rr.state, me)

@@ -118,14 +118,13 @@ def spare(lives: int) -> int:
 DEFEND_MARGIN = 1.25
 
 
-def past(lost: int, lives: int, start: int, sent: bool = True) -> int:
+def past(lost: int, lives: int, start: int) -> int:
     """The hold bar: the lives a fork that loses ``lost`` of ``lives`` goes past it, :data:`DEFEND_MARGIN` times
     ``lost`` (rounded up) minus what is left of the round's spare (``lives`` above ``start`` - :func:`spare` of
-    ``start``, the line of :func:`score`; none below it); 0: the position holds. ``start``: our lives at the start
-    of the current round (``react.round_lives``), so the spare renews each round. ``sent`` False (no bloon he sent
-    is on our side, ``react.sent_on``): no spare, every life the fork loses goes past the bar."""
-    room = max(0, int(lives) - int(start) + spare(start)) if sent else 0
-    return max(0, math.ceil(lost * DEFEND_MARGIN) - room)
+    ``start``, the line of :func:`score`; none below it); 0: the position holds. ``start``: the lives at the start
+    of the current round (``react.round_lives``), so the spare renews each round. ``react.defend`` and ``react.licensed``
+    give it our lives lost to the opponent's sent bloons only; ``react.kill`` all the lives he loses."""
+    return max(0, math.ceil(lost * DEFEND_MARGIN) - max(0, int(lives) - int(start) + spare(start)))
 
 
 def dead(w: float) -> bool:

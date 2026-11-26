@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         n1 = len(st.action_results)
         for x in [None] + [x for x in R.answers(st, me, gd, BOT_TOWERS, steps, set()) if x.group == 0]:
             acts = () if x is None else x.actions
-            lost, _h, n, f, _at = R.run(st, me, gd, ours=acts, steps=steps, sold=set())
+            lost, _h, n, f, _at, _th = R.run(st, me, gd, ours=acts, steps=steps, sold=set())
             res = [(int(y.tick), type(y.action).__name__, str(getattr(y.reason, "value", y.reason)))
                    for y in f.state.action_results[n1:] if int(y.player) == me]
             print(f"  fork {'base' if x is None else x.label} {[repr(y) for y in acts]}: lost {lost} in {n} ticks; "
