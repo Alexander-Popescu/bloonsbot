@@ -349,16 +349,16 @@ static double late_speed_factor(i64 rnd) {
 double initial_health(const Data& d, int ti, i64 rnd, bool sent, bool freeplay) {
     const Rules& r = d.rules;
     const BloonType& bt = d.bloons[ti];
-    double h = f32(bt.initial_health);
+    // CBloonFactory::Instantiate: InitialHealth x GetBloonInitialHealthModifier (round factor for MOAB-class, then the
+    // per-type map for any type); CBloonManager::Add halves a sent MOAB-class bloon (bloons.initial_health)
+    double m = 1.0;
     if (bt.is_moab) {
         i64 over = rnd - r.difficulty_moab_health_round;
-        if (over > 0) {
-            double mult = f32(1.0 + f32(f32((double)over) * f32(r.difficulty_moab_health_increase_per_round)));
-            h = f32(h * mult);
-        }
-        if (bt.has_health_mod) h = f32(h * f32(bt.health_mod));
-        if (sent && rnd < r.difficulty_moab_full_strength_round) h = f32(h * 0.5);
+        if (over > 0) m = f32(1.0 + f32(f32((double)over) * f32(r.difficulty_moab_health_increase_per_round)));
     }
+    if (bt.has_health_mod) m = f32(m * f32(bt.health_mod));
+    double h = f32(f32(bt.initial_health) * m);
+    if (bt.is_moab && sent && rnd < r.difficulty_moab_full_strength_round) h = f32(h * 0.5);
     if (freeplay && ti == d.ceramic_idx) h = f32(38.0);
     return h;
 }
