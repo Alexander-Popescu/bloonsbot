@@ -1283,6 +1283,8 @@ bool proj_term_on_tower_removed(const Projectile& p) {
     return term && term->truthy();
 }
 
+void proj_terminate(Ctx& c, Side& side, Task& task) { terminate(c, side, task.p, task); }
+
 // private["mv"] (and the RBE keys) -> MvState; TypeError on a shape the movement does not have
 bool mv_import(Projectile& p) {
     const TaskNode& n = *p.node;
