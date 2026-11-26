@@ -843,6 +843,13 @@ def main():
             if fr.tick > a.scan[1]:
                 break
             bl, pj, lives, tw = _real_tick(fr, tr)
+            if a.bloon == -3:  # the power records (key, uses, elapsed) and tower-modifier tasks, when they change
+                pw = ([(p["key"], p["uses"], round(p["elapsed"], 2)) for p in fr.powers],
+                      sum(1 for t in fr.tasks if tr.classes.get(t["vtable"], "").endswith("ApplyTowerModifierTask")))
+                if pw != prev:
+                    print(fr.tick, pw)
+                prev = pw
+                continue
             if a.bloon == -2:  # every bloon: (id, type, distance, path index, removed, popped, statuses)
                 print(fr.tick, [(b["id"], _BNAME.get(b["type"]), round(float(b["distance"]), 1), b["path_index"],
                                  b["removed"], b["flags"][4], [_SNAME.get(int(s["type"])) for s in b["statuses"]])
