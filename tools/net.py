@@ -248,7 +248,7 @@ def gate_maps(other: bool) -> list[str]:
 
 
 #: the gate's folders: <GATE>_bot (today's bot), <GATE>_<weights name>; a new teacher gets a new prefix
-GATE = "gate2"
+GATE = "gate3"
 
 
 def gate_games() -> int:
@@ -308,7 +308,8 @@ def gate(weights: str | None, workers: int, minutes: float, other: bool = False)
         errs = sum(r["why"] == "error" for r in rs)
         lives = sum(int((r["lives"] or [0])[0]) for r in rs) / max(1, n)
         rows[tag] = (n, deaths, kills, errs, lives)
-        print(f"{tag}: {n} games, deaths {deaths}, kills {kills}, errors {errs}, mean lives left {lives:.1f}")
+        print(f"{tag}: {n} games, deaths {deaths}, kills {kills}, errors {errs}, mean lives left {lives:.1f}" +
+              "".join(f"; game {r['g']}: {r['errors'][0][:300]}" for r in [r for r in rs if r["errors"]][:2]))
     lives_table([OUT / tag for _w, tag in runs])
     nb, db, _kb, _eb, lb = rows[runs[0][1]]
     nn, dn, _kn, _en, ln = rows[runs[1][1]]
