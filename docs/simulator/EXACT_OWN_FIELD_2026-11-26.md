@@ -239,6 +239,39 @@ Findings without a fix:
 - e10_match12 t19843 (task 4): the difference was there before the rank-up fix (an earlier run of this branch,
   log `g_x2`); after fix 12 it is gone.
 
+## Fifth pass (branch `exact2`)
+
+Fixes (both engines):
+
+13. Target movement direction (replaces fix 12; `engine/projectiles.py spawn_projectile`, `fs_projectiles.cpp`).
+    `CTargetMovement::OnWeaponFired` @0x1004117c2 stores the passed fire vector (`a5`, FireAt's direction) divided
+    by `sqrtf(x*x + y*y)`, as `CForwardMovement::OnWeaponFired` does; the sim took `(sin, -cos)` of the heading. One
+    world-grid step for every projectile on both fields (`_step_world`, no aircraft or side switch). e10_match7c
+    t15447 dart: the recorded 133.0125732421875 is the world step from the passed vector (the sin/cos direction was
+    2 ulp off in x).
+14. Target movement turn target (`_move_target`, `move_target`): `want = atan2f(dy, dx)` (float32 libm, numpy's
+    float32 arctan2 in Python), not double atan2 rounded. e10_match7c t17733 dart: y one ulp off with the double.
+15. A shot with no target (`engine/weapons.py _rotate_to_face_target` and `fire`, `fs_weapons.cpp`).
+    `CWeapon::RotateToFaceTarget` @0x10036cee6 stores weapon +0xd0 = bloon GetXY - tower GetXY (float32);
+    `CWeapon::Fire` @0x10036db8e passes +0xd0 to the root tasks when +0xc8 (the target) is null (ctor (0, -1)); the
+    sim used the heading's sin/cos. frozen_river 153445 t6365: Sentry 1280 fires nail 1319 after its 0.2 s fire
+    delay with the target gone; with +0xd0 the nail's step length is 8.385416984 (sin/cos gave 8.385417938), its
+    travelled after 12 steps stays below the cut-off 100.625 and it moves the 13th step as in the game (exact to
+    t6378). `CForwardMovement::Process` @0x1003f4f3e and `OnWeaponFired` @0x1003f4e76 were re-read: they match the
+    sim, and no modifier changes the sentry nail's cut-off (MonkeyEngineerSentry.upgrades has no CutOffDistance).
+
+Findings without a fix:
+
+- e10_match10b t14970 Cobra slot 1 (Misdirection) and e10_match4 t20562 Ninja slot 1 (Flash Bomb) record a target
+  while the sim's is none. Both towers have FiresWeaponsInSequence; the slot is not processed in those frames
+  (cooldown timer 0 not advancing, shots unchanged) and the recorded index walks down (Ninja 57, 56, 55 .. 51, then
+  -1 at t20578), as a pointer kept in weapon +0xc8 would whose CBloon memory a new bloon reused. Inferred, not
+  confirmed: `CBaseTower::ProcessWeapon` overwrites +0xc8 from FindTarget before the weapon's Process, so the
+  recorded value is not read by the game. Also present with the code before fix 13.
+- e10_match15 t23499: Ace dart 7120 pops Yellow 11848 in the game, not in the sim, with no position divergence
+  recorded before it; not read.
+- e10_match12 t19843: the White / Zebra rank-up difference is present again (lives reproduced).
+
 ## Open after the second pass
 
 1. Banana pulls (a): the cursor of a pull's Process between HUD samples is not recorded. bottomless_pit t12253 (the
