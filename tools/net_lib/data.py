@@ -190,8 +190,8 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
     return meta
 
 
-#: a passive game is not started with less than this many seconds left before the run's end (it takes up to ~8 min)
-PASSIVE_SECONDS = 540
+#: a passive game is not started with less than this many seconds left before the run's end (it takes up to ~10 min)
+PASSIVE_SECONDS = 660
 _ENV: list[Any] = []
 
 

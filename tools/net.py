@@ -210,6 +210,7 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
     x, m, y, gi, metas = load([OUT / d for d in dirs])
     test = np.array([int(meta["g"]) % 10 == 0 for meta in metas], dtype=bool)[gi]  # by schedule number: stable
     shadow = np.array([metas[g].get("weights") is not None for g in gi], dtype=bool)
+    passive = np.array([meta["opp"] == "passive30" for meta in metas], dtype=bool)[gi]
     print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out, every tenth game), wait weight {wait}")
     yi = y.astype(np.int64)
     if epochs == 0:  # only the numbers of the network in ``out``
@@ -221,7 +222,8 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
                   log=lambda s: None)
     names = [env.name(j) for j in range(len(env.moves))]
     report(net, x[~test], m[~test], yi[~test], names, "train")
-    for sel, what in ((test & ~shadow, "held out, the bot's games"), (test & shadow, "held out, correction games")):
+    for sel, what in ((test & ~shadow, "held out, the bot's games"), (test & shadow, "held out, correction games"),
+                      (test & passive & (x[:, 0] <= 4 / 30 + 1e-6), "held out, passive games, rounds 0-4")):
         report(net, x[sel], m[sel], yi[sel], names, what)
         if sel.any():
             missed(net, x[sel], m[sel], yi[sel], names)
