@@ -125,6 +125,41 @@ a key, and to what). "Equal" = the sim produces the same game state for every va
   Area. Equal.
 - Clone @0x1003983e0 (198): copy, RoundDuration end round. Equal (`powers_economy.attach_round_duration`).
 
+## CTowerManager
+
+- Add @0x10016c9da (368): push_back on the tower vector, CBaseTower::Init, CTowerSpawnedEvent unless +0x33c (a power
+  tower, `CPowerFactory::FirePowerTasks`). Sim `create_tower` (power towers never listed). Equal.
+- GetNumTowersOfType @0x10016eb12 (type +0x118 == a2, null slots skipped), GetTowerByID @0x10016e198 (first id +0x110
+  == a2), SetTargetingFilter @0x100399d50 (query filter copy into +0x70), HitTestTower @0x10016cf7e
+  (`_HitTestTower(p, t, 1.0, 20.0)`): equal.
+- GetTowersInRange(centre, size) @0x10016e3ba (454): inclusive `|d| <= size * 0.5` per axis, then the query filter;
+  its only caller in the set is the Area rect of CApplyTowerModifierTask and no 6.24 file sets Area: not reachable.
+- SetManualTargetPositions @0x10016e1be (121) and Input @0x10016e238 (386): every ManualPassive (+0x244 == 0x80) tower
+  the point does not hit gets SetManualTargetPosition(point, false); Input does it for the owner's cursor when the
+  point is inside the map (CMap::IsOutOfBounds(p, 1.0) false) and, when not remote (+0xc8), records the last aimed
+  tower's id and offset for the network send. Sim `towers.aim_passive_towers` (the recorded aim actions). Equal.
+- Not gameplay: AddTowerBeingPlaced @0x10016d1c6, AddTowerBeingAutoPlaced @0x10016d2b4, ClearTowersBeingPlaced
+  @0x10016d3a2, ClearTowersBeingAutoplaced @0x10016d3b0 (placement previews), ClearSelected @0x10016d198, Clear
+  @0x10016d3be (teardown), SoldTower @0x10016eaac / PlacedTower @0x10016eace / LevelUpAvailable @0x10016eaf0
+  (sounds), SetIsRemote @0x10016ebfe (network flag).
+
+## Lookups and weapon slots
+
+- CWeaponTaskManager::FindTasksInRange @0x1001716a6 (404): the live list only (+0x8..+0x10, not the pending vector),
+  type +0x130 == a2, kept when `r * r >= dx * dx + dy * dy` in float32 (dx = task - point), list order.
+  FindTasksOfType @0x10017183a (330): the same list, type only. Sim `collectables.collect_at` / `hover_collect` /
+  `fire_collect_collectables`: same test and order (the pending list is empty outside the tasks pass, so
+  `collectables_of` adding it changes nothing). Equal.
+- CWeapon::GetTasks @0x10036d88a (318): the weapon's own tasks (+0x70 list) of a type; its caller in the set is the
+  CEffectTask scale link (cosmetic).
+- CWeaponSlot: ctors @0x1002be45e / @0x1002be47a (weapon or none, active byte +0x10 = 0), GetWeapon @0x1002be59a,
+  SetWeapon @0x1002be5a4 (a different weapon: RemoveWeapon, then set), SwapWeapon @0x1002be5c6 (pointer swap, no
+  delete), Process @0x1002be5d4 (forwards to the weapon), RemoveWeapon @0x1002be4b0 (a ManuallyFired weapon first
+  sends CTowerRemovedManualWeaponEvent for the ability bar; the weapon is deleted, the slot emptied). Sim slots in
+  `upgrades._Body.set_slot` / `towers._sync_weapons`. Equal.
+- CBaseTower::FireCounterReached @0x1002b330c: `tools/data_keys.py TowerDefinitions` lists every .tower key; neither
+  SlotsToFireEveryNShots nor NumberOfShotsToFire is among them: not reachable in 6.24 data.
+
 ## Not done: CApplyTowerModifierTask (read whole, not ported)
 
 - HandleEvent(CTowerSpawnedEvent) @0x10039931e (149): not the user tower, task live, user tower functionally
