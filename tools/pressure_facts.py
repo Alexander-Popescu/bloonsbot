@@ -422,7 +422,22 @@ if __name__ == "__main__":
     ap.add_argument("--rounds", default="3,4")
     ap.add_argument("--least", type=float, default=1000.0)
     ap.add_argument("--refs", action="store_true", help="the per-round table of refs (rounds 3-20)")
+    ap.add_argument("--seat", nargs=2, metavar=("MATCH", "SLOT"),
+                    help="one seat's sends as script items: runs of one set, cut at a gap over BURST_GAP ticks")
     a = ap.parse_args()
+    if a.seat:
+        rec = next(r for r in load() if r["match_id"] == a.seat[0])
+        m, runs = KF.Rec(rec, {}), []
+        for x in m.sends(int(a.seat[1]), 0, 1 << 40):
+            k = (int(x.get("r") or 0), x["bloonset"], bool(x.get("camo")), bool(x.get("regen")))
+            if runs and runs[-1][0] == k and int(x["tick"]) - runs[-1][3] <= KF.BURST_GAP:
+                runs[-1][2] += 1
+                runs[-1][3] = int(x["tick"])
+            else:
+                runs.append([k, int(x.get("dt") or 0), 1, int(x["tick"])])
+        for (r, s, c, g), dt, n, _t in runs:
+            print(json.dumps({"round": r, "at": dt, "send": s, "n": n, "camo": c, "regrow": g}) + ",")
+        raise SystemExit(0)
     if a.refs:
         print(refs_table(refs()))
         raise SystemExit(0)
