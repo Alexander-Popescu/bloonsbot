@@ -6,12 +6,15 @@ The spec (plain JSON; names are the game data's: ``gd.towers``, ``gd.sends``, ``
      "build": [item, ...], "sends": [item, ...], "eco": {...} or null, "max_round": R (the arena's round cap)}
 
 ``build``: played one item at a time in list order, each from the start of its ``round`` (default 0: at once) at
-the first call the cash covers it (an item refused is issued again; one with no spot is skipped):
+the first call the cash covers it (an item refused is issued again; one with no legal spot anywhere, or an upgrade
+of a tower not standing, is skipped and counted in ``stats()["skipped"]``):
 
 * ``{"round": R, "place": T}``: tower T at its first free book spot, else its best free coverage spot within its
-  range on our side (``maps_ai.placement.placement_candidates``); an eco tower (a farm) at the legal spot nearest
-  the map plan's n-th spot of its type (``plan.load``; n: the towers of the type standing, the last spot once they
-  are used); with ``"spot": [x, y]`` at the legal spot nearest it (``nearest_legal``);
+  range on our side (``maps_ai.placement.placement_candidates``), else the legal spot nearest its best measured spot
+  (``measured_spots``), else nearest the field's centre; an eco tower (a farm) at the legal spot nearest the map
+  plan's n-th spot of its type (``plan.load``; n: the towers of the type standing, the last spot once they are used;
+  no such spot: nearest the field's centre); with ``"spot": [x, y]`` at the legal spot nearest it
+  (``nearest_legal``);
 * ``{"round": R, "upgrade": i, "path": p}``: one tier on path p (0 or 1) of the i-th tower this script placed (0:
   the first).
 
@@ -32,7 +35,9 @@ item due is waiting, one send of S (``auto``: ``plan.eco_set``) at every call th
 stays above X (default 0). ``stats()`` notes every all-in (its budget and the sends it made).
 
 Sends go out as the queue takes them (its room counted with our sends on their way) and while the cash, less the
-cost of our actions on their way, pays them; a refused send is not issued again.
+cost of our actions on their way, pays them, in order (a send the cash does not pay holds the ones after it); a
+refused send is not issued again. ``stats()``: the sends items' sends scheduled and sent, and the latest delay in
+ticks from a send's scheduled tick (its round's start plus ``at``) to its issue.
 """
 
 from __future__ import annotations
@@ -58,21 +63,26 @@ class ScriptPlayer:
         self.i = 0  # the next build item
         self.wait: Any = None  # the build item's action on its way
         self.fired: set[int] = set()  # the sends items done
-        self.stream: list[Any] = []  # sends (and a Bloon Boost) waiting for the queue
+        self.stream: list[tuple[Any, int]] = []  # (send, its scheduled tick) of the sends items not out yet
         self.rush: dict[str, Any] | None = None  # the all-in under way
         self.flight: list[Any] = []  # our actions with no result yet
         self.placed: list[int] = []  # the ids of our placed towers, in build order
         self.notes: list[str] = []
+        self.skipped = 0  # build items skipped (no legal spot, no such tower)
+        self.scheduled = self.sent = self.late = 0  # the sends items' sends: scheduled, out, the latest delay (ticks)
 
     def stats(self) -> dict[str, Any]:
-        return {"build_done": self.i, "placed": list(self.placed), "sends_fired": sorted(self.fired),
-                "stream_left": len(self.stream), "rush_left": None if self.rush is None else round(self.rush["left"]),
+        return {"build_done": self.i, "build_planned": len(self.spec.get("build") or ()), "skipped": self.skipped,
+                "placed": list(self.placed), "sends_fired": sorted(self.fired), "sends_scheduled": self.scheduled,
+                "sends_sent": self.sent, "latest_delay_ticks": self.late, "stream_left": len(self.stream),
+                "rush_left": None if self.rush is None else round(self.rush["left"]),
                 "rush_sent": None if self.rush is None else dict(self.rush["sent"]), "notes": self.notes[-20:]}
 
     def _build(self, st: Any, me: int, it: Mapping[str, Any]) -> Any:
         from bloonsim.decision_core import plan as P
         from bloonsim.economy.sells import ECO_TOWERS
-        from bloonsim.maps_ai.placement import nearest_legal, placement_candidates
+        from bloonsim import constants as C
+        from bloonsim.maps_ai.placement import measured_spots, nearest_legal, placement_candidates
         from bloonsim.match.actions import PlaceTower, UpgradeTower
 
         if "place" in it:
@@ -83,11 +93,15 @@ class ScriptPlayer:
                          if s.kind == "buy" and s.tower == t]
                 n = sum(x.type_name == t for x in sd.towers.values())
                 spot = spots[min(n, len(spots) - 1)] if spots else None
-            if spot is not None:
-                q = nearest_legal(sd, self.gd, t, float(spot[0]), float(spot[1]))
-                return None if q is None else PlaceTower(t, *q)
-            pc = placement_candidates(st, self.gd, me, (t,))
-            return pc[0][1] if pc else None
+            if spot is None:
+                pc = placement_candidates(st, self.gd, me, (t,))
+                if pc:
+                    return pc[0][1]
+                # no book / coverage spot: the type's best measured spot, else the field's centre
+                ms = measured_spots(self.gd, str(sd.map_name), str(sd.map_side), t)
+                spot = ms[0] if ms else (C.SIDE_WIDTH / 2.0, C.SIDE_HEIGHT / 2.0)
+            q = nearest_legal(sd, self.gd, t, float(spot[0]), float(spot[1]))
+            return None if q is None else PlaceTower(t, *q)
         k = int(it["upgrade"])
         if k >= len(self.placed) or self.placed[k] not in st.sides[me].towers:
             return None
@@ -120,8 +134,9 @@ class ScriptPlayer:
         while self.wait is None and self.i < len(build) and rnd >= int(build[self.i].get("round", 0)):
             a = self._build(st, me, build[self.i])
             if a is None:
-                self.notes.append(f"r{rnd} build item {self.i} {dict(build[self.i])}: no spot / tower; skipped")
+                self.notes.append(f"r{rnd} build item {self.i} {dict(build[self.i])}: no legal spot / no tower; skipped")
                 self.i += 1
+                self.skipped += 1
                 continue
             if cost(a) <= cash:
                 out.append(a)
@@ -146,14 +161,18 @@ class ScriptPlayer:
                     self.notes.append(f"r{rnd} all-in: no rush row for ${budget:.0f}")
             else:
                 a = SendBloons(str(it["send"]), camo=bool(it.get("camo")), regrow=bool(it.get("regrow")))
-                self.stream += [a] * int(it.get("n", 1))
-        while self.stream and (room > 0 or type(self.stream[0]).__name__ != "SendBloons"):
-            c = cost(self.stream[0])
+                dt = P.clock(st)[1]
+                at = int(st.tick) - (dt - int(it.get("at", 0)) if rnd == int(it.get("round", 0)) else 0)
+                self.stream += [(a, at)] * int(it.get("n", 1))
+                self.scheduled += int(it.get("n", 1))
+        while self.stream and room > 0:
+            c = cost(self.stream[0][0])
             if c > cash:
                 break
-            a = self.stream.pop(0)
+            a, at = self.stream.pop(0)
             out.append(a)
-            cash, room = cash - c, room - (type(a).__name__ == "SendBloons")
+            cash, room = cash - c, room - 1
+            self.sent, self.late = self.sent + 1, max(self.late, int(st.tick) - at)
         rush = self.rush
         while rush is not None and room > 0:  # the all-in: the densest set paid, else a slower one
             a = next((a for a in rush["order"] if cost(a) <= min(rush["left"], cash)), None)
