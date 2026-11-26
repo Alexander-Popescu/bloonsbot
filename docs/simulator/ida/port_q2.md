@@ -144,6 +144,54 @@ NinjaMonkey/ShadowDouble.weapon).
   deque of TaskBase jobs; every Queue caller is a leaderboard / guild fetch or CMainMenuScreen::ChangeState:
   network, not gameplay.
 
+## Bloon health modifier (ported into both engines)
+
+- CGameRules::GetBloonInitialHealthModifier @0x10029cca4(type, round): m = 1.0; MOAB-class (type >= 0x1000) with d =
+  round - DifficultyMOABHealthRound (+0x38) > 0: m = f32(f32(d) x inc (+0x44)) + 1; then the BloonInitialHealthModifier
+  map (+0x1e0) entry of the type, for any type: m x entry. Callers: CBloonFactory::Instantiate @0x100083d92 (health =
+  max health = InitialHealth x m with the current round, every bloon, children included), CBloonManager::Add
+  @0x100109612 (a sent MOAB-class bloon before DifficultyMOABFullStrengthRound: health x 0.5; else the modifier is
+  only kept as the scale of its damage-sprite thresholds), CDamageSpreadTask::ApplyDamageWave. Sim before: the map
+  entry only for MOAB-class and multiplied into the health as a second rounding. Now `engine/bloons.py
+  initial_health` / `fs_bloons.cpp initial_health` form m first, for any type. 6.24: the map is `{}`
+  (Default.mode), so the numbers do not change. CGameRules ctor forwarder @0x10029cbdc.
+
+## Factories, filters, paths
+
+- CBaseFactory<STowerInfo,CBaseTower> / <SBloonInfo,CBloon>: ctors @0x100036fee / @0x10003906c (JSON reader, shared
+  info cache), GetInfo @0x1000372b2 (cache by file name, else read the JSON and Create, cached; NULL logged),
+  Construct @0x10024a9d0 / @0x10010d060 (GetInfo then Instantiate), GetCacheContents @0x1000a6266 (the cache as
+  (name, info) pairs). CBloonFactory::GetBloonInfo @0x10008425a (type name + ".bloon"), Clone @0x100084316 (same
+  shared cache, the new system pointers). Sim: `GameData` loads each definition once by name. Equal.
+- CBloonTargetingFilter::GetFlags @0x10016077c(bloon, term): 1 type, 2 the status mask +0x290, 4 +0x298, 8 +0x2a0,
+  16 the bloon itself, 32 +0x1d8, 64 IsUnderground. 6.24 filters use BloonType and StatusEffect only (no
+  StatusImmunity / DamageImmunity key in WeaponDefinitions) plus the underground exclude. The status test is on the
+  types in the mask, so "Foam" (0x80000, its effect's type is 0x10000) and the unknown "StrongGlue" never match; the
+  sim's `targeting.bloon_has_status` tests the same keys. Equal.
+- SPursuitInfo: ctor @0x1002b0834 (target, aircraft = 0), Init @0x1002b087e (target 0, the aircraft, observers of
+  CBloonEscaped / Popped / Upgraded / Misdirected), Uninit @0x1002b0944 (cleared, unsubscribed). Sim
+  `engine/aircraft.py` `pursuit` (None at reset; a gone target dropped by `_live_row`, an upgraded one followed,
+  `engine/bloons.py` [p-pursuit]). Equal for these three; the HandleEvent bodies are other rows.
+- ObjectManager<CBloon *>: Add @0x10010a408 (push_back: the bloon list order is insertion order), Clear @0x10010ad28
+  (deletes all). Sim BloonTable rows append. Equal.
+- CTrackList::GetTrack @0x1003fa5f4: the first track whose name matches, else an empty STrack. Sim
+  `data/maps.list_maps`. Equal.
+- CSparseGraphHelper::Load @0x10023487c: graph cleared; "Nodes" (JSONToNode, every point + the side offset),
+  "Links" (JSONToLink, AddLink); no Nodes -> error. Sim `data/maps.parse_path` + `engine/paths.RuntimeRoute.from_def`
+  (f32(point) + FIELD_ORIGIN). Equal.
+- CPathManager: ctor @0x100241a40 (forwarder @0x100241b1a), Clear @0x100241bce (spawn-node list emptied, cached
+  paths deleted, modifiers deleted, index +0x80 = -1), AddPathModifier @0x100241d4e (unique push),
+  RemovePathModifier @0x100242672, GeneratePath() @0x100241f72 (the current index), GeneratePath(i) @0x100241f82
+  (cache by spawn node i, else CDepthFirstPathFinder from it to any end, cached), GeneratePath(start, end, cache)
+  @0x1002420f6, FindPathInCache @0x1002420ae, GetPaths @0x100242a7e ((path, node) per spawn node, node order),
+  GetNaturalBloonSpawnNodes @0x100242758 (the modifiers' node lists concatenated, [0] when empty), NextSpawnNode
+  @0x10024262a (index + 1 mod count; no caller). Sim: `MapSideDef.spawn_nodes` (spawn-flagged, node order),
+  `route_from` (the single link chain: no 6.24 node has two outgoing links), `natural_spawn_nodes_for_round` /
+  `powers_track.shield_points` ([0] without a pattern), `side_routes`. Equal.
+- Left: CPathManager::GetPathLengths @0x1002428f2 (the cached paths' lengths in node order): its only caller,
+  CGame::LoadMap @0x100215a92, turns each into a 64-step distance table at CGame+0xe90 ((i^2 / 100 + 44.8)
+  weights); that table's reader is not traced, so whether it is gameplay is open.
+
 ## Profile multipliers: RemoveFromVector (ported into both engines)
 
 - RemoveFromVector<CCryptVar<float>> @0x100247d19(vector, value, all): erases the entries equal to the value; with
