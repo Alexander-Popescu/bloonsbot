@@ -446,6 +446,7 @@ class Importer:
             self._round_completion(s, fr)
             self._pickups_of(s, fr, T)
             self._random_fires_of(s, fr)
+        self._round_completed_at()
         self._synced()
         self._fit_cash_lag(lag_pre)
         if self.synth_events:
@@ -914,6 +915,16 @@ class Importer:
         if f0 is not None:
             ms.round.timers = [RoundTimer(threshold=f32(float(t["threshold"])), elapsed=f32(float(t["elapsed"])),
                                           round=int(t["round"]), reason="recorded") for t in f0.timers]
+
+    def _round_completed_at(self) -> None:
+        """``RoundState.host_completed_at`` / ``guest_completed_at`` (what ``match.rounds.complete_round`` reads: a
+        host completing after the guest adds the +2.0 s ``both_host_last`` timer) from the fields' ``completed_at``:
+        the guest's completion counts as arrived once its field is completed (its message's transit, a few ticks, is
+        not seen)."""
+        host = int(self.ms.config.unknowns.host_slot)
+        rs = self.ms.round
+        rs.host_completed_at = self.ms.sides[host].round.completed_at
+        rs.guest_completed_at = self.ms.sides[1 - host].round.completed_at
 
     def _round_completion(self, s: int, fr: "Frame") -> None:
         """``completed_at`` of field ``s`` (the engine's CGame+0xe17: set by the round-end event, cleared by the

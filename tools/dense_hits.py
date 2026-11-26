@@ -172,6 +172,7 @@ def farms(trace, slot, ats, n=600):
     tr, gd = tc.trace, tc.gd
     imp = Importer(LiveContext.from_trace_context(tc))
     forks, rws, rban, seen, rnd, starts, tiers, names = {}, [], defaultdict(list), set(), None, [], {}, {}
+    rflow, rend, rtl = [], {}, set()
     end = max(ats) + n
     for snap in snapshots_of(tr.frames()):
         if snap.tick > end:
@@ -180,6 +181,19 @@ def farms(trace, slot, ats, n=600):
         fr = snap.frames.get(slot)
         if fr is None:
             continue
+        for s_, f_ in snap.frames.items():  # the round flow: each field's round_end flag rise, the timer list
+            e_ = int(f_.frame.get("round_end") or 0)
+            if e_ and not rend.get(s_):
+                rflow.append((snap.tick, f"field {s_} clear"))
+            rend[s_] = e_
+        f0_ = snap.frames.get(0)
+        if f0_ is not None:
+            tl = tuple((int(t["round"]), round(float(t["threshold"]), 3)) for t in f0_.timers)
+            for x in tl:
+                if x not in rtl:
+                    rflow.append((snap.tick, f"timer {x} elapsed "
+                                  f"{[round(float(t['elapsed']), 3) for t in f0_.timers if int(t['round']) == x[0]]}"))
+            rtl = set(tl)
         r = int((fr.round or {}).get("round") or 0)
         if r != rnd:
             starts.append((r, snap.tick))
@@ -207,9 +221,23 @@ def farms(trace, slot, ats, n=600):
     for at, (m, inv) in sorted(forks.items()):
         sws, sban, sval, ids = [], defaultdict(list), defaultdict(list), set()
         side = m.state.sides[slot]
+        rs_ = m.state.round
+        sflow, sdone, stl = [], {0: m.state.sides[0].round.completed_at, 1: m.state.sides[1].round.completed_at}, set()
+        print(f"fork at {at}: sim timers at the fork {[(t.round, round(float(t.threshold), 3), round(float(t.elapsed), 3), t.reason) for t in rs_.timers]} "
+              f"completed {sdone} host/guest completed_at {rs_.host_completed_at} {rs_.guest_completed_at}")
         for k in range(n):
             m.step(1)
             t_ = at + 1 + k
+            for s_ in (0, 1):
+                c_ = m.state.sides[s_].round.completed_at
+                if c_ is not None and sdone.get(s_) is None:
+                    sflow.append((t_, f"field {s_} clear"))
+                sdone[s_] = c_
+            for t in m.state.round.timers:
+                x = (t.round, round(float(t.threshold), 3), t.reason)
+                if x not in stl:
+                    stl.add(x)
+                    sflow.append((t_, f"timer {x}"))
             sws.append((t_, {(inv.get(t.id, -t.id), j): (int(w.phase), float(w.timer)) for t in side.towers.values()
                              for j, w in enumerate(t.weapons) if w is not None}))
             for c in side.tasks.values():
@@ -220,6 +248,8 @@ def farms(trace, slot, ats, n=600):
                     sval[g].append(float(c.value) * float(c.money_multiplier))
         sf = _fires(sws)
         print(f"fork at {at} (round {max((r for r, t in starts if t <= at), default=0)}):")
+        print("  round flow real:", [x for x in rflow if at - 200 < x[0] <= at + n])
+        print("  round flow sim :", sflow)
         for k in sorted(set(sf) | {kk for kk in rf if any(at < x <= at + n for x in rf[kk])}, key=str):
             re_ = [x for x in rf.get(k, []) if at < x <= at + n]
             if names.get(k[0], ("",))[0] != "BananaFarm":  # other towers: only a first-four mismatch > 2 ticks
