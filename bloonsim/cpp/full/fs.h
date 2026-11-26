@@ -481,6 +481,7 @@ struct WeaponSpec {
     Filter filter;
     double targeting_arc = 0.0;
     bool can_spot = false;
+    bool disable_slot_out_of_ammo = false;  // DisableSlotWhenOutOfAmmo (+0x198)
     bool has_total_ammo = false;
     i64 total_ammo = 0, start_ammo = 0;
     bool allow_firing_only_on_round_start = false, spread_cooldown = true, reload_on_round_start = false;
@@ -804,6 +805,9 @@ struct Tower {
     // written (fs_weapons.cpp find_weapon_target, fs_towers.cpp runnable_slots_into, the import), cleared where it is
     // popped; false guarantees the key is absent, so the per-slot / per-tower pops skip the dict scan
     bool flag_spotter = false, flag_seq_groups = false;
+    // weapons.tower_camo flags["spot_camo"]: set only while a weapon that found its target through a camo-detecting
+    // spotter runs (fs_weapons.cpp find_weapon_target / process_weapon)
+    bool spot_camo = false;
     // [sim-cobra] flags["boost_reducer"] / flags["bloon_adjustment"] may be present (internal, not exported): set by the
     // import and by fs_tasks.cpp do_boost_reducer / do_bloon_adjustment (nothing pops them), read by fs_match.cpp
     // cooldown_of and fs_round.cpp adjustment_count, which skip a tower without one (no dict scan per tick)
