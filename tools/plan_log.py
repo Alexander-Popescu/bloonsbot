@@ -26,7 +26,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--brief", action="store_true", help="--acts without the queue and the kill rows, a line a record")
     ap.add_argument("--kills", action="store_true",
                     help="each kill: its start row, the sends made, how it ended; our lives and cash at round ends")
+    ap.add_argument("--at", type=int, help="the kill rows of the thinks within 60 ticks of this tick")
     a = ap.parse_args(argv)
+    if a.at is not None:  # the kill rows of the thinks within 60 ticks of a tick
+        for r in iter_log(a.log):
+            if r.get("type") == "plan" and abs(int(r["tick"]) - a.at) <= 60 and r.get("think") in (None, r["tick"]):
+                for x in r.get("weighing") or ():
+                    if x.startswith("send "):
+                        print(f"t{r['tick']}: {x[:400]}")
+        return 0
     if a.kills:
         return kills(iter_log(a.log))
     for r in iter_log(a.log):
