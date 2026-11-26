@@ -1024,6 +1024,7 @@ def _find_nearest_path(tctx: TaskContext, x: float, y: float, tol: float = 15.0)
     nearest point's distance along the path. Routes are the simulator's ``side_routes`` in start-node order
     (INFERRED to match the path map order)."""
     from bloonsim.engine.bloons import field_routes
+    from bloonsim.engine.paths import closest_point_on_line
 
     try:
         routes = field_routes(tctx.side, tctx.gd, tctx.ctx)
@@ -1047,15 +1048,15 @@ def _find_nearest_path(tctx: TaskContext, x: float, y: float, tol: float = 15.0)
             ax, ay, bx, by = rt.xs[i], rt.ys[i], rt.xs[i + 1], rt.ys[i + 1]
             dx, dy = F32(bx - ax), F32(by - ay)
             ll = F32(F32(dx * dx) + F32(dy * dy))
-            t = F32(0.0) if ll == 0 else F32(F32(F32(F32(px - ax) * dx) + F32(F32(py - ay) * dy)) / ll)
-            t = min(max(t, F32(0.0)), F32(1.0))
-            cx, cy = F32(ax + F32(dx * t)), F32(ay + F32(dy * t))
+            cx, cy = (F32(v) for v in closest_point_on_line(float(ax), float(ay), float(bx), float(by), float(px),
+                                                            float(py)))
             ex, ey = F32(cx - px), F32(cy - py)
             d2 = F32(F32(ex * ex) + F32(ey * ey))
             if best_d2 >= d2:
                 best_d2 = d2
                 seg = F32(math.sqrt(float(ll)))
-                part = F32(math.sqrt(float(F32(F32(F32(cx - ax) ** 2) + F32(F32(cy - ay) ** 2)))))
+                qx, qy = F32(cx - ax), F32(cy - ay)
+                part = F32(math.sqrt(float(F32(F32(qx * qx) + F32(qy * qy)))))  # mulss, not a power
                 frac = F32(part / seg) if seg != 0 else F32(0.0)
                 along = _lerp(c0, c1, frac)
         if along is None:

@@ -206,9 +206,9 @@ static double path_nearest_distance(const FPath& p, double px, double py) {
         double ax = p.xs[i], ay = p.ys[i], bx = p.xs[i + 1], by = p.ys[i + 1];
         double dx = f32(bx - ax), dy = f32(by - ay);
         double ll = f32(f32(dx * dx) + f32(dy * dy));
-        double t = ll == 0.0 ? 0.0 : f32(f32(f32(f32(px - ax) * dx) + f32(f32(py - ay) * dy)) / ll);
-        t = py_min(py_max(t, 0.0), 1.0);
-        double cx = f32(ax + f32(dx * t)), cy = f32(ay + f32(dy * t));
+        float fcx, fcy;
+        closest_point_on_line(F(ax), F(ay), F(bx), F(by), F(px), F(py), &fcx, &fcy);
+        double cx = fcx, cy = fcy;
         double ex = f32(cx - px), ey = f32(cy - py);
         double d2 = f32(f32(ex * ex) + f32(ey * ey));
         if (best_d2 >= d2) {

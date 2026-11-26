@@ -4,6 +4,12 @@ Share: the distinct class names of the ledger rows that were modelled-unverified
 (free functions by their function name), sorted by byte order, numbered from 0; this pass owns the numbers 0 mod 4.
 Decompiles: `tools/ida_run.py --db portQ0 decomp <addr>` (`game_data/ida/out_portQ0/`).
 
+Shares q1..q3 numbered the classes without the free functions and the free-function names separately; under
+that numbering share 0 also holds SGameSetup (copy ctor) and ClosestPointOnLine, which no share had taken: both
+are done below (section "Rows outside the first list"). MATHS, SGameRulesInfo, SWeaponInfo, SLocation,
+PointWithinCircle and force_sell_tower_analytics fall to other shares under that numbering; their rows here agree
+with theirs (verified / not-gameplay).
+
 38 classes, 179 rows:
 
 | # | class | rows |
@@ -243,3 +249,26 @@ Decompiles: `tools/ida_run.py --db portQ0 decomp <addr>` (`game_data/ida/out_por
   CBattleCardAnimator::ApplyDrift. not-gameplay. invsqrt @0x1007dafa1 (0x5f3759df, one Newton step): only caller
   BoundingCircle2D::IntersectWithRay, a vtable entry; CTowerManager::DoesTowerOverlap uses Collide and
   CircleToCircleHitTest. not-gameplay.
+
+### Rows outside the first list (changed)
+
+- ClosestPointOnLine @0x10085346c (clamp true from CPath::GetNearestPointOnPath @0x10023fd7c; other callers
+  CGraphEditor): `u = (b - a) / sqrtf(|b - a|^2)` ((1, 1) for a zero length), `proj = (p - a).u`; `proj < 0` -> a,
+  `proj <= |b - a|` -> `a + u * proj`, else b, all float32. The sim projected with `t = (p - a).(b - a) / |b - a|^2`
+  clamped to [0, 1] and `a + (b - a) * t`: other float32 roundings, and `a + (b - a)` instead of b at the far end.
+  GetNearestPointOnPath then takes `|c - a|` from products (mulss); `core._find_nearest_path` / fs_tasks.cpp used
+  the numpy float32 power (powf, one ulp off for some inputs). changed: `bloonsim/engine/paths.py
+  closest_point_on_line`, `bloonsim/cpp/full/fs.h closest_point_on_line`, used by `aircraft.FlightPath.
+  nearest_distance`, `engine/tasks/core.py _find_nearest_path` (and `qx * qx`), `fs_aircraft.cpp
+  path_nearest_distance`, `fs_tasks.cpp find_nearest_path` (`qx * qx`; `np_square_pow` deleted).
+- SGameSetup copy ctor @0x10008dfce: +0x0..+0x10 and the seven vectors (strings, (u64, u64) pairs x2, (u64, u32)
+  pairs, strings x2, STowerSetup). No field dropped. equal.
+
+## Open
+
+- Heli Pilot Redeploy (CAircraft::UpdateMotion mode 0x10, message 29, the drop reservation by
+  CCircleMapMaskModifier / CAreaMapMaskModifier, CMap mask modifiers): not modelled in either engine; the five
+  CCircleMapMaskModifier rows stay not-modelled. Needs a decision on the message 29 action (payload not traced) and
+  touches CAircraft / CMap / CMapMask rows of other shares.
+- `tests/conformance/test_registries.py::test_no_nondeterministic_imports` fails on main's
+  `decision_core/net_player.py` (`import random`, `import time`); not touched here.

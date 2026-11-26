@@ -54,6 +54,17 @@ inline float F(double x) { return (float)x; }
 #if defined(__FLT_EVAL_METHOD__) && __FLT_EVAL_METHOD__ != 0
 #error "f32 / F need FLT_EVAL_METHOD 0 (no excess precision)"
 #endif
+// ClosestPointOnLine(a, b, p, clamp = true) @0x10085346c (engine.paths.closest_point_on_line): u = (b - a) / |b - a|
+// ((1, 1) when the length is 0), proj = (p - a).u; proj < 0 -> a, proj <= |b - a| -> a + u * proj, else b
+inline void closest_point_on_line(float ax, float ay, float bx, float by, float px, float py, float* cx, float* cy) {
+    float dx = bx - ax, dy = by - ay;
+    float ln = std::sqrt(dx * dx + dy * dy);
+    float ux = ln == 0.0f ? dx : dx / ln, uy = ln == 0.0f ? dy : dy / ln;
+    float proj = (px - ax) * ux + (py - ay) * uy;
+    if (proj < 0.0f) { *cx = ax; *cy = ay; return; }
+    if (proj <= ln) { *cx = ax + ux * proj; *cy = ay + uy * proj; return; }
+    *cx = bx; *cy = by;
+}
 constexpr float DT_F = 0.016666668f;  // constants.DT
 const double DT = (double)DT_F;
 

@@ -43,6 +43,24 @@ if TYPE_CHECKING:
 _F32 = np.float32
 
 
+def closest_point_on_line(ax: float, ay: float, bx: float, by: float, px: float, py: float) -> tuple[float, float]:
+    """``ClosestPointOnLine(a, b, p, clamp = true)`` @0x10085346c in float32 (fs.h ``closest_point_on_line``):
+    ``u = (b - a) / |b - a|`` (divided by (1, 1) when the length is 0), ``proj = (p - a).u``; ``proj < 0`` -> a,
+    ``proj <= |b - a|`` -> ``a + u * proj``, else b."""
+    from bloonsim.f32 import f32
+
+    ax, ay, bx, by, px, py = f32(ax), f32(ay), f32(bx), f32(by), f32(px), f32(py)
+    dx, dy = f32(bx - ax), f32(by - ay)
+    ln = f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy))))
+    ux, uy = (dx, dy) if ln == 0.0 else (f32(dx / ln), f32(dy / ln))
+    proj = f32(f32(f32(px - ax) * ux) + f32(f32(py - ay) * uy))
+    if proj < 0.0:
+        return ax, ay
+    if proj <= ln:
+        return f32(ax + f32(ux * proj)), f32(ay + f32(uy * proj))
+    return bx, by
+
+
 def _seg_len(x0: float, y0: float, x1: float, y1: float) -> float:
     """float32 Euclidean length, rounding after every operation."""
     dx = _F32(_F32(x1) - _F32(x0))

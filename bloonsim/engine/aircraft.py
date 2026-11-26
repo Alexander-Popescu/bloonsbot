@@ -255,6 +255,8 @@ class FlightPath:
     def nearest_distance(self, px: float, py: float) -> float:
         """``CPath::GetNearestPointOnPath(p, dist, along, dir, bool)`` @0x10023fd7c: closest point on each segment
         (a later segment wins ties); returns the distance along the path."""
+        from bloonsim.engine.paths import closest_point_on_line
+
         best_d2 = 3.4028234663852886e38
         along = 0.0
         pts, cum = self.pts, self.cum
@@ -262,9 +264,7 @@ class FlightPath:
             (ax, ay), (bx, by) = pts[i], pts[i + 1]
             dx, dy = f32(bx - ax), f32(by - ay)
             ll = f32(f32(dx * dx) + f32(dy * dy))
-            t = 0.0 if ll == 0 else f32(f32(f32(f32(px - ax) * dx) + f32(f32(py - ay) * dy)) / ll)
-            t = min(max(t, 0.0), 1.0)
-            cx, cy = f32(ax + f32(dx * t)), f32(ay + f32(dy * t))
+            cx, cy = closest_point_on_line(ax, ay, bx, by, px, py)
             ex, ey = f32(cx - px), f32(cy - py)
             d2 = f32(f32(ex * ex) + f32(ey * ey))
             if best_d2 >= d2:
