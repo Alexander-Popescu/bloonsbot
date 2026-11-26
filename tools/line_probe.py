@@ -129,6 +129,7 @@ def fixed(g) -> dict:
                           Step("upgrade", farm, (20.0, 20.0), 0, 1), Step("upgrade", farm, (20.0, 20.0), 0, 2),
                           Step("eco", income=310.0), Step("buy", farm, (220.0, 292.0))),
                          (a164, Step("upgrade", app, (164.0, 196.0), 1, 1)))
+    plans["os18"] = Plan((*plans["os17"].economy[:4], Step("eco", income=320.0)), plans["os17"].defence)
     return plans
 
 
@@ -269,6 +270,7 @@ def task(job: tuple) -> dict:
             if shape == "both":
                 plans["P2+2"] = plus2(g, fixed(g)["P2"])
             if pre is not None:
+                plans["prefix"] = g.prev
                 plans["prefix+2"] = plus2(g, g.prev)
         if seed:  # as search-one --seed's first stage values it
             import json
