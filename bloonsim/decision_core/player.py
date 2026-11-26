@@ -289,7 +289,8 @@ class PlanPlayer:
         self._pending: list[tuple[Any, int, int | None, Any]] = []
         self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
         self._stream: list[Any] = []  # the sends of a kill under way
-        self._kill_sent: set[int] = set()  # ids of the kill's sends issued (an unsent one goes back to the stream)
+        self._sales: list[Any] = []  # the sales of the kill under way not issued yet, the one with least in it first
+        self._kill_sent: set[int] = set()  # ids of the kill's sends and sales issued (an unsent one goes back)
         self._his0 = 0  # his lives when the kill under way started
         self.stands_log: list[str] = []  # what each check of the kill under way computed, the race too (``react.stands``)
         self._off_round = -1  # the round a kill was called off in: no new kill in it
@@ -470,7 +471,9 @@ class PlanPlayer:
         out = [x for x in self._pending if f"plan@{x[1]}" == token
                and (actions is None or any(x[0] is a for a in actions))]
         self._pending = [x for x in self._pending if not any(x is y for y in out)]
-        self._stream[:0] = [x[0] for x in out if id(x[0]) in self._kill_sent]  # the kill's own sends only
+        back = [x[0] for x in out if id(x[0]) in self._kill_sent]  # the kill's own sends and sales only
+        self._stream[:0] = [a for a in back if type(a).__name__ != "SellTower"]
+        self._sales[:0] = [a for a in back if type(a).__name__ == "SellTower"]
         if out:
             self._note(f"{len(out)} actions of {token} not sent by the loop: decided again")
         return [repr(x[0]) for x in out]
@@ -645,20 +648,22 @@ class PlanPlayer:
         off: list = []
         pend = [(x[0], x[1] + R.delay(x[0])) for x in self._pending]
         if self._stream and R._his(st, me, self.his_extra_lives) <= 0:
-            self._stream = []  # he is dead: the kill has succeeded
+            self._stream, self._sales = [], []  # he is dead: the kill has succeeded
             off = [{"kind": "answer", "what": "the kill has succeeded: his lives are 0", "state": "taken"}]
         why = self._stream and R.stands(st, me, gd, self._stream, self._his0, tuple(st.config.loadouts[1 - me].towers),
-                                        self.his_extra_lives, self.stands_log, pend)
+                                        self.his_extra_lives, self.stands_log, pend, self._sales)
         if self._stream and not why:  # the cash the kill's sends still take is not the defence's
             from bloonsim.match.snapshot import clone_state
 
             c = P.cost([a for a in self._stream if type(a).__name__ == "SendBloons"] or self._stream, st, me, gd)
+            tw = st.sides[me].towers  # the kill's sales not issued yet pay their share of it
+            owed = sum(R._sale(tw[int(a.tower_id)], st, me, gd) for a in self._sales if int(a.tower_id) in tw)
             spare = clone_state(st)
-            spare.players[me].cash = max(0.0, float(st.players[me].cash) - (c if c < float("inf") else 0.0))
+            spare.players[me].cash = max(0.0, float(st.players[me].cash) + owed - (c if c < float("inf") else 0.0))
         self.thinks_pending += bool(self._pending)
         ans = R.defend(spare, me, gd, towers, self.steps, self.dropped, rows, pending=pend, hush=self.hush)
         if why:
-            self._stream, self._off_round = [], P.clock(st)[0]  # no new kill this round
+            self._stream, self._sales, self._off_round = [], [], P.clock(st)[0]  # no new kill this round
             off = [{"kind": "answer", "what": f"the kill is called off: {why}", "state": "taken"}]
         rows += off
         self._short = not R.held(rows)  # no economy step until a think finds the position holding
@@ -677,9 +682,9 @@ class PlanPlayer:
             k = self._kill(st, me, tick, self._kill_rows) if self.kill_job is None else self._kill_live(st, me, tick)
             if k is not None:
                 self.kills += 1
-                acts, self._stream = list(k[0]), list(k[1])
+                self._sales, self._stream = list(k[0]), list(k[1])  # each sale only when a send needs it (_send)
                 self._his0 = R._his(st, me, self.his_extra_lives)
-                acts = acts or self._send(st, me)
+                acts = self._send(st, me)
         self.reactions += bool(acts)
         self.weighing = rows + self._kill_rows
         self._think_at = tick + (max(map(R.delay, acts)) + 6 if acts else PERIOD_TICKS)  # the answer has landed
@@ -733,14 +738,25 @@ class PlanPlayer:
         return k
 
     def _send(self, st: Any, me: int) -> list[Any]:
-        """The next sends of the kill under way: as many as his queue takes."""
+        """The next sends of the kill under way: as many as his queue takes and, while sales of the kill are left,
+        our cash pays; then, when the cash left does not pay the stream's next send, the kill's next sale (the one
+        with least in it first), one a call: it lands while the sends issued now wait for his queue."""
         from bloonsim.constants import SEND_QUEUE_SIZE
 
         room = SEND_QUEUE_SIZE - len(st.sides[1 - me].spawner.send_queue)
+        cash = float(st.players[me].cash)
         out: list[Any] = []
         while self._stream and (room > 0 or type(self._stream[0]).__name__ != "SendBloons"):
-            room -= type(self._stream[0]).__name__ == "SendBloons"
+            send = type(self._stream[0]).__name__ == "SendBloons"
+            c = P.cost(self._stream[:1], st, me, self.gd) if send else 0.0
+            if self._sales and c > cash + 1e-6:
+                break
+            cash -= c
+            room -= send
             out.append(self._stream.pop(0))
+        nxt = next((a for a in self._stream if type(a).__name__ == "SendBloons"), None)
+        if self._sales and nxt is not None and P.cost([nxt], st, me, self.gd) > cash + 1e-6:
+            out.append(self._sales.pop(0))
         self._kill_sent.update(map(id, out))
         return out
 

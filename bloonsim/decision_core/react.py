@@ -723,21 +723,23 @@ def _his(state: Any, me: int, offset: int) -> int:
 
 
 def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, his_towers: Sequence[str],
-           offset: int = 0, log: list | None = None, pending: Sequence[tuple[Any, int]] = ()) -> str | None:
+           offset: int = 0, log: list | None = None, pending: Sequence[tuple[Any, int]] = (),
+           sales: Sequence[Any] = ()) -> str | None:
     """Why the kill under way is called off, None while it stands: the sends it has still to make (``stream``, out
     from now) forked on the real position by the two forks :func:`kill` started it on; ``his0``: his lives when it
     started. "his answer outgrew it": he spends all he has on defence from now (:func:`_answer`) and the damage done
     since (``his0`` less his lives now) plus the fork's falls short of ``his0`` times :data:`KILL_MARGIN`. "we would
     be dead before he is": the race (:func:`_race`, ours ``pending`` on their way) without the start's margins: the
-    lives we lose there reach our lives, or he loses fewer than his lives now. ``log``: a line of what was computed
-    is appended."""
+    lives we lose there reach our lives, or he loses fewer than his lives now. ``sales``: the kill's sales not
+    issued yet, made now in both forks. ``log``: a line of what was computed is appended."""
     lives = _his(state, me, offset)
     done = his0 - lives
     need = his0 * KILL_MARGIN - done
-    f = run(state, me, gd, stream=stream, by=int(me), need=need, ticks=RUSH_TICKS, foe=True,
+    f = run(state, me, gd, ours=sales, stream=stream, by=int(me), need=need, ticks=RUSH_TICKS, foe=True,
             answer=_answer(1 - int(me), gd, his_towers, 0)[0])
     hurt = f[1]
-    lost, hit, race = _race(state, me, gd, stream, lives, 0, pending, until=_issued(f[3], me, int(state.tick)))
+    lost, hit, race = _race(state, me, gd, stream, lives, 0, pending, sales=sales,
+                            until=_issued(f[3], me, int(state.tick)))
     if log is not None:
         log.append(f"t{int(state.tick)}: done {done}, still to do {need:.0f}, the {len(stream)} sends left: he loses "
                    f"{hurt} with his answer; the race: {race}")
