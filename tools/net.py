@@ -342,10 +342,28 @@ def collect(games: range, workers: int, minutes: float, out: Path, weights: str 
     with mp.get_context("spawn").Pool(workers) as pool:
         for _ in pool.imap_unordered(run_one, [(g, str(out), weights, t0 + 60 * minutes, t0 + 830) for g in todo]):
             pass
+    from net_lib.env import ROUND_CAP
+
     x, _m, y, _g, metas = load([out], Env(arena()[0]).sig)
-    print(f"{out}: {len(metas)} games stored, {len(y)} rows; unmapped actions "
-          f"{sum(sum(m['unmapped'].values()) for m in metas)}, label masked {sum(m['masked'] for m in metas)}, "
-          f"points {sum(m['points'] for m in metas)}, wait {sum(m['wait'] for m in metas)}")
+    by: dict[str, int] = {}
+    for m in metas:
+        for k, v in m.get("masked_by", {}).items():
+            by[k] = by.get(k, 0) + v
+    late = float((x[:, 0] * ROUND_CAP >= 15 - 1e-3).mean()) if len(y) else 0.0
+    print(f"{out}: {len(metas)} games stored, {len(y)} rows ({100 * late:.1f}% in rounds 15+); unmapped actions "
+          f"{sum(sum(m['unmapped'].values()) for m in metas)}, label masked {sum(m['masked'] for m in metas)} of "
+          f"{sum(m['picks'] for m in metas)} picks, points {sum(m['points'] for m in metas)}, "
+          f"wait {sum(m['wait'] for m in metas)}; opponents " + ", ".join(
+              f"{k} {v}" for k, v in sorted(_count(m["opp"] for m in metas).items())))
+    for k, v in sorted(by.items(), key=lambda kv: -kv[1]):
+        print(f"  masked {v:5d} {k}")
+
+
+def _count(xs) -> dict:  # noqa: ANN001
+    out: dict = {}
+    for x in xs:
+        out[x] = out.get(x, 0) + 1
+    return out
 
 
 def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
