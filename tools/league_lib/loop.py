@@ -1013,6 +1013,9 @@ def main(argv: list | None = None) -> int:
         mins = (lambda n: f" = {n * a.seconds_per_game / 60 / a.workers:.0f} min on {a.workers} processes"
                 if a.seconds_per_game else "")
         print(f"next generation ({run['state']['gen']}) plays at most {mx} games{mins(mx)}")
+        nh = mx - 4 * bt * a.cap
+        print(f"  of them the holdouts {4 * bt * a.cap}: a generation where no child reaches H1 plays {nh} "
+              f"games{mins(nh)}; each holdout adds {2 * bt} (a second one {2 * bt} more)")
         if a.generations > 1:
             mg = mx + (a.generations - 1) * budget(a.children, bt, a.cap, False)
             print(f"{a.generations} generations play at most {mg} games{mins(mg)}")
