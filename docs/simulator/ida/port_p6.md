@@ -72,3 +72,22 @@ produces the same game state for every value the 6.24 data holds.
   Terminate): the taxed player pays one income payout's base income to the opponent at its next payout. The sim has
   no IncomeTax task (`engine/tasks` registers none; an unknown type is reported unimplemented). Not reachable in an
   arena match, not ported.
+- CMoneyChangeTask (Cash Injection: MoneyPerRound 50, MaxMoney 1000): ctor @0x1005970f8 (MoneyRange +0x1d8 = (0, 0),
+  MoneyMultiplier +0x1f0 = 1.0, MaxMoney +0x200 = -1.0, MoneyPerRound +0x210 = 0, MoneyEcoMult +0x220 = 0), forwarder
+  @0x1005971c8, Clone @0x100597810 (field copy). FireAt @0x1005974fc: one user-tower MINSTD draw, `v = f32(lerp *
+  MoneyMultiplier)`; MoneyPerRound != 0: `v = f32(v + f32(MoneyPerRound * roundf))`; MoneyEcoMult != 0: `v =
+  (float)(base income * MoneyEcoMult + v)`; MaxMoney > 0 and `MaxMoney <= v` -> `v = MaxMoney`; `AddMoney(v, Task)`
+  on the own profile; Terminate. Cash Injection = `min(50 x round, 1000)` cash once per use. Sim
+  `engine/tasks/powers_economy.py money_change`, `fs_powers.cpp` TT_PW_MONEY: equal.
+- CIncomeOverTimeTask (Eco Amplifier: NumPersists 1, IncomeMultiplier 2): ctor @0x10036f186 (NumPersists +0x1e8,
+  DurationRound +0x1f8, DurationTime +0x208, end round +0x218, elapsed +0x228 = 0, IncomeMultiplier +0x238 = 1.0,
+  game +0x250 = 0), forwarder @0x10036f2e2, copy ctor @0x10036f9a0 (every field), Clone @0x10036f876. FireAt
+  @0x10036f534: own game `screen+0x1050[profile+0x9c]`; `SetIncomeMultiplier(IncomeMultiplier * GetIncomeMultiplier())`;
+  subscribes CCashBonusGiven of that game. Process @0x10036f662: `elapsed += dt`; DurationTime > 0 and elapsed >=
+  it -> Terminate; end round > 0 and round == end round -> Terminate. HandleEvent(CCashBonusGiven) @0x10036f72a:
+  NumPersists > 0 -> `-= 1`, at 0 -> Terminate. Terminate @0x10036f7b6 -> RestoreIncome @0x10036f7d2
+  (`SetIncomeMultiplier(GetIncomeMultiplier() / IncomeMultiplier)`), +0xf0 = 1. Eco Amplifier: the next income
+  payout is doubled, then the multiplier is restored. Sim `powers_economy.income_over_time` / `live_income_over_time`
+  / `on_cash_bonus_given`, `fs_powers.cpp` TT_PW_IOT: equal. Not reachable: Terminate has no alive test, so a Process
+  meeting both the time and the round end divides the multiplier twice (the sim's `_end_income_over_time` returns
+  on a dead task); no 6.24 IncomeOverTime sets DurationTime or DurationRound.
