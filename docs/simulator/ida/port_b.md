@@ -246,6 +246,57 @@ address, name, what the game does, the sim's counterpart, result.
   CMoveOnCurveStatusEffect::GetType: 0x1000000. equal (`STATUS_FLAGS`).
 - 0x1001eac94 CRegenStatusEffect::Remove (23): ChangeGraphicBase(bloon flags +0x2ac without bit 2) (the regrow
   sprite). not-gameplay (drawing; the sim's `regrow` flag is cleared by the RemoveStatusEffect callers).
+- 0x1001844b4 CDazeStatusEffect ctor (127): CModifySpeedStatusEffect(0x2000000, **speed 0.5**, duration, layers, the
+  task's filter) (CApplyStatusEffectTask::Apply @0x1003966d7 passes duration, layers, filter: SpeedScale is not
+  used). 0x100184868 Process (57): remaining -= dt, expired at <= 0. 0x100184802 GetCopy (82): new Daze, layers left
+  copied (CopyTo), **remaining = the parent's duration**. 0x10018460c Apply (416) / 0x1001848d4 Remove (19): the
+  "confused" sprite (not-gameplay). The sim built Daze as a generic status with the task's SpeedScale and copied
+  the parent's remaining. changed: `status.apply_status` (speed 0.5), `_MODIFY_SPEED_COPY_RESET` (+ DazeEffect);
+  `fs_status.cpp` apply (speed 0.5) and `copy_for_child` (reset mask + ST_DAZE). Whether a 6.24 weapon applies
+  DazeEffect was not searched.
+- AbsoluteZero (0x20000): CApplyStatusEffectTask::Apply (vtable store @0x1003961c9) builds a CIceStatusEffect(duration, layers)
+  with the CAbsoluteZeroStatusEffect vtable, whose entries (`vtable CAbsoluteZeroStatusEffect`) are Ice's Apply
+  @0x1001daffa, Remove @0x1001db20a and Process @0x1001db28a, plus 0x10039723a GetType (0x20000) and 0x1003971c4
+  GetCopy (98: a new Ice(duration, layers), layers and +0x1b9 copied, remaining not, so the copy has its full
+  duration). Ice's Apply sets the live-status stop flag +0x10, saves and sets the bloon's Piercing immunity bit.
+  6.24 data: `IceTower/AbsoluteZero.weapon` (Duration 4.0, NumPersists 2). The sim treated it as a plain timed
+  status (no stop, no Piercing immunity, parent's remaining on the copy). changed: `status._STOP_MASK` (+
+  AbsoluteZero), `tick_statuses` (IceShards expiry, Piercing), `extra_immunity`, `is_frozen`, `_run_remove`
+  (ViralFrost expiry), `_copy_for_child` (remaining = duration); C++ `ST_STOP_MASK` / `ST_ICE_CLASS`
+  (`fs_status.h`), `fs_status.cpp` walk, `run_remove`, `copy_for_child`, `fs_tasks.cpp is_frozen`. Not modelled
+  (both engines): when Ice and AbsoluteZero overlap, the first one removed clears the Piercing bit unless its +0x1b9
+  says the bloon had it at its Apply; the sim keeps the immunity while either is present.
+- 0x1001d0b84 CCamoStatusEffect ctor (147): layers -1, empty filter. 0x1001d0c5c Apply (23) / 0x1001d0cd0 Remove
+  (23): ChangeGraphicBase with / without bit 1 (the camo sprite). 0x1001d0c7a GetCopy (49): layers copied.
+  0x1001d0cbe GetType: 0x800. 0x1001d0cca Process: empty. equal (the sim's `camo` column; RemoveStatusEffect(Camo)
+  clears it in `remove_status`).
+- 0x100496c9e CDamageMultiplierStatusEffect ctor (224): type, duration = remaining, layers, multiplier +0x80, add
+  +0x84 (CApplyStatusEffectTask::Apply, the 0x200000000 branch: DamageRate and (float)(int) task +0x254). 0x100496dce GetCopy (107):
+  new(type, remaining, layers, mult, add), layers, remaining and mult copied. 0x100496e4c CopyTo (52), 0x100496e80
+  Process (32: remaining -= dt, <= 0 expired), 0x100496ea6 GetType (+0x78), 0x100496dc2 Apply / 0x100496ea0 Remove
+  (empty). equal (`powers_tower._apply_damage_multiplier` keeps Multiplier / Add; generic copy and Process).
+- 0x100677e0e CDiminishingReturnsStatusEffect ctor (209): layers 1, empty timer and count maps, duration =
+  remaining. 0x100677efe GetCopy (121): layers, remaining and both maps copied (never reached through a pop: one layer).
+  0x1006781b6 GetNumApplications (66): the count of the type or 0. 0x100677f8a GetType: 0x40000000. 0x100677f96
+  Apply / 0x100677f9c Remove: empty. equal (`_diminishing_returns`, `_dr_process`).
+- 0x1001bd1c4 CFoamStatusEffect ctor (147): layers -1. 0x1001bd29c Apply (55): RemoveStatusEffect(Camo) then
+  (Regen). 0x1001bd2da GetCopy (47): layers copied (a child's Foam runs Apply on the child). equal (`_run_apply`
+  flare branch; `on_pop` runs Apply on the copies). 0x1001f265c CSignalFlareStatusEffect::Apply (19):
+  RemoveStatusEffect(Camo); 0x1001f2676 GetCopy (47): layers copied. equal.
+- 0x1001c75ba CFreeplayStatusEffect ctor (169), 0x1001c7756 GetCopy (51), 0x1001c77a8 Process (28: the sprite's
+  Process), 0x1001c77c4 Remove (45: deletes the sprite). not-gameplay (drawing).
+- 0x1001f99d6 CEffectStatusEffect ctor (237): type +0x220, duration = remaining, layers, +0x70 = 1; 0x1001f9d04
+  Process (59): only while remaining > 0: remaining -= dt, <= 0 expired; 0x1001f9ca6 GetCopy (75): (type, layers left,
+  remaining as duration), user tower; 0x1001f9d88 GetType (+0x220); 0x1001f9b7a Apply (118) / 0x1001f9d78 Remove
+  (16): sprite. Only caller of the ctor: CTransferGameTask::FireAt @0x100615e38. The sim side was not compared.
+- 0x1001f8206 CViralFrostStatusEffect ctor (237): CWeaponStatusEffect(0x100, FireMode 8, layers -1, delay 0, max -1),
+  depth +0x98, duration = remaining; 0x1001f8350 Apply (34): CWeaponStatusEffect::Apply then RemoveStatusEffect(Camo);
+  0x1001f8372 GetCopy (92): new(duration, depth), layers copied; 0x1001f83e2 Process (45): remaining -= dt; depth 0
+  -> expired; else not expired -> CWeaponStatusEffect::Process. 0x1001f8dac CWeaponStatusEffect ctor (281): type
+  +0x74, factory, weapon clone, FireMode +0x88, delay +0x8c, max +0x90, +0x94 = 0, clone fires from the bloon;
+  0x1001f8ff8 GetCopy (169): layers, duration / remaining and +0x8c copied; 0x1001f90b6 GetType (+0x74);
+  0x1001f918a FireWeapon (39): the clone's Fire with the bloon as origin. equal (`_new_weapon_status`, `_wse_copy`,
+  `_wse_apply`, `_wse_process`, `weapons.fire_from_bloon`).
 
 ### Paths
 

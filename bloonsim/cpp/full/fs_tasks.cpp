@@ -11,10 +11,9 @@ namespace fs {
 // damage (engine.damage)
 // ------------------------------------------------------------------------------------------------------------
 
-bool is_frozen(const Data& d, const Bloons& b, i64 row) {
-    auto it = d.status_bits.find(K2::Ice);
-    if (it == d.status_bits.end()) return false;
-    return (status_bits_of(b, row) & it->second) != 0;
+bool is_frozen(const Data& d, const Bloons& b, i64 row) {  // Ice or AbsoluteZero (a CIceStatusEffect)
+    (void)d;
+    return (status_bits_of(b, row) & ST_ICE_CLASS) != 0;
 }
 i64 immunity_mask(const Data& d, const Bloons& b, i64 row) {
     i64 m = d.bloons[b.type_idx[row]].immunity;

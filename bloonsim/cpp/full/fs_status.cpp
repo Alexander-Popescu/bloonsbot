@@ -314,9 +314,11 @@ static StatusInst copy_for_child(const StatusInst& st) {
         default: break;
     }
     StatusInst n = st;
-    const u64 reset = ST_SLOW | ST_PERMAFROST | ST_ABSZERO_PERMA | ST_MOABSLOW | ST_SABOTAGE;
+    // + Daze: CDazeStatusEffect::GetCopy @0x100184802 gives the copy remaining = duration
+    const u64 reset = ST_SLOW | ST_PERMAFROST | ST_ABSZERO_PERMA | ST_MOABSLOW | ST_SABOTAGE | ST_DAZE;
     if ((st.bit & reset) && !st.permanent && !(st.bit == ST_SABOTAGE && params_of(st).allow_override))
         n.remaining = st.duration;
+    if (st.bit == ST_ABSZERO && !st.permanent) n.remaining = st.duration;  // CAbsoluteZeroStatusEffect::GetCopy
     if (st.bit & ST_GLUE_MASK) n.dot_timer = 0.0;
     if (st.bit == ST_BLOON_SPEED_BOOST && !st.permanent) n.remaining = st.duration;  // "full_duration"
     if (st.bit == ST_SPEED_FX) n.duration = st.remaining;
@@ -915,7 +917,7 @@ static void run_remove(Ctx& c, Side& side, i64 row, u64 bit) {  // status._run_r
         case ST_MTP: case ST_TORNADO: set_bloon_flags(b, row, 0, BF_NOMOVE); return;
         case ST_HOLD: set_bloon_flags(b, row, 0, BF_INACTIVE | BF_NOMOVE); return;
         case ST_ICESHARDS: case ST_VIRAL: wse_remove(c, side, row, bit); return;
-        case ST_ICE:
+        case ST_ICE: case ST_ABSZERO:
             if (StatusInst* vir = st_find(b, row, ST_VIRAL)) vir->expired = true;
             return;
         default: return;
@@ -980,7 +982,7 @@ StatusTick tick_statuses(Ctx& c, Side& side, i64 row) {
             case ST_ICESHARDS: case ST_VIRAL: expired = wse_process(c, side, row, cur); break;
             default:
                 expired = process_generic(c, side, row, cur);
-                if (expired && cur == ST_ICE)
+                if (expired && (cur & ST_ICE_CLASS))
                     if (StatusInst* sh = st_find(b, row, ST_ICESHARDS)) sh->expired = true;  // RemoveIceShards
                 break;
         }
@@ -1004,7 +1006,7 @@ StatusTick tick_statuses(Ctx& c, Side& side, i64 row) {
     if (bflags(b, row) & BF_NOMOVE) stop = true;
     i64 extra = 0;
     for (auto& s : sts)
-        if (s.bit == ST_ICE) extra = c.d.damage_flag(K2::Piercing);
+        if (s.bit & ST_ICE_CLASS) extra = c.d.damage_flag(K2::Piercing);
     if (sts.empty()) st_pop_entry(b, row);
     if (out.scales.empty() && !stop && !extra) return out;
     double factor = 1.0;
@@ -1375,6 +1377,7 @@ bool apply_status(Ctx& c, Side& side, i64 row, const StatusSpec& sp, bool hs, i6
         if (strong && bt.is_moab) duration = f32(duration * STRONG_GLUE_MOAB_DURATION_MULT);
     }
     if (strong && bt.is_moab) speed = f32(speed * (sp.name == k_sgt ? f32(1.33) : f32(1.2)));
+    if (sp.type_bit == ST_DAZE) speed = f32(0.5);  // CDazeStatusEffect ctor @0x1001844b4: speed 0.5, SpeedScale unused
     StatusInst inst;
     inst.bit = sp.type_bit;
     inst.remaining = duration;
