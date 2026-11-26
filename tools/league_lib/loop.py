@@ -1,7 +1,7 @@
 """League loop: the champion's parameter genome is mutated, its children play the league's scripts on the same games
 as the champion, and a paired sequential test with a holdout promotes at most one child per generation.
 
-    init  --run NAME --maps M ... --table params.json --league seed.json [--seed S]
+    init  --run NAME --maps M ... --table params.json --league seed.json [--members NAME ...] [--seed S]
     step  --run NAME --generations N --workers W --pairs-per-cell 1 --children 8 --cap 8 --max-round R [--margin 0]
           [--arena MOD:FN]
     table --run NAME
@@ -721,6 +721,7 @@ def main(argv: list | None = None) -> int:
             p.add_argument("--table", required=True)
             p.add_argument("--league", required=True)
             p.add_argument("--seed", type=int, default=0)
+            p.add_argument("--members", nargs="*", help="the scripts to take (the file's first bot is the champion)")
         if c in ("step", "plan"):
             for k, v in DEFAULTS.items():
                 p.add_argument(f"--{k}", type=int, default=v)
@@ -737,8 +738,13 @@ def main(argv: list | None = None) -> int:
             p.add_argument("--arena", default="league_lib.arena:play")
             p.add_argument("--dry", action="store_true", help="print the games to play next, play none")
     a = ap.parse_args(argv)
-    if a.cmd == "init":
-        init(a.run, a.maps, json.loads(Path(a.table).read_text()), json.loads(Path(a.league).read_text()), a.seed)
+    if a.cmd == "init":  # the league file: a list of specs or {"players": [...]} (seed_league.json); "status" dropped
+        doc = json.loads(Path(a.league).read_text())
+        ps = [{k: v for k, v in p.items() if k != "status"} for p in (doc["players"] if isinstance(doc, dict) else doc)]
+        if a.members:
+            ps = [p for p in ps if p["kind"] == "bot"][:1] + [p for p in ps if p["name"] in a.members]
+        init(a.run, a.maps, json.loads(Path(a.table).read_text()), ps, a.seed)
+        print(f"{a.run}: " + ", ".join(f"{p['name']} ({p['kind']})" for p in ps))
         return 0
     if a.cmd == "plan":
         run = load(a.run, "")
