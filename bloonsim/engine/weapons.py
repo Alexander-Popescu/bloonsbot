@@ -850,8 +850,11 @@ def _iter_weapons(side: "SideState", gd: "GameData", ctx: "StepContext"):  # noq
             yield t, ws, rt.weapons[ws.slot]
 
 
-def reset_for_round(side: "SideState", ws: "WeaponState", spec: "WeaponSpec") -> None:
-    """Round-start (or mid-round placement) handling of one weapon (ES §6.4)."""
+def reset_for_round(side: "SideState", ws: "WeaponState", spec: "WeaponSpec", round_start: bool = False) -> None:
+    """Round-start (``round_start``) or mid-round placement handling of one weapon (ES §6.4). EnterCooldown: the
+    round-start reset (``CWeapon::HandleEvent(CRoundStartedEvent)`` @0x10036c9b4, spread block 0x10036caf1-0x10036cb22)
+    enters it only with ``SpreadCooldownOverRound`` (+0xfa); the spawn reset (``HandleEvent(CTowerSpawnedEvent)``
+    @0x10036cbd4, spread block 0x10036cc24-0x10036cc55) always. A non-spread weapon (Cobra Wired Funds) keeps its phase and timer at a round start."""
     p = spec.params
     if p.get("ReloadOnRoundStart") and p.get("TotalAmmo") is not None:
         ws.ammo = int(p["TotalAmmo"])
@@ -859,14 +862,12 @@ def reset_for_round(side: "SideState", ws: "WeaponState", spec: "WeaponSpec") ->
         ws.shots_this_round = 0
         mx = int(p.get("MaxShots", 1) or 1)
         if p.get("SpreadCooldownOverRound", True):
-            from bloonsim.engine import collectables
+            from bloonsim.engine.collectables import spread_cooldown
 
-            spread = getattr(collectables, "spread_cooldown", None)
-            if spread is not None:
-                ws.cooldown_override = spread(side.round.spawn_window, mx)
-            else:
-                ws.cooldown_override = f32(f32(side.round.spawn_window) / f32(mx))
-        enter_cooldown(ws)
+            ws.cooldown_override = spread_cooldown(side.round.spawn_window, mx)
+            enter_cooldown(ws)
+        elif not round_start:
+            enter_cooldown(ws)
 
 
 def _round_half_up(v: float) -> float:
@@ -978,7 +979,7 @@ def on_round_start(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
                 _fire_on_round_start(side, gd, ctx, t, ws, spec)
         ws.target = None
         _round_start_reload(ws, spec)
-        reset_for_round(side, ws, spec)
+        reset_for_round(side, ws, spec, round_start=True)
 
 
 def _round_start_reload(ws: "WeaponState", spec: "WeaponSpec") -> None:
