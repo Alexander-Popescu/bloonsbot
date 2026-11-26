@@ -62,7 +62,7 @@ static bool apply_flag(const ModList& mods, int stat, bool base) {
     for (auto& m : mods) {
         const ModPair* p = m->values ? m->values->get(stat) : nullptr;
         if (!p) continue;
-        x = (x && p->ba) || p->bb;
+        if (p->ba) x = p->bb;  // [override, value]: CModifierStack::CalculateCanTargetCamo @0x1002b7bda
     }
     return x;
 }

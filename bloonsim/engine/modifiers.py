@@ -133,15 +133,16 @@ def apply_stack(mods: Iterable[ModifierInstance], stat: str, base: float) -> flo
 
 
 def apply_flag(mods: Iterable[ModifierInstance], flag: str, base: bool) -> bool:
-    """Boolean stats: a pair ``[a, b]`` reads as ``x and a or b`` (``[true, true]`` grants the flag; INFERRED from the
-    ``x*a + b`` reading over booleans)."""
+    """Boolean stats: a pair ``[override, value]`` gives ``x = value if override else x`` per modifier
+    (``CModifierStack::CalculateCanTargetCamo`` @0x1002b7bda, ``CalculateCanPopAllBloons`` @0x1002b7c88,
+    ``CTowerStatModifier::CalculateCanTargetCamo`` @0x1002b6ab0)."""
     x = bool(base)
     for m in mods:
         pair = m.values.get(flag)
         if pair is None:
             continue
-        a, b = pair
-        x = (x and bool(a)) or bool(b)
+        if bool(pair[0]):
+            x = bool(pair[1])
     return x
 
 
