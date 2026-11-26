@@ -593,9 +593,11 @@ static void mtp_apply(Ctx& c, Side& side, i64 row, u64 bit) {
         st->target[0] = tx; st->target[1] = ty;
         norm2(f32(tx - px), f32(ty - py), &st->dir[0], &st->dir[1]);
         st->init = true;
+        // CMoveToPathStatusEffect::Apply @0x1001e26da: RemoveStatusEffect(+0x98) only on the first Apply (a pop
+        // child's copy, init set, keeps its copied Ice / Glue / Stun)
+        remove_mask(c, side, row, MTP_CLEARS);
+        st = st_find(b, row, bit);
     }
-    remove_mask(c, side, row, MTP_CLEARS);
-    st = st_find(b, row, bit);
     b.x[row] = F(st->pos[0]);
     b.y[row] = F(st->pos[1]);
     grid_mark_moved(side.grid, row);  // [C4a]
