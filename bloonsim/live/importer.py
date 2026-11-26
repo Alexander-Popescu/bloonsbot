@@ -1579,7 +1579,8 @@ class Importer:
         - it moved in its frame (pos != previous pos: the direction and the speed are known);
         - exactly one projectile task of :meth:`_projectile_tasks` fits it: the record's collision type equals the
           task's CollisionType and its step |pos - previous pos| equals ``Mod.ProjectileSpeed(Speed) * DT`` (the
-          owner's current modifiers) within 1e-3 relative;
+          owner's current modifiers) within 1e-3 relative; when several fit, those of a weapon slot with no shot this
+          round (the record's ``shots``) are left out (an Apprentice's Fireball and its unfired slot-6 bolt);
         - the task's movement is Forward, or Target without ActivateCutOffFromSpotter;
         - :attr:`proj_track` has it from its spawn frame (its distance travelled and elapsed time are known);
         - a Once projectile (one that keeps a hit memory) has hit nothing yet: its pierce left equals the pierce
@@ -1637,6 +1638,8 @@ class Importer:
                        and abs(float(f32(snap_value(snap, "ProjectileSpeed", f32(float(
                            (c[2].params.get("Movement") or {}).get("Speed", 0.0)))))) * float(DT) - step)
                        <= 1e-3 * step]
+                if len(fit) > 1:  # a weapon slot that has not fired this round launched none of them
+                    fit = [c for c in fit if tower.weapons[c[0]].shots_this_round > 0]
                 if len(fit) != 1:
                     drop("no task fits" if not fit else "several tasks fit")
                     continue
