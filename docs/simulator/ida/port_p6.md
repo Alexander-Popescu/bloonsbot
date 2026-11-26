@@ -118,3 +118,23 @@ produces the same game state for every value the 6.24 data holds.
 - The gameplay draws read in this pass are the inline MINSTD step `x = 48271 x mod (2^31 - 1)` on the user tower's
   state (+0x330; CIncomeChangeTask::FireAt 0x10062e376, CMoneyChangeTask::FireAt), `u = (float)(int)x *
   4.6566129e-10`: `rng.minstd_next` and `collectables.draw_unit`. Equal.
+
+## CAircraft (the rows left after `aircraft.md` and `port_p5.md`)
+
+- GetPathLength @0x10029ed5c (0 without a path, else CPath::GetPathLength), SwitchToPath @0x10029f014 (+0x360 = idx,
+  the flight path (created by CAircraftManager::CreateFlightPaths on first use) set up on node idx, +0x364 = on, join
+  point / tangent +0x478..+0x484 = 0; the distance +0x368 kept): `engine/aircraft.py switch_to_path`. UseCustomPath
+  @0x10029ed78 (old path and graph freed, a one-node graph of the given node, path set up on it; only caller
+  CLaunchAircraftTask::InitialiseAircraft 0x1003e4c97): `launch`'s `custom_path`. FindNearestTargetPoint @0x10029fd38
+  (`local = (GetXY - centre +0x374) / radius +0x430`, divps) and @0x10029fd96 (CPath::GetNearestPointOnPath(local,
+  heading, 45), `out = centre + radius * point`): `_off_path`'s `nearest_by_heading` and `_wadd`. WrapAngle
+  @0x10029fcd0 (add / subtract 6.2831855 while outside +-3.1415927): `_wrap_pm_pi`. LimitAngle @0x10029fd16 (`hi < x ? hi
+  : max(lo, x)`): the min / max in `_off_path`. SetPursuitTargetToNull @0x10029fe4c (mode 32 and the target is the
+  bloon -> +0x408 = 0): the dropped pursuit target of `_live_row`. AddMotionCurve @0x10029fdfa / ClearCurves
+  @0x10029fe3a (the curve vector +0x440): `AirState.curves`. SetUserTower @0x10029dc1e (reference counts) and the
+  ctor forwarder @0x10029da00. Equal.
+- OnRemove @0x10029e1ce: ClearAircraft, the user tower's RemoveAircraft; in mode 16 (RedeployTower) with a carried
+  tower it drops the tower at +0x38c and removes the carry mask modifier. RedeployTower is not modelled (`aircraft.md`).
+- IncPopCount @0x10029ff6e (the aircraft's count and the user tower's, vtable +0x198) and GetPopCount @0x10029ff4c
+  (the user tower's): the sim keeps pops only as `side.stats["pops_by_tower"]`; whether any game-state code reads a
+  tower's pop count is not traced (left unverified).
