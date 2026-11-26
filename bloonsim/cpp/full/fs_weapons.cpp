@@ -599,7 +599,9 @@ void process_weapon(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec
 // round hooks: weapons.on_round_start
 // ------------------------------------------------------------------------------------------------------------
 
-static void reset_for_round(Side& side, WeaponSt& ws, const WeaponSpec& w) {
+// engine.weapons.reset_for_round: the round-start reset (@0x10036c9b4) enters the cooldown only with
+// SpreadCooldownOverRound, the spawn reset (@0x10036cbd4) always
+static void reset_for_round(Side& side, WeaponSt& ws, const WeaponSpec& w, bool round_start = false) {
     if (w.reload_on_round_start && w.has_total_ammo) {
         ws.has_ammo = true;
         ws.ammo = w.total_ammo;
@@ -610,8 +612,10 @@ static void reset_for_round(Side& side, WeaponSt& ws, const WeaponSpec& w) {
         if (w.spread_cooldown) {  // collectables.spread_cooldown
             ws.has_cd_override = true;
             ws.cd_override = f32(f32(side.round.spawn_window) / (double)std::max((i64)1, mx));
+            enter_cooldown(ws);
+        } else if (!round_start) {
+            enter_cooldown(ws);
         }
-        enter_cooldown(ws);
     }
 }
 
@@ -657,7 +661,7 @@ void weapons_on_round_start(Ctx& c, int slot) {
                 ws.has_ammo = true;
                 ws.ammo = w->total_ammo;
             }
-            reset_for_round(side, ws, *w);
+            reset_for_round(side, ws, *w, true);
         }
     }
 }

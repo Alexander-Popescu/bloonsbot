@@ -131,7 +131,8 @@ def _idat(target: Path, extra: list[str], log: Path, script: Path | None, detach
         print("\n".join(log.read_text(errors="replace").splitlines()[-30:]) if log.exists() else "(no log)")
 
 
-def _job(name: str, arg: str, out: Path, asm: bool = False, target: Path = DB, detach: bool = False) -> None:
+def _job(name: str, arg: str, out: Path, asm: bool = False, target: Path | None = None, detach: bool = False) -> None:
+    target = target or DB  # DB as set by --db at call time (a default argument would bind the shared database)
     script = OUT / "job.idc"
     script.write_text(IDC_LIB + "static main() {\n  auto f = fopen(" + _idc_str(str(out)) + ', "w");\n'
                       f"  auto ARG = {_idc_str(arg)}, ASM = {int(asm)};\n  auto_wait();\n"
