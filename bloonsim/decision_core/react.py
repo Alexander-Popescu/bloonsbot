@@ -316,6 +316,13 @@ def _spots(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str,
     return out
 
 
+def _camo(sd: Any) -> bool:
+    """Whether a camo bloon is on side ``sd``'s track or in a wave to come out."""
+    n = int(sd.bloons.n)
+    return bool((sd.bloons.camo[:n] & sd.bloons.alive[:n]).any()) or any(
+        w.camo for w in (*sd.spawner.send_queue, *sd.spawner.natural_waves))
+
+
 def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = P.Plan(), sold: Any = (),
             only: Sequence[str] | None = None, spent: float = 0.0) -> list[Answer]:
     """The answers of ``side`` in the order they are tried: (0) the open defence steps of its plan (``steps``) in
@@ -337,9 +344,7 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
     side = int(side)
     buys: list[tuple[int, str, Any]] = []
     sd = ms.sides[side]
-    n = int(sd.bloons.n)
-    camo = bool((sd.bloons.camo[:n] & sd.bloons.alive[:n]).any()) or any(
-        w.camo for w in (*sd.spawner.send_queue, *sd.spawner.natural_waves))
+    camo = _camo(sd)
 
     def helps(t: Any, path: int) -> bool:
         """Whether the next tier of ``path`` can help tower ``t`` against what is on the track: not a tier that
@@ -983,7 +988,8 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int) -> tuple[Any, lis
     the money exists: from ``at`` ticks into the fork (our first send's landing) on, at the first chunk he sells
     every farm he has, and after every chunk he buys, in the order of his list (:func:`answers` on the fork's
     board, no sale), every answer his cash then still pays, one a tower (or a spot) a chunk; his income comes as the
-    fork pays it. One the engine refuses is not tried again. His powers are not used here: he uses them when the
+    fork pays it. The list is made again only when his towers or the camo on his side (:func:`_camo`) changed, or
+    his cash now pays one it did not pay when listed. One the engine refuses is not tried again. His powers are not used here: he uses them when the
     bloons are on his track (:func:`run` with ``foe``)."""
     from bloonsim.match.actions import SellTower
 
@@ -991,6 +997,7 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int) -> tuple[Any, lis
     said: list[str] = []
     last: list = []  # (the actions, the words, the tick) of the purchases submitted after the last chunk
     sold: list = []
+    have: list = []  # (his board and camo, his answers listed on it)
 
     def buy(r: Any, t: int) -> None:
         if t < at:
@@ -1007,7 +1014,11 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int) -> tuple[Any, lis
             (refused.append(acts) if any(not x.accepted for x in res) else said.append(label))
         last.clear()
         cash, used = float(ms.players[int(him)].cash), set()
-        for a in answers(ms, him, gd, towers, only=()):
+        sd = ms.sides[int(him)]
+        key = (tuple((i, tuple(t.upgrade_seq)) for i, t in sorted(sd.towers.items())), _camo(sd))
+        if not have or have[0] != key or any((a.sells or a.short) and a.cost <= cash + 1e-6 for a in have[1]):
+            have[:] = key, answers(ms, him, gd, towers, only=())  # listed again: his board or what he affords moved
+        for a in have[1]:
             x = a.actions[0] if a.actions else None
             k = getattr(x, "tower_id", None) if hasattr(x, "tower_id") else (getattr(x, "x", None), getattr(x, "y", None))
             if a.sells or a.short or a.actions in refused or a.cost > cash + 1e-6 or k in used:
