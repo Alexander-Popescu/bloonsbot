@@ -304,7 +304,7 @@ void recombine_if_dirty(Ctx& c, Side& side, Tower& t);
 void fire_tower_modifier(Ctx& c, const TaskNode& n, TCtx& t);
 void process_tower_modifier_task(Ctx& c, Side& side, Task& task);
 void process_round_duration(Ctx& c, Side& side, Task& task);
-void end_upgrade_shot_modifiers(Ctx& c, Side& side, i64 tower_id, i64 first_id);
+void end_upgrade_modifiers(Ctx& c, Side& side, i64 tower_id);
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_collectables.cpp (engine.collectables, tasks.special collectable / income_change / collect_collectables,

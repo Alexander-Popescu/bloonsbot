@@ -866,8 +866,9 @@ def effect_with_tasks(task: "TaskSpec", tctx: TaskContext) -> None:
     after the foam lands.
     The sprite animation ends the effect too, whichever comes first (Process 0x1003bb2a9-0x1003bb31b, before the
     Duration test): FireAt plays it with ``PlayTill(StageLength - 0.005)`` (@0x1003baf4d, constant @0x100b1e9c4;
-    AnimationSpeed 1, not LoopForever); ``CAnimationSystem::Process`` @0x100721df0 (state 4) adds ``dt * speed``
-    and stops once ``time >= end``; then LoopCount (+0x24c, ctor default 1) drops and at 0 the effect terminates
+    PlaySpeed 1, not LoopForever);``CAnimationSystem::Process`` @0x100721df0 (state 4) adds ``dt * speed``
+    and stops once ``time >= end`` (``PlaySpeed`` +0x244, ReadJSON @0x1003b9b38; another speed plays to the end
+    without PlayTill: reported); then LoopCount (+0x24c, ctor default 1) drops and at 0 the effect terminates
     (a later loop replays to the full StageLength). Real trace: the Bloon Trap appears 12 ticks after the trap shot
     (animation 0.2 - 0.005 s) although its Duration 0.2 counts down on the 13th tick.
     ``data.sprite_sizes.EFFECT_STAGE_LENGTH`` holds the StageLength of the sprites used by Effects with sub-tasks;
@@ -895,12 +896,12 @@ def effect_with_tasks(task: "TaskSpec", tctx: TaskContext) -> None:
     st.kind = "effect"
     st.child_dir = (float(vx), float(vy), h)
     st.effect = {"has_duration": has_dur, "anim_t": f32(0.0), "loops": int(p.get("LoopCount", 1)),
-                 "stage": None if (stage is None or loop_forever or f32(float(p.get("AnimationSpeed", 1.0))) != 1.0)
+                 "stage": None if (stage is None or loop_forever or f32(float(p.get("PlaySpeed", 1.0))) != 1.0)
                  else f32(stage), "anim_end": None}
     if st.effect["stage"] is not None:
         st.effect["anim_end"] = f32(st.effect["stage"] + f32(-0.004999999888241291))
     elif stage is not None and not loop_forever:
-        tctx.ctx.report_unknown("effect_animation_speed", str(p.get("AnimationSpeed")))
+        tctx.ctx.report_unknown("effect_animation_speed", str(p.get("PlaySpeed")))
 
 
 @register_live("effect")
