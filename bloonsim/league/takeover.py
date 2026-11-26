@@ -108,7 +108,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from bloonsim.league import paths
-from bloonsim.players.pro import ProReplayPlayer, _Series
+from bloonsim.players.pro import ProReplayPlayer
 
 SCHEMA_POSITION = "league-takeover-position/1"
 SCHEMA_RESULT = "league-takeover/1"
@@ -825,23 +825,7 @@ class TakeoverProPlayer(ProReplayPlayer):
         S = self.start_tick
         self._pre = [it for it in self._todo if it.tick < S and it.ordinal is not None]
         self._todo = [it for it in self._todo if it.tick >= S]
-        # (i) re-path bursts: those before S are gone; a later burst whose series began before S heads a new series
-        kept = []
-        renamed: dict[int, Any] = {}
-        for b in self._bursts:
-            if b.tick < S:
-                continue
-            if id(b.series) in renamed:
-                b.series = renamed[id(b.series)]
-            if b.prev is not None and b.prev.tick < S:
-                new = _Series()
-                renamed[id(b.series)] = new
-                b.series, b.prev, b.fired = new, None, b.tick
-                self._todo.extend(b.items)
-            kept.append(b)
-        self._bursts = kept
-        self._todo.sort(key=lambda it: (it.tick, it.idx))
-        self._n_actions = len(self._todo) + sum(len(b.items) for b in self._bursts if b.prev is not None)
+        self._n_actions = len(self._todo)
         self._bound = False
         self.n_bound = self.n_gone = 0
 

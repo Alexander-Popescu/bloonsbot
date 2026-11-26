@@ -20,6 +20,19 @@ Database `game_data/ida/round.i64`, `tools/ida_run.py --db round`. Sim: Python `
   `set_flight_mode` (aircraft.py:403-408): pursuit target dropped for every other mode; RedeployTower not modelled
   (ES §6.3a).
 
+## The path button (database `simC2`)
+- `CTowerUpgradeScreen_Phone::ChangeFlightMode(delta)` @0x10066b396 (owner): on a FollowPath plane (+0x340 == 1),
+  path = (+0x360 + delta) mod 3, `SwitchToPath(path, false)`, network event 24 with the new path. Other modes: the
+  next mode in AvailableFlightModes, patrol points := position, `SetFlightMode(mode, true)`, event 24 with the mode.
+- `CNetworkGameController::HandleEvent<24>` @0x10021d16c (the other client, and a replay of the stream): mode 1 ->
+  `SwitchToPath(value, false)`; else patrol points := position, `SetFlightMode(value, true)`.
+- `CAircraft::SwitchToPath(idx, on)` @0x10029f014: +0x360 = idx, the path rebuilt on node idx, +0x364 = on, the join
+  point and tangent +0x478..+0x484 = 0; the distance +0x368 is kept. Then `UpdateMotionOffPath` @0x10029f35c each tick
+  until it joins (d² < 1.5, |turn left| < 0.05: on path, distance = `GetNearestPointOnPath(join point)`); its
+  target search `FindNearestTargetPoint` @0x10029fd38 / @0x10029fd96 -> `CPath::GetNearestPointOnPath` @0x1002400ae
+  (45° cone). Sim `command` / `switch_to_path` / `_off_path` (aircraft.py) and `fs_aircraft.cpp`: same. The replay
+  plays the presses at their recorded ticks (`players/pro.py` (i)).
+
 ## Upgrades
 - `CTowerFactory::ApplyTowerUpgrade` @0x1000a2f08 calls `SetupAircraft` only when the upgrade has an `Aircraft` list
   (0x1000a39c9, after `AddAircraft`; with the replace flag `ClearAircraft` first). No `.upgrades` file in

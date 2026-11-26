@@ -329,7 +329,7 @@ def diverge(spec, only=None, ntop=10, tol=5):
     def at(tl, t):
         i = bisect_right([x for x, _ in tl], t)
         return tl[i - 1][1] if i else None
-    rows, npass = [], 0
+    rows, npass, dlost = [], 0, []
     for mid in sorted(A):
         g = A[mid]
         if g.get("crash") or "x_sim_lives" not in g:
@@ -359,6 +359,7 @@ def diverge(spec, only=None, ntop=10, tol=5):
                     continue
                 gap = max(gap, abs(a0 - b0))
                 ls, lr = a0 - a1, b0 - b1
+                dlost.append(abs(ls - lr))
                 if first is None and abs(ls - lr) > tol:
                     first = (r, s, t0, t1, ls, lr)
         if only is None:
@@ -371,8 +372,9 @@ def diverge(spec, only=None, ntop=10, tol=5):
             first += ((at(stl[s], t1) - at(rtl[s], t1)), (at(stl[s], t2) - at(rtl[s], t2)))
         rows.append((ok, gap, mid, g, rec, off, first))
     pick = [x for x in rows if not x[0]] + sorted((x for x in rows if x[0]), key=lambda x: -x[1])[:ntop]
+    print(f"pass {npass} of {len(rows)}; mean |lives lost sim - record| per seat and round "
+          f"{statistics.mean(dlost) if dlost else 0:.2f} over {len(dlost)}")
     if only is None:
-        print(f"pass {npass} of {len(rows)}")
         print("detailed:", " ".join(f"{x[2]}{'' if x[0] else '(fail)'}" for x in pick))
     for ok, gap, mid, g, rec, off, first in pick:
         if only is not None and mid not in only:
@@ -673,6 +675,8 @@ def rush(mid, slot, t0, t1, towers=False):
                                {kk: vv for kk, vv in e.data.items() if kk != "amount"}))
             if k == "bloon_leaked" and e.player == slot:
                 leak[int(e.data.get("id"))] = (int(e.tick), e.data.get("type"), e.data.get("rbe"))
+            elif k == "round_started":
+                sends.append((int(e.tick), k, e.player, dict(e.data)))
             elif k in ("send_queued", "send_started", "send_purchased"):
                 sends.append((int(e.tick), k, e.player, {kk: vv for kk, vv in e.data.items()
                                                        if not isinstance(vv, (list, dict))}))
@@ -683,6 +687,7 @@ def rush(mid, slot, t0, t1, towers=False):
         print(f"sim send_queued on player {p} (queued, posted, set; transit = queued - posted):",
               [(t, pt, s, t - int(pt)) for t, pt, s in q if pt is not None][:30])
         print(f"sim send_started on player {p}:", st[:40], "gaps", [b - a for a, b in zip(st, st[1:])][:40])
+    print("sim round_started (tick, player, data):", [(t, pp, d) for t, k, pp, d in sends if k == "round_started"])
     print("record powers of both seats in the window:",
           [(int(a["tick"]) - off, a.get("p"), a.get("power"), a.get("x"), a.get("y")) for a in rec.get("actions") or ()
            if a.get("type") == "ActivatePower" and t0 - 1200 <= int(a["tick"]) - off <= t1])
@@ -711,8 +716,8 @@ def rush(mid, slot, t0, t1, towers=False):
     print("sim lives changes (tick, amount, data):", slives)
     from bloonsim.players.pro import record_round_starts
     print("record round starts (engine, match):", {k: v for k, v in sorted(record_round_starts(dict(rec)).items())
-                                                   if k <= 3}, "per seat round_state ticks (r, tick):",
-          {s: [(x["r"], x["tick"]) for x in V.recorded_rounds(rec, s)][:3] for s in (0, 1)},
+                                                   if k <= 8}, "per seat round_state ticks (r, tick):",
+          {s: [(x["r"], x["tick"]) for x in V.recorded_rounds(rec, s)][:8] for s in (0, 1)},
           "sim map side of the defender:", sd0.map_side)
     for k, v in wtrail.items():
         print(f"sim tower {k} (id, type, placed tick) weapons (slot, phase 0 windup / 1 cooldown / 2 idle, timer):",
@@ -759,6 +764,148 @@ def rush(mid, slot, t0, t1, towers=False):
                 elif (t, key) in ts:  # a shot of a weapon whose range held this bloon at that tick
                     print(f"      t{t} {key} shot at {tid} {typ} distance {d} route {rt}; this bloon distance, route "
                           f"{dist_at.get((bid, t))}")
+
+
+def window(mid, slot, t0, t1):
+    """Defender ``slot`` of ``mid``'s base game, ticks t0..t1, in a few lines: lives lost (record, sim), the ticks
+    its towers are not functionally enabled, pops per tower (type, tier) and per power tower, the chains and
+    FireOverTime tasks started on its field."""
+    from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
+    rec = P.load_records(str(paths.records_dataset(mid)))[mid]
+    off = int(rec.get("tick_offset") or 0)
+    game = V.RecordGame(rec, "base")
+    r = game.r
+    while r.tick < t0 and game.advance(min(60, t0 - r.tick)):
+        pass
+    sd = r.state.sides[slot]
+    l0, p0 = int(r.state.players[slot].lives), dict((sd.stats or {}).get("pops_by_tower", {}))
+    off_t, kinds, seen, lit, first_hit = [], Counter(), set(), {}, {}
+    names, slv = {}, []
+    while r.tick <= t1 and game.advance(1):
+        sd = r.state.sides[slot]
+        if not slv or slv[-1][1] != int(r.state.players[slot].lives):
+            slv.append((int(r.tick), int(r.state.players[slot].lives)))
+        for tw in sd.towers.values():
+            names[tw.id] = f"{tw.type_name} {tw.p1}/{tw.p2}"
+            if tw.kind == "tower" and not functionally_enabled(tw) and (not off_t or off_t[-1] != r.tick):
+                off_t.append(int(r.tick))
+        for tk in list(sd.tasks.values()):
+            k = getattr(tk, "kind", None)
+            if k in ("chain", "fireovertime") and tk.id not in seen:
+                seen.add(tk.id)
+                kinds[k] += 1
+            if k == "chain":  # bloons struck per chain (its largest lit list), owner tower
+                lit[tk.id] = (int(tk.owner_tower), max(len(tk.lit), lit.get(tk.id, (0, 0))[1]))
+                if tk.id not in first_hit and tk.lit:  # the first bloon's distance; the field's leading distance
+                    bb = sd.bloons
+                    jr = bb.row_of(int(tk.lit[0]))
+                    lead = max((float(bb.distance[j]) for j in range(bb.n) if bb.alive[j]), default=0.0)
+                    first_hit[tk.id] = (int(r.tick), round(float(bb.distance[jr]), 1) if jr is not None and jr >= 0
+                                        else None, round(lead, 1), round(tk.origin[0], 1), round(tk.origin[1], 1))
+    sd = r.state.sides[slot]
+    pops = (sd.stats or {}).get("pops_by_tower", {})
+    pw = set((sd.stats or {}).get("power_towers", []))
+    d = {f"{names.get(k, 'power' if k in pw else '?')} #{k}": v - p0.get(k, 0) for k, v in pops.items()
+         if v - p0.get(k, 0)}
+    rtl = [(int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(slot)) or () if n is not None]
+    print(f"{mid}/{slot} t{t0}..t{t1}: lives lost record {(_step(rtl, t0) or 0) - (_step(rtl, t1) or 0)} sim "
+          f"{l0 - int(r.state.players[slot].lives)}; towers off ticks "
+          f"{(off_t[0], off_t[-1], len(off_t)) if off_t else None}; chains / fireovertime {dict(kinds)}")
+    print("   pops by tower:", d)
+    print("   chains (owner tower, bloons struck):", sorted(lit.values()))
+    print("   chains (tick, first bloon's distance, leading distance, origin):", sorted(first_hit.values()))
+    print("   record powers:", [(int(a["tick"]) - off, a.get("p"), a.get("power"), a.get("x"), a.get("y"),
+                                 a.get("tick_recv")) for a in rec.get("actions") or ()
+                                if a.get("type") == "ActivatePower" and t0 - 600 <= int(a["tick"]) - off <= t1])
+    print("   record lives steps:", [x for x in rtl if t0 <= x[0] <= t1])
+    print("   sim lives:", slv)
+
+
+def ping(mid, t0, t1):
+    """Per client of ``mid``'s replay file: its GT ``ping_ms`` (median, min, max over the match, and the values
+    whose stamp lies in [t0, t1]) and its relay - game offset there in ticks."""
+    from bloonsim.replay import format as F
+    from bloonsim.replay.parser import load_replay
+    rep = load_replay(paths.main_checkout() / "game_data" / "traces" / "replays" / f"{mid}.btdbreplay",
+                      with_actions=False)
+    for c in (0, 1):
+        gts = [m for m in rep.messages if m.kind == "net_tick" and m.net_tick is not None and m.client == c]
+        ps = [int(m.net_tick.ping_ms) for m in gts if m.net_tick.ping_ms is not None]
+        win = [(int(m.tick), m.net_tick.ping_ms, round((m.time - float(m.net_tick.game_time)) / F.DT, 1))
+               for m in gts if t0 <= int(m.tick) <= t1]
+        print(f"{mid} client {c}: GTs {len(gts)} ping_ms median {statistics.median(ps) if ps else None} min "
+              f"{min(ps, default=None)} max {max(ps, default=None)}; in t{t0}..t{t1} (stamp, ping, offset ticks): "
+              f"{win[:12]}")
+
+
+def _pings(mid, c, off):
+    """client ``c``'s GT (record tick - ``off``, ping_ms) from ``mid``'s replay file, in stamp order."""
+    from bloonsim.replay.parser import load_replay
+    rep = load_replay(paths.main_checkout() / "game_data" / "traces" / "replays" / f"{mid}.btdbreplay",
+                      with_actions=False)
+    return [(int(m.tick) - off, float(m.net_tick.ping_ms)) for m in rep.messages
+            if m.kind == "net_tick" and m.net_tick is not None and m.client == c and m.net_tick.ping_ms is not None]
+
+
+def resid(spec, rtt=7, iso=25, win=45):
+    """``--run`` files made with transit ``tick_recv + rtt``: per isolated sim leak of a sent bloon (no other sim
+    leak of that field within ``iso`` ticks) the nearest isolated record lives step (drop > 0, no other within
+    ``iso``) within ``win`` ticks: residual = record tick - sim tick, beside the defender's GT ping (ticks) at the
+    leak. Then for arrival = tick_recv + a + k * ping the shifted residuals ``resid - (a + k * ping - rtt)``: median,
+    quartiles, MAD per (a, k); and the per-record median residual + rtt regressed on the record's median ping."""
+    from bisect import bisect_right
+    from bloonsim.replay import format as F
+    A = _load(spec)
+    rows, per = [], {}
+    for mid in sorted(A):
+        g = A[mid]
+        if g.get("crash") or "x_leaks" not in g:
+            continue
+        rec = P.load_records(str(paths.records_dataset(mid)))[mid]
+        off = int(rec.get("tick_offset") or 0)
+        for s in (0, 1):
+            pg = _pings(mid, s, off)
+            pk = [t for t, _ in pg]
+            lk = sorted(int(t) for t, _typ, _rbe, sent in g["x_leaks"][s] if sent)
+            allk = sorted(int(x[0]) for x in g["x_leaks"][s])
+            rtl = sorted((int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(s)) or () if n is not None)
+            steps = [rtl[i][0] for i in range(1, len(rtl)) if rtl[i][1] < rtl[i - 1][1]]
+            for t in lk:
+                j = bisect_right(allk, t)
+                if sum(1 for u in allk[max(0, j - 5):j + 5] if abs(u - t) <= iso) > 1:
+                    continue
+                near = [u for u in steps if abs(u - t) <= win]
+                if len(near) != 1 or sum(1 for u in steps if abs(u - near[0]) <= iso) > 1:
+                    continue
+                i = bisect_right(pk, t) - 1
+                p = pg[max(i, 0)][1] / 1000.0 / F.DT if pg else 0.0
+                rows.append((near[0] - t, p))
+                per.setdefault(mid + f"/{s}", []).append((near[0] - t, p))
+    print(f"samples {len(rows)} from {len(per)} seats (run transit tick_recv + {rtt})")
+
+    def stats(v):
+        v = sorted(v)
+        q = statistics.quantiles(v, n=4)
+        med = statistics.median(v)
+        return med, q[0], q[2], statistics.median(abs(x - med) for x in v)
+    print("a k | median q1 q3 MAD of the residual")
+    best = None
+    for k in (0.0, 0.25, 0.5, 0.75, 1.0):
+        for a in range(0, 9):
+            m, q1, q3, mad = stats([r - (a + k * p - rtt) for r, p in rows])
+            print(f"{a} {k} | {m:.1f} {q1:.1f} {q3:.1f} {mad:.2f}")
+            key = (abs(m), mad)
+            if best is None or key < best[0]:
+                best = (key, a, k)
+    print("best (|median|, MAD):", best)
+    xs = [(statistics.median(p for _r, p in v), statistics.median(r for r, _p in v) + rtt) for v in per.values()
+          if len(v) >= 3]
+    if len(xs) > 2:
+        mx, my = statistics.mean(x for x, _ in xs), statistics.mean(y for _, y in xs)
+        sxx = sum((x - mx) ** 2 for x, _ in xs)
+        k = sum((x - mx) * (y - my) for x, y in xs) / sxx if sxx else 0.0
+        print(f"per-seat regression over {len(xs)} seats (>= 3 samples): offset = {my - k * mx:.2f} + {k:.3f} x ping "
+              f"ticks (mean ping {mx:.1f}, mean offset {my:.1f})")
 
 
 def commands(mid, slot):
@@ -873,6 +1020,9 @@ ap.add_argument("--tower", nargs=2, help="NAME P1/P2,P1/P2: the sim's resolved w
 ap.add_argument("--rush", nargs=4, help="MID SLOT T0 T1: the sent bloons on the defender's track against the record")
 ap.add_argument("--towers", action="store_true", help="with --rush: per sim-leaked bloon also the ticks each "
                 "weapon had it as its target")
+ap.add_argument("--window", nargs=4, help="MID SLOT T0 T1: lives lost, stun ticks, pops per tower, chains (short)")
+ap.add_argument("--ping", nargs=3, help="MID T0 T1: each client's GT ping_ms over the match and in the window")
+ap.add_argument("--resid", help="--run files (+) made at transit tick_recv + --rtt (default 7): the arrival fit")
 ap.add_argument("--commands", nargs=2, help="MID SLOT: the record's TowerCommand / SetTargeting / PlaceTower inputs")
 ap.add_argument("--top", help="--run files: the five seats with the largest round-end lives difference in rounds 1-10")
 ap.add_argument("--first", nargs=3, help="MID SLOT ROUND: the first tick the seat's sim lives leave the record's")
@@ -883,7 +1033,13 @@ ap.add_argument("--ids")
 ap.add_argument("--table")
 ap.add_argument("--vs")
 ap.add_argument("--nobanks", action="store_true", help="the record-cash sync leaves the banks alone (before c466f2da)")
+ap.add_argument("--out", help="FILE: the printout goes to this file")
+ap.add_argument("--rtt", type=int, help="N: league.paths.PRO_SEND_RTT_TICKS for this run")
 a = ap.parse_args()
+if a.out:
+    sys.stdout = open(a.out, "w", buffering=1)
+if a.rtt is not None:
+    paths.PRO_SEND_RTT_TICKS = a.rtt
 if a.skip_power:
     _o_reset = P.ProReplayPlayer.reset
 
@@ -899,6 +1055,12 @@ elif a.tower:
     tower(*a.tower)
 elif a.rush:
     rush(a.rush[0], int(a.rush[1]), int(a.rush[2]), int(a.rush[3]), towers=a.towers)
+elif a.window:
+    window(a.window[0], int(a.window[1]), int(a.window[2]), int(a.window[3]))
+elif a.ping:
+    ping(a.ping[0], int(a.ping[1]), int(a.ping[2]))
+elif a.resid:
+    resid(a.resid, 7 if a.rtt is None else a.rtt)
 elif a.commands:
     commands(a.commands[0], int(a.commands[1]))
 elif a.top:
