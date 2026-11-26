@@ -338,7 +338,8 @@ def parted(S, R) -> None:
         d = end0(self, g, name, *a)
         if not name:  # the saver's game
             return d
-        ms, gd, me = g.state, self.gd, S.ME
+        at = a[3] if len(a) > 3 and a[3] is not None else g  # the economy's position: the game at T
+        ms, gd, me = at.state, self.gd, S.ME
         pl = ms.players[me]
         tw = [t for t in ms.sides[me].towers.values() if getattr(t, "kind", "tower") == "tower"]
         eco = [t for t in tw if t.type_name in ECO_TOWERS]
@@ -353,9 +354,9 @@ def parted(S, R) -> None:
                   income=float(pl.income), payouts=n, income_term=round(float(pl.income) * n, 1),
                   farm_left=round(left, 1), farm_rate=round(rate, 1), farm_rounds=e - 1 - rnd,
                   farm_term=round(P.FARM_COLLECT * (left + rate * (e - 1 - rnd)), 1),
-                  reading=round(self.eco(g), 1), **getattr(self, "_credit", {}))
+                  reading=round(self.eco(at), 1), at=tick, **getattr(self, "_credit", {}))
         ids, buys = {}, []
-        for x in ms.action_results:
+        for x in g.state.action_results:  # the whole game's
             if int(x.player) != me or not x.accepted:
                 continue
             k = type(x.action).__name__
@@ -933,7 +934,7 @@ def main() -> int:
                         print(f"PARTS {name} {x['name']}: end t{x['tick']}, rounds {x['rounds']}, lost {x['lost']}, "
                               f"counted {x['counted'] or '-'} ("
                               + "; ".join(f"{c['tag']} {c['words']} lost {c['lost']} eco {c['eco']}" for c in x["cands"]
-                                          if c["tag"]) + f"); eco {x['eco']} = reading {q['reading']} (cash "
+                                          if c["tag"]) + f"); eco {x['eco']} = reading at t{q['at']} {q['reading']} (cash "
                               f"{q['cash']} + sale {q['sale']} + ground {q['ground']} + income {q['income']:.0f} x "
                               f"{q['payouts']} = {q['income_term']} + farms 0.98 x ({q['farm_left']} + {q['farm_rate']}"
                               f" x {q['farm_rounds']}) = {q['farm_term']}) + credit {q.get('credit')} ({q.get('item')}, "

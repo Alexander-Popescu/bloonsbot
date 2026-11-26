@@ -13,11 +13,15 @@ The value of a plan for the search of round K (:meth:`Game.value`): three contin
 K+2, the plan executed by ``react.run`` (the live rules, and the live reaction on every think; every power of ours
 set as spent), from one common start (:meth:`Game.lead`: the plan played to round K+2's start; round K = 1 from the
 match's start, round K > 1 from a copy of ``Game.lead0``, the prefix played once to round K's start in
-:meth:`Game.setup`), each scored by ``plan.score``: its economy ``plan.economy`` at the game's end (the cash at the
-horizon if nothing more is bought) plus the credit for the plan's first open economy item (:meth:`Game.credit`),
-its lives and levels (dead below everything, every life past ``plan.spare`` of the game's starting lives before any
-economy) those of its end. A game ends when round K+2 is
-over and his sent bloons are gone or have leaked, the bot reacting to the last tick. In each round he is the eco
+:meth:`Game.setup`), each scored by ``plan.score``: its economy ``plan.economy`` (the cash at the horizon if
+nothing more is bought) plus the credit for the plan's first open economy item (:meth:`Game.credit`), both read at
+one match tick T (``Game.T``, set in :meth:`Game.setup`: the tick round K+2 ends at by the rounds table, round K+3's
+``plan.table_start`` plus the match's round-1 start tick; the same for every plan at round K), its lives and levels
+(dead below everything, every life past ``plan.spare`` of the game's starting lives before any economy) those of its
+end. A game ends when round K+2 is over, his sent bloons are gone or have leaked and T is passed, the bot reacting
+to the last tick (:meth:`Game.finish`): a game whose bloons are gone before T is played on to T (nothing new sent
+at us, our plan and reaction playing), one whose rush is not over by T runs on for its lives with its economy the
+reading at T; a rush game whose rush tick is after T is read at its rush tick. In each round he is the eco
 peer (each round's :meth:`Game.eco_step`, what his defence leaves); in round K+2 the games part: (1) the stream;
 (2) a rush at the round's start; (3) a rush at half the round (the peer's length of it, :meth:`Game.peer`), no eco
 of his in round K+2 in either. The rush budget: the saver's cash at round K+2's start plus his income paid by the
@@ -171,14 +175,19 @@ class Game:
         from bloonsim.fast import Rollout
         from bloonsim.match.snapshot import clone_state
 
+        from bloonsim.decision_core import plan as P
+
         self.peer()
+        #: the tick every value game's economy is read at: round K+2's end by the rounds table (round K+3's start,
+        #: ``plan.table_start``, round 1 at tick 0) moved to the match's round-1 start (``t1``, :meth:`peer`)
+        self.T = P.table_start(self.gd, self.k + 3) + self.t1
+        print(f"T {self.T} (table round {self.k + 3} start {P.table_start(self.gd, self.k + 3)} + round-1 start "
+              f"{self.t1})", flush=True)
         s = clone_state(self.root.state)
         for t in s.players[ME].powers:
             t.uses = int(t.max_uses)
         self.start = Rollout(s, self.gd, copy=False, require_native=False)
         # the prefix's items bought by round K's start in the value game: fixed, in order, first in their list
-        from bloonsim.decision_core import plan as P
-
         #: round K > 1: the value games' common start and the saver's game played with the prefix to round K's
         #: start, once (:meth:`lead`, :meth:`saver`); every valuation goes on from copies. K = 1: None (the match's start)
         self.lead0 = self.lead(self.prefix, self.k) if self.k > 1 else None
@@ -292,6 +301,7 @@ class Game:
         so both fields clear alike; in each round his plan is :meth:`eco_step`, played by the live executor after
         his defence (``react.money_step``): the eco peer. Per round 1 to K+2 (``peers``) its ticks. The policy has no input from our
         plan: it is played from round 1 in every search; in the value games he plays it live (:meth:`play`)."""
+        from bloonsim.decision_core import plan as P
         from bloonsim.fast import Rollout
         from bloonsim.match.snapshot import clone_state
 
@@ -300,6 +310,8 @@ class Game:
         p, words = Rollout(s, self.gd, copy=False, require_native=False), []
         kz = dict(zero=True, answer=lambda r, _n: self.sync(r, self.board(r)))
         p = self.go(p, 1, dict(kz, steps=EMPTY))
+        #: the match tick round 1 starts at
+        self.t1 = int(p.tick) - P.clock(p.state)[1]
         for m in range(1, self.k + 3):
             t, cash, inc, eco = int(p.tick), float(p.cash(ME)), float(p.income(ME)), self.eco_step(p, ME)
             p = self.go(p, m + 1, dict(kz, steps=Plan(eco, ())))
@@ -475,12 +487,9 @@ class Game:
                     if c["sched"]:
                         self.fund(h, HIM, budget)
                     self.send(h, c["sched"])
-                    h = self.go(h, last + 1, kl, start + pm["ticks"] - CHUNK)
-                    ends = [*starts, start, int(h.tick) - P.clock(h.state)[1]]
-                    while not h.over and (h.sent_alive(ME) or h.queue_len(ME) or h.inflight_sends(HIM)):
-                        h = self.fwd(h, CHUNK, **kl)
-                    eco = self.eco(h) + self.credit(h, plan, kl["line"]["dropped"])
-                    done[key] = {**self.end(h, name, said, lives0, eco), "lives": [*lives, int(h.lives(ME))],
+                    h, at, eco, r3 = self.finish(h, plan, kl, start + pm["ticks"] - CHUNK)
+                    ends = [*starts, start, r3]
+                    done[key] = {**self.end(h, name, said, lives0, eco, at), "lives": [*lives, int(h.lives(ME))],
                                  # the items of each list not done at the game's end (economy, defence)
                                  "open": [len(P.open_steps(plan, h.state, ME, kl["line"]["dropped"], d))
                                           for d in (False, True)],
@@ -500,6 +509,33 @@ class Game:
         if any(x["dead"] for x in games):
             return P.score(0.0, 0, lives0, min(x["tick"] for x in games)), games
         return P.score(sum(x["eco"] for x in games) / 3, min(x["scored"] for x in games), lives0), games
+
+    def finish(self, h: Any, plan: Plan, kl: dict, est: int) -> tuple:
+        """A value game ``h`` played on from its rush tick by :meth:`fwd` (to tick ``est`` at once, then ``CHUNK``
+        ticks at a time) until it is in round K+3, his sent bloons are gone or have leaked and tick ``T`` is passed:
+        (its end, the position at ``T``: a copy of the game at its last chunk at or before ``T`` stepped on to ``T``,
+        its economy :meth:`eco` + :meth:`credit` (the line's dropped steps at ``T``), round K+3's start tick). Dead
+        before ``T``: the end is the position, its economy 0. ``h`` already past ``T`` (a rush tick after ``T``):
+        the position is ``h`` itself, read at its rush tick."""
+        from bloonsim.decision_core import plan as P
+        from bloonsim.decision_core.react import CHUNK_TICKS
+
+        at, eco, r3, n = None, 0.0, None, est - int(h.tick)
+        while not h.over:
+            tick = int(h.tick)
+            if r3 is None and int(h.round) > self.k + 2:
+                r3 = tick - P.clock(h.state)[1]
+            if at is None and self.T - tick < CHUNK_TICKS:
+                at = h.clone()
+                at.step(max(0, self.T - tick))
+                eco = self.eco(at) + self.credit(at, plan, kl["line"]["dropped"])
+            if at is not None and r3 is not None and not (h.sent_alive(ME) or h.queue_len(ME) or h.inflight_sends(HIM)):
+                break
+            n = n if n > 0 else CHUNK
+            if at is None:  # no chunk crosses T
+                n = min(n, (self.T - tick) // CHUNK_TICKS * CHUNK_TICKS)
+            h, n = self.fwd(h, n, **kl), 0
+        return h, h if at is None else at, eco, int(h.tick) - P.clock(h.state)[1] if r3 is None else r3
 
     def credit(self, r: Any, plan: Plan, dropped: set) -> float:
         """A value game's end credit (:meth:`value` only; not in ``plan.economy``, not in the reaction): for
@@ -527,9 +563,9 @@ class Game:
         q.step(1)
         return min(1.0, cash / cost) * max(0.0, self.eco(q) - short - self.eco(r))
 
-    def end(self, g: Any, name: str, said: str, lives0: int, eco: float) -> dict:
+    def end(self, g: Any, name: str, said: str, lives0: int, eco: float, at: Any = None) -> dict:
         """A value game's end: lives lost, the lives left, what we bought, his sends the queue took, the economy
-        ``eco`` (:meth:`eco` at the game's end) and the end's terms."""
+        ``eco`` (:meth:`finish`: read at ``T``) and the terms of ``at`` (the position at ``T``; None: the end)."""
         left = int(g.lives(ME))
         bought = lambda who: [f"t{int(x.tick)} {type(x.action).__name__[:-5]} "  # noqa: E731
                               + str(getattr(x.action, "tower", None) or getattr(x.action, "tower_id", ""))
@@ -540,7 +576,8 @@ class Game:
                  and x.accepted and type(x.action).__name__ == "SendBloons"]
         dead = bool(g.over) or left <= 0
         return dict(name=name, rush=said, lost=lives0 - left, dead=dead, tick=int(g.tick), scored=left,
-                    eco=0.0 if dead else round(float(eco), 1), terms=self.terms(g), bought=bought(ME),
+                    eco=0.0 if dead else round(float(eco), 1), terms=self.terms(g if at is None else at),
+                    bought=bought(ME),
                     his=dict(Counter(b for _t, b in sends)), his_bought=bought(HIM),
                     his_sends=" ".join(f"t{t}" for t, _b in sends), his_lost=int(self.root.lives(HIM)) - int(g.lives(HIM)))
 
