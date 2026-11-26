@@ -198,5 +198,9 @@ cash factor / start round.
 - CGameRuleFactory::GetInfo @0x100086656 (and CLobbyRuleFactory::GetInfo): the server's `settings.gameRules` can
   replace a mode by name; the downloaded skusettings is outside the repository (port_q1.md). Open: not checkable
   offline.
-- CTransferGameTask (6 rows): COBRA Misdirection, ported in `wt/misdir` by another agent.
+- CTransferGameTask (6 rows): COBRA Misdirection, ported by another agent (`misdirection.md`, merged from main;
+  its TRANSFER_STRIP runs every Ice-class Remove before the move, so the BF_PIERCE_* flags do not travel).
 - The RoadSpikes LimitedAmount and the TASKS-phase residual of the CreateTower lifetime (above).
+
+Totals at the end (`tools/ledger_open.py` after `git merge main`): verified 1273 / 378362 bytes, modelled-unverified
+1 / 891 (CGameRuleFactory::GetInfo), not-modelled 0, not-gameplay 308 / 65427 (1582 / 444680).
