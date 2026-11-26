@@ -907,14 +907,77 @@ class PowersExplore(Goal):
         self.menu_clicks = 0
         self.tab_clicks = 0
         self.powers_seen: list[str] = []
+        self.equipped: list[str | None] = []  # the loadout slots' icon sprites (powers_monkey_glue, ...)
+        self.slot_clicked = False
+        self.titles: list[str] = []  # the category pages seen (TOWER POWERS, ...)
+        self.page_clicks = 0
+        self.prev_title: str | None = None
+        self.closed: set[str] = set()
 
     @property
     def timeout_s(self) -> float:
-        return 120.0
+        return 180.0
 
     def detail(self) -> dict[str, Any]:
         return {"tree": str(self.out), "dumped": list(self.dumps), "want": self.want, "powers_seen": self.powers_seen,
-                "powers_missing": [p for p in self.want if p not in self.powers_seen]}
+                "equipped": self.equipped, "categories": self.titles}
+
+    def _slot_icons(self, snap: Any, c: Classified) -> list[Any]:
+        """The POWERS LOADOUT slots' icons: per ``change_category_slot_<i>`` (a hit-area CColouredButton the tree
+        flags invisible) the visible ``powers_*`` CSprite beside it (not the recess), None when the slot shows none."""
+        ws = self.nav.scope(snap, c)
+        out = []
+        for i in range(3):
+            slot = next((w for w in ws if getattr(w, "name", "") == f"change_category_slot_{i}"), None)
+            if slot is None:
+                break
+            up = tuple(getattr(slot, "path", ()) or ())[:-1]
+            icons = [w for w in ws if tuple(getattr(w, "path", ()) or ())[:-1] == up and clickable(w)
+                     and re.match(r"powers_(?!recess)", str((getattr(w, "extra", None) or {}).get("sprite") or ""))]
+            out.append(icons[-1] if icons else None)
+        return out
+
+    def _title(self, snap: Any, c: Classified) -> str | None:
+        """The category page's title (``TOWER POWERS``)."""
+        return next((str(w.text) for w in self.nav.scope(snap, c) if getattr(w, "visible", True)
+                     and re.fullmatch(r"[A-Z ]+ POWERS", str(getattr(w, "text", "") or ""))), None)
+
+    def _page(self, snap: Any, c: Classified, late: bool) -> Act:
+        """The powers page: dumped; the first slot tapped at its icon (one exploratory tap), the result dumped; then
+        each category page by ``next_category`` (the page's own arrow), dumped under its title, until a title repeats
+        (at most 8 pages)."""
+        nav = self.nav
+        a = self._dump(snap, c, POWERS_PAGE)
+        if a is not None:
+            return a
+        if not self.slot_clicked:
+            icons = self._slot_icons(snap, c)
+            self.equipped = [str((getattr(w, "extra", None) or {}).get("sprite")) if w is not None else None
+                             for w in icons]
+            nav._row("nav_powers_equipped", goal=self.name, equipped=self.equipped)
+            if not icons or icons[0] is None:
+                return _fail("powers: no loadout slot 0 icon on the page", **self.detail())
+            self.slot_clicked = True
+            return _click(icons[0], "powers: explore: the first loadout slot (change_category_slot_0) at its icon",
+                          content=True)
+        a = self._dump(snap, c, "after_slot_0")
+        if a is not None:
+            return a
+        title = self._title(snap, c) or "untitled"
+        if title == self.prev_title and not late:
+            return _wait("powers: the category page has not turned yet")
+        if title in self.titles or self.page_clicks >= 8:
+            return _done(f"powers: explored ({len(self.titles)} categories)", **self.detail())
+        a = self._dump(snap, c, f"category_{title}")
+        if a is not None:
+            return a
+        self.titles.append(title)
+        w = next((x for x in nav.scope(snap, c) if getattr(x, "name", "") == "next_category" and button_like(x)), None)
+        if w is None:
+            return _done(f"powers: explored ({len(self.titles)} categories; no next_category)", **self.detail())
+        self.page_clicks += 1
+        self.prev_title = title
+        return _click(w, f"powers: the next category page (after {title})", content=True)
 
     def _dump(self, snap: Any, c: Classified, key: str) -> Act | None:
         """None once ``key`` is dumped; else a wait while the screen settles (up to ``settle_s``)."""
@@ -972,7 +1035,7 @@ class PowersExplore(Goal):
             return _wait(f"powers: {c.role}")
         late = nav.clock() - max(nav._dwell_t0, nav._last_input or 0.0) > cfg.click_effect_s + cfg.exit_wait_s
         if POWERS_PAGE in c.stack:
-            return self._dump(snap, c, POWERS_PAGE) or _done("powers: the powers page dumped", **self.detail())
+            return self._page(snap, c, late)
         if c.cls == POWERS_MENU:
             a = self._dump(snap, c, POWERS_MENU)
             if a is not None:
@@ -1004,15 +1067,29 @@ class PowersExplore(Goal):
         if not self._on_route(c):
             return None  # before the route (the news panel at launch): the catalogued dismiss, as every goal
         key = str(c.popup_cls)
-        return self._dump(snap, c, key) or _fail(f"powers: popup {key} over the route: dumped, backing out",
-                                                 **self.detail())
+        a = self._dump(snap, c, key)
+        if a is not None:
+            return a
+        if self.slot_clicked and key not in self.closed:
+            # the slot tap's popup: closed only by a close / back / no / cancel / later word, never ok / continue
+            rk = self.nav.rank_exit(snap, c, Exit(to="dismiss", meaning="close_offer"))
+            if rk.best is not None:
+                self.closed.add(key)
+                return _click(rk.best, f"powers: close {key} (close / back / no / cancel / later)", rk)
+        return self._hands_off(f"powers: popup {key} over the route: dumped")
 
     def unknown(self, snap: Any, c: Classified) -> Act | None:
         if not self._on_route(c):
             return None
         key = str(c.top or "unknown")
-        return self._dump(snap, c, key) or _fail(f"powers: unknown screen {list(c.unknown)} over the route: dumped, "
-                                                 f"backing out", **self.detail())
+        return self._dump(snap, c, key) or self._hands_off(f"powers: unknown screen {list(c.unknown)} over the "
+                                                           f"route: dumped")
+
+    def _hands_off(self, why: str) -> Act:
+        """Stop with nothing more tapped: the caller quits the game without walking back (no popup's ok / continue
+        is ever pressed by a generic close)."""
+        self.nav.hands_off_quit = True
+        return _fail(why + "; quitting without another tap", **self.detail())
 
 
 class Slot:

@@ -1567,8 +1567,7 @@ def cmd_powers(a: Any, *, out: Callable[[str], None], practice_game: Callable[..
     rc, how, menu = EXIT_NAV, None, None
     try:
         r = game.powers(tree_path, a.want)
-        out(f"powers: {r.why}; powers named on the page {r.detail.get('powers_seen')}, wanted not seen "
-            f"{r.detail.get('powers_missing')}")
+        out(f"powers: {r.why}; equipped {r.detail.get('equipped')}; categories {r.detail.get('categories')}")
         rc = EXIT_OK
     except PR.Abort as e:
         out(f"powers: stopped: {e} (screen {e.state})")
@@ -1576,7 +1575,9 @@ def cmd_powers(a: Any, *, out: Callable[[str], None], practice_game: Callable[..
         out("powers: interrupted")
     finally:
         try:
-            menu = game.to_main_menu().why
+            # a stop over a popup / unknown screen after the slot tap: no walk back (a generic close may press ok)
+            menu = "hands off: quit without walking back" if getattr(game.nav2, "hands_off_quit", False) \
+                else game.to_main_menu().why
         except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 - the game is quit all the same
             menu = f"not at the main menu: {e}"
             rc = EXIT_NAV
