@@ -8,8 +8,9 @@
 // fs_weapons.cpp. State: fs_aircraft.h (Tower::air, TowerSpec::air, Player cursor).
 //
 // [package 6+] LaunchAircraft and the launched planes (Phoenix, Supply Drop, Aircraft Carrier: engine.aircraft.launch,
-// curve flight, custom paths), the Duration / TerminateAtEndOfPath / no-target removals, the RedeployTower flight mode
-// (reported unimplemented, a zero move) and the RedeployTower task (binary_only). An aircraft removal (a Sniper x/4
+// curve flight, custom paths), the Duration / TerminateAtEndOfPath / no-target removals, [redeploy] the RedeployTower
+// flight (redeploy_motion, the "redeploy" command, air_on_remove; docs/simulator/ida/redeploy.md) and the RedeployTower
+// task (binary_only: its FireAt is the owner's selection screen, the command). An aircraft removal (a Sniper x/4
 // sale with its Supply Drop alive) is native, including a pending RandomFire, which keeps its removed plane as the user
 // tower (ColTask::user_tower), and status-applying projectiles, which read the shared GoneTower (fs_actions.cpp
 // remove_tower; cpp_resync_b.md B-11; pinned by tests/fast/test_aircraft_launched.py

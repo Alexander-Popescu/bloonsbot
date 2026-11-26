@@ -16,6 +16,8 @@ Everything here was read from the 6.24 binary (static analysis; addresses in the
   FollowPlayer, ``CAircraftManager::Input`` @0x100101ebc; the simulator sets it with ``TowerCommand``).
   **Patrol** (2): between two points, switching at d^2 < 400. **Pursuit** (0x20): a global First bloon.
   These share the generic move (0x10029eb12): ``step = min(|v|^2, speed) * dt * v/|v|``, clamped to the map.
+* **RedeployTower** (0x10, the Heli x/4 Support Chinook): fly to a tower, pick it up, set it down at the drop point
+  (:func:`redeploy`, :func:`_redeploy_motion`; docs/simulator/ida/redeploy.md).
 * Rotation: ``CBaseTower+0xbc`` in degrees = direction angle + 90 (``TowerState.flags["rotation_deg"]``, the
   simulator's heading convention in degrees). Aircraft with ``RotatesToTarget`` turn towards their movement goal
   at 4.25 rad/s (``UpdateRotationToTarget`` @0x10029fa6a, called by every mode but FollowPath after the move; no
