@@ -15,7 +15,8 @@ as the champion, and a paired sequential test with a holdout promotes at most on
 ``a, b, map, seed, max_round, version, gen, result``; a line cut by a kill mid-write is dropped by :func:`load`),
 ``state.json`` (generation, champion, the RNG state at the generation's start, ``open``: the settings of the
 generation in progress), ``generations.jsonl`` (one summary line per generation). A bot's name is the first 10 hex
-of ``version.params_sha256`` of its spec without ``name``; a script spec is kept as given. A game's key is ``(a, b,
+of ``version.params_sha256`` of its spec without ``name``; a script's is its given name ``@`` 8 hex of its spec
+(:func:`named`). A game's key is ``(a, b,
 map, seed, max_round, version)``; a key in ``games.jsonl`` is never played again. ``version`` is :func:`code_hash`
 (``version.league_code_hash`` with :data:`CODE_GLOBS` and the engine's build stamp); ``step`` refuses to start while
 one of those files has uncommitted changes, or when the engine has no build stamp.
@@ -30,8 +31,9 @@ that process) have them fixed.
 **Exact checks** (:func:`exact_checks`, in this process, not stored), before the first generation and whenever the
 code hash is not the one they last passed on (``state.json`` ``checked``): (i) champion against the first test
 opponent on the run's first map, seed 0, then against the last test opponent on the last map, seed 4, then the first
-game again: the two identical (winner, lives, money, score, end tick); (ii) champion against an exact copy, ``play(x, y, m, 0)`` and ``play(y, x, m, 3)`` (each
-seat keeps its slot and side): the same game. A difference stops the run.
+game again: the two identical (winner, lives, money, score, end tick), each game at its script's own ``max_round``
+as in a generation; (ii) champion against an exact copy, ``play(x, y, m, 0)`` and ``play(y, x, m, 3)`` (each seat
+keeps its slot and side), at ``--max-round``: the same game. A difference stops the run.
 
 **Generation** (:func:`schedule`, a pure function of the files: a stopped run resumes with the same games in the
 same order, and the worker count changes nothing). From the generation's RNG state: ``children`` children
@@ -44,7 +46,7 @@ x host and guest): ``4 x scripts x maps_per_batch`` games; child and champion pl
 batches. Per child, a pair is its game and the champion's on the same key: a child win when the child won (``winner
 == 0``) and the champion did not, or both have the same winner and the child's ``score[0]`` beats the champion's by
 more than ``margin``; a loss in the mirror cases; else concordant (each decision prints how many pairs the winner
-and how many the score decided). ``SPRT(0, 70.4, 0.05 / children, 0.05)`` (0.5 vs 0.6) runs on the discordant
+and how many the score decided). ``SPRT(0, 70.4, 0.05 / children made, 0.05)`` (0.5 vs 0.6) runs on the discordant
 pairs: H0 or ``cap`` batches = dropped; of the children at H1 the highest LLR plays a holdout batch with the
 champion, and a second one when the first has fewer than 6 discordant pairs; it is promoted when its discordant
 wins there exceed its losses and its outright losses (``winner`` the opponent) over the selection and holdout games
@@ -104,8 +106,12 @@ def store() -> Path:
 
 
 def named(spec: dict) -> dict:
+    """A bot's name: the first 10 hex of the sha256 of its spec without ``name``; a script's: its given name, ``@``
+    and the first 8 hex of the sha256 of its spec without ``name``, ``about``, ``status`` (a changed script is
+    another player, its stored games are not reused; applied twice, the same name)."""
+    h = V.params_sha256({k: v for k, v in spec.items() if k not in ("name", "about", "status")})
     if spec["kind"] != "bot":
-        return spec
+        return dict(spec, name=f"{spec['name'].split('@')[0]}@{h[:8]}")
     return dict(spec, name=V.params_sha256({k: v for k, v in spec.items() if k != "name"})[:10])
 
 
@@ -162,10 +168,10 @@ def same(r1: dict, r2: dict, swapped: bool) -> bool:
 def exact_checks(play, champ: dict, opps: list, maps: list, R: int) -> tuple[bool, list]:
     """(passed, lines) of the exact checks (module docstring)."""
     import copy
-    m = maps[0]
-    x0 = play(champ, opps[0], m, 0, R)
-    play(champ, opps[-1], maps[-1], 4, R)  # another game between: another opponent on another map
-    x1 = play(champ, opps[0], m, 0, R)
+    m, rr = maps[0], lambda o: int(o.get("max_round") or R)  # a script's game ends at its own max_round
+    x0 = play(champ, opps[0], m, 0, rr(opps[0]))
+    play(champ, opps[-1], maps[-1], 4, rr(opps[-1]))  # another game between: another opponent on another map
+    x1 = play(champ, opps[0], m, 0, rr(opps[0]))
     twin = copy.deepcopy(champ)
     s0, s3 = play(champ, twin, m, 0, R), play(twin, champ, m, 3, R)
     if any(harness_error(r) for r in (x0, x1, s0, s3)):
@@ -270,12 +276,15 @@ def schedule(run: dict, cfg: dict):
     kids = mutate(spec[champ], lg["table"], rng, cfg["children"])
     sp = {**spec, **{k["name"]: k for k in kids}}
     ops, R, v, mg, k = scripts(lg), cfg["max_round"], run["version"], cfg.get("margin", 0.0), cfg["maps_per_batch"]
-    sprt = S.SPRT(SPRT.elo0, SPRT.elo1, SPRT.alpha / cfg["children"], SPRT.beta)  # alpha shared by the children
+    sprt = S.SPRT(SPRT.elo0, SPRT.elo1, SPRT.alpha / max(1, len(kids)), SPRT.beta)  # alpha shared by the children made
     perm = [lg["maps"][int(j)] for j in rng.permutation(len(lg["maps"]))]  # selection maps first, holdout maps after
     sel, tail, n_hold = perm[:cfg["cap"] * k], perm[cfg["cap"] * k:], [0]
     used, keys = set(), []
     log = [f"gen {g} code {v[:12]} champion {champ} children " + " ".join(c["name"] for c in kids),
            f" selection maps by batch {[sel[j * k:(j + 1) * k] for j in range(cfg['cap'])]}, holdout maps from {tail}"]
+    if len(kids) < cfg["children"]:
+        log.append(f" mutate made {len(kids)} distinct children of the {cfg['children']} asked (100 tries a child); "
+                   f"the SPRT's alpha is divided by {len(kids)}")
 
     def seed():
         s = 4 * int(rng.integers(2 ** 29))
@@ -475,7 +484,8 @@ def step(run: dict, play, workers: int, cfg: dict, dry: bool = False) -> bool:
                 spec = {m["spec"]["name"]: m["spec"] for m in lg["members"]}
                 ok, lines = exact_checks(play, spec[st["champion"]], [spec[o] for o in ops], lg["maps"],
                                          cfg["max_round"])
-                print(f" (exact checks at max_round {cfg['max_round']}, code {run['version'][:12]})")
+                print(f" (exact checks: (i) at each script's own max_round, (ii) at max_round {cfg['max_round']}; "
+                      f"code {run['version'][:12]})")
                 print("\n".join(lines))
                 if not ok:
                     print("STOP: exact check")
@@ -586,7 +596,7 @@ def judge(name: str, play, cand: dict, base: dict, opps: list, m: str, side: str
         V.write_json(d / "league.json", {"judge": {"map": m, "side": side}, "members": []})
         V.write_json(d / "state.json", {})
     run = load(name, version)
-    cand, base = named(cand), named(base)
+    cand, base, opps = named(cand), named(base), [named(o) for o in opps]
     off = (0, 1) if side == "left" else (2, 3)
     sd = {o["name"]: 4 * (int(hashlib.sha256(f"{o['name']} {m}".encode()).hexdigest(), 16) % 2 ** 29) for o in opps}
     keys = lambda c: [(c["name"], o["name"], m, sd[o["name"]] + j, int(o.get("max_round") or max_round),  # noqa: E731
@@ -719,8 +729,8 @@ def fake_greedy(a, b, map_name, seed, max_round):  # z > 0: +50 score in every g
 _SEEN: list = []
 
 
-def fake_recording(a, b, map_name, seed, max_round):  # notes (opponent, map) of every call
-    _SEEN.append((b["name"], map_name))
+def fake_recording(a, b, map_name, seed, max_round):  # notes (opponent, map, max_round) of every call
+    _SEEN.append((b["name"], map_name, max_round))
     return fake_play(a, b, map_name, seed, max_round)
 
 
@@ -783,7 +793,7 @@ def fake() -> int:
     logs["S"] = io.StringIO()  # one map a batch (batch 8), a sharper fake: holdouts under 6 discordant pairs get a second
     with contextlib.redirect_stdout(logs["S"]):
         run_steps("_fake_S", 30, fake_sharp, 1, dict(cfg, maps_per_batch=1), "fake")
-    for r in ("G", "R", "F", "K", "G6"):
+    for r in ("G", "R", "F", "K", "G6", "N"):
         shutil.rmtree(store() / f"_fake_{r}", ignore_errors=True)
     fmaps = [f"map{j:02d}" for j in range(40)]
     weak = [seeds[0], {"kind": "script", "name": "rush_weak", "strength": -40.0},
@@ -822,11 +832,19 @@ def fake() -> int:
         f2 = final(load("_fake_F", "fake"), fake_play, 1, 20, 0.0)
     flg = load("_fake_F", "fake")
     f_out = [x for x in logs["F"].getvalue().splitlines() if x.startswith("final ")]
-    init("_fake_K", fmaps, FAKE_TABLE, seeds)  # (4) the game between the two identical check games
+    init("_fake_K", fmaps, FAKE_TABLE, [seeds[0], dict(seeds[1], max_round=7), seeds[2]])  # (4) the check games
     _SEEN.clear()
     with contextlib.redirect_stdout(io.StringIO()):
         run_steps("_fake_K", 1, fake_recording, 1, cfg, "fake")
     seen = list(_SEEN[:3])
+    init("_fake_N", fmaps, [{"name": "k", "default": 1, "lo": 1, "hi": 2, "int": True}],  # (10) one child possible
+         [dict(seeds[0], params=dict(seeds[0]["params"], k=1))] + seeds[1:])
+    logs["N"] = io.StringIO()
+    with contextlib.redirect_stdout(logs["N"]):
+        run_steps("_fake_N", 1, fake_play, 1, cfg, "fake")
+    s1 = named(seeds[1])  # (9) a script's name carries its spec
+    names = [s1["name"], named(s1)["name"], named(dict(seeds[1], about="x"))["name"],
+             named(dict(seeds[1], strength=-4.0))["name"]]
     with contextlib.redirect_stdout(io.StringIO()):  # (6) the genes
         main(["init", "--run", "_fake_G6", "--maps", "all", "--table", "tools/league_lib/params.json", "--league",
               "tools/league_lib/seed_league.json", "--members", "allin6_bot"])
@@ -998,6 +1016,12 @@ def fake() -> int:
         ("workers have fixed string hashes", all(x == (0, "0") for x in hashes)),
         ("a doc-only change keeps the code hash, a code change does not", h0 == h1 != h2),
         ("a loop.py change keeps the code hash, an arena.py change does not", h1l == h1p != h1a),
+        ("(9) a script's name: its name @ its spec's hash, the same applied twice and with another about, another "
+         "for a changed spec", names[0].startswith("rush_weak@") and names[0] == names[1] == names[2] != names[3]),
+        ("(10) mutate makes fewer children than asked: said on one line, the SPRT's alpha divided by the children made",
+         " mutate made 1 distinct children of the 8 asked" in logs["N"].getvalue()
+         and f"{math.log(0.95 / 0.05):+.3f}]" in logs["N"].getvalue()),
+        ("(11) the exact check (i) plays each script at its own max_round", [x[2] for x in seen] == [7, 20, 7]),
         ("(8) judge: 2 plans x 2 scripts x host and guest on the left, stored once (second run plays 0)",
          j1 is not None and j1["played"] == 8 and j2["played"] == 0 and len(jl) == 8
          and {(x["result"]["a_side"], x["result"]["a_host"]) for x in jl} == {("left", True), ("left", False)}
