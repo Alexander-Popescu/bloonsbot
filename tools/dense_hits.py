@@ -575,20 +575,24 @@ def survey_trace(path):
                 if b["id"] not in seen[s] and not b["removed"] and float(b["distance"]) < 5:
                     m_ = int(b["status_mask"])
                     roots[s].append((_BNAME[b["type"]], sent_now, bool(m_ & STATUS_FLAGS["Camo"]),
-                                     bool(m_ & STATUS_FLAGS["Regen"])))
+                                     bool(m_ & STATUS_FLAGS["Regen"]), float(b["distance"]),
+                                     imp.ctx.xy(s, float(b["x"]), float(b["y"]))))
             seen[s].update(b["id"] for b in fr.bloons)
             if nxt is None and any(not t["removed"] for t in fr.towers):
                 nxt = snap.tick + 60
         if cur is not None and cur["at"] < snap.tick <= cur["at"] + SURVEY_N:
             m = cur["m"]
             for s in (0, 1):
-                side = m.state.sides[s]
-                sp = side.spawner
+                sp = m.state.sides[s].spawner
                 sp.natural_waves, sp.send_queue, sp.self_queue = [], [], []
-                for typ, sent, camo, regrow in roots.get(s, ()):
-                    add_bloon(side, gd, StepContext(ms=m.state, gd=gd, tick=m.state.tick), typ, sent=sent, camo=camo,
-                              regrow=regrow)
             m.step(1)
+            for s in (0, 1):  # after the step, at the real frame's distance and position (as main)
+                side = m.state.sides[s]
+                for typ, sent, camo, regrow, dist, (x_, y_) in roots.get(s, ()):
+                    bid_ = add_bloon(side, gd, StepContext(ms=m.state, gd=gd, tick=m.state.tick), typ, sent=sent,
+                                     camo=camo, regrow=regrow)
+                    r_ = side.bloons.row_of(bid_)
+                    side.bloons.distance[r_], side.bloons.x[r_], side.bloons.y[r_] = dist, x_, y_
             for s, fr in snap.frames.items():
                 bl, pj, lives, tw = _real_tick(fr, tr)
                 cur["real"][s].append((snap.tick, bl, pj, lives))
