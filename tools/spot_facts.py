@@ -294,13 +294,14 @@ def main(argv=None) -> int:
     ap.add_argument("--seeds", nargs="*", type=int, default=[1], help="MatchConfig seeds; each test's mean")
     ap.add_argument("--quiet", action="store_true", help="no per-spot tables")
     ap.add_argument("--search", nargs="*", default=(), help="search JSON files (rounds)")
-    ap.add_argument("--out", default=None, help="spots: the per-spot data as JSON (written after every side)")
+    ap.add_argument("--out", default=None, help="spots: the per-spot data as JSON (written after every side); merge: "
+                                                "the file merged into (default spot_strength.json)")
     a = ap.parse_args(argv)
     if a.what == "rounds":
         rounds_main(a.search)
         return 0
     if a.what == "merge":
-        return merge(a.inputs, a.seeds)
+        return merge(a.inputs, a.seeds, Path(a.out) if a.out else DATA)
     if a.what == "noise":
         return noise(a.inputs)
     if a.what == "summary":
@@ -358,14 +359,19 @@ DATA = Path(__file__).resolve().parents[1] / "bloonsim" / "maps_ai" / "spot_stre
 VERSION = "spot_facts/1"
 
 
-def merge(inputs, seeds):
-    """The per-run JSONs of ``spots --out`` into :data:`DATA`: a header (tool version, tests, configs, seeds,
-    ranking rules) and per map, side and config the candidate spots in the table's order."""
-    maps = {}
+def merge(inputs, seeds, dest=DATA):
+    """The per-run JSONs of ``spots --out`` into ``dest`` (``merge --out``; default :data:`DATA`): the map sides in
+    ``inputs`` are added or replace their old rows (``late`` entries included: ``late`` / ``late-add`` again), every
+    other side of ``dest`` (when it does not exist: of :data:`DATA`) is kept, and so is its header; with neither file,
+    a header (tool version, tests, configs, seeds, ranking rules)."""
+    base = dest if dest.is_file() else DATA
+    old = json.loads(base.read_text(encoding="utf-8")) if base.is_file() else {}
+    maps = old.get("maps", {})
+    n0 = sum(len(v) for v in maps.values())
     for f in inputs:
         for run in json.loads(Path(f).read_text(encoding="utf-8"))["runs"]:
             maps.setdefault(run["map"], {})[run["side"]] = run["configs"]
-    head = {"tool": VERSION, "written_by": "tools/spot_facts.py spots --out F ...; spot_facts.py merge F ...",
+    head = old.get("header") or {"tool": VERSION, "written_by": "tools/spot_facts.py spots --out F ...; spot_facts.py merge F ...",
             "seeds": list(seeds), "tests": {t[0]: (f"round {t[1]}'s natural waves alone" if isinstance(t[1], int)
                                                    else f"{t[2]} x {t[1]} sent in round {SEND_ROUND}, no natural waves")
                                             for t in TESTS},
@@ -374,9 +380,10 @@ def merge(inputs, seeds):
             "ranks": {"rank": "total lives lost over the six tests, ties: more pops", "rank_natural":
                       "lives lost in r2-r4", "rank_sends": "lives lost to the three sends"},
             "lives": "mean over the seeds of the field's lives lost in each test (one tower alone, lives 100000)"}
-    DATA.write_text(json.dumps({"header": head, "maps": dict(sorted(maps.items()))}, indent=1) + "\n",
+    dest.write_text(json.dumps({"header": head, "maps": dict(sorted(maps.items()))}, indent=1) + "\n",
                     encoding="utf-8")
-    print(f"wrote {DATA}: {len(maps)} maps, {sum(len(v) for v in maps.values())} sides", flush=True)
+    print(f"wrote {dest}: {len(maps)} maps, {sum(len(v) for v in maps.values())} sides (before: {n0} sides, "
+          f"from {base})", flush=True)
     return 0
 
 
@@ -589,31 +596,28 @@ def add(inputs):
 
 def farms(maps):
     """Per map side the farms the search's farm spots hold (``Game``'s ``AtomSource``: the farm chain clear of the
-    measured best defence spots) with ``atoms.FARM_KEEP_CLEAR`` at the top 5 Apprentice / 4 Chipper and at the top
-    3 / 2, and the first 3 farm spots of the first."""
+    measured best defence spots), the ``atoms.FARM_KEEP_CLEAR`` level the chain ended on, and the farm spots."""
+    import re
     from types import SimpleNamespace
 
     import ladder_lib.atoms as AT
     from ladder_lib.params import LadderParams
     from ladder_lib.search import Game
 
-    keep = dict(AT.FARM_KEEP_CLEAR)
-    print("| map | side | farms held: top 5+4 clear / top 3+2 clear | first 3 farm spots (5+4) |\n|---|---|---|---|")
+    print("| map | side | farms held | keep-clear level | farm spots |\n|---|---|---|---|---|")
     for name in maps:
         for side in ("left", "right"):
-            row = []
-            for a, c in ((5, 4), (3, 2)):
-                AT.FARM_KEEP_CLEAR.update({"MonkeyApprentice": a, "Bloonchipper": c})
-                with contextlib.redirect_stdout(io.StringIO()):
-                    src = Game(name, side, 1, LadderParams()).src
-                stand = []
-                for x, y, _w in src.spots.get("BananaFarm") or ():
-                    if not src._overlaps("BananaFarm", (x, y), stand):
-                        stand.append(SimpleNamespace(type_name="BananaFarm", x=x, y=y))
-                row.append(stand)
-            first = " ".join(f"{s.x:.0f},{s.y:.0f}" for s in row[0][:3])
-            print(f"| {name} | {side} | {len(row[0])} / {len(row[1])} | {first} |", flush=True)
-    AT.FARM_KEEP_CLEAR.update(keep)
+            with contextlib.redirect_stdout(io.StringIO()):
+                src = Game(name, side, 1, LadderParams()).src
+            stand = []
+            for x, y, _w in src.spots.get("BananaFarm") or ():
+                if not src._overlaps("BananaFarm", (x, y), stand):
+                    stand.append(SimpleNamespace(type_name="BananaFarm", x=x, y=y))
+            short = [int(m[1]) for n in src.notes if (m := re.match(r"farm chain BananaFarm keep-clear level (\d+): (\d+)", n))
+                     and int(m[2]) < AT.FARM_MIN]
+            level = min(max(short) + 1, len(AT.FARM_KEEP_CLEAR) - 1) if short else 0
+            spots = " ".join(f"{s.x:.0f},{s.y:.0f}" for s in stand)
+            print(f"| {name} | {side} | {len(stand)} | {level} | {spots} |", flush=True)
     return 0
 
 
