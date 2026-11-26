@@ -59,19 +59,10 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   recording's own id) binds to one of the player's own standing sub-towers in recorded-id order
   (:meth:`ProReplayPlayer._bind_sub`); it waits while none fits and is dropped at the cap, or when its bound sentry is
   gone (``dropped_by["subtower"]``);
-* (i) [ace-phase] phase-locked Ace re-path (option ``ace_phase``, default on): the Ace's path-button micro is a burst
-  of ``TowerCommand flight_path`` presses (presses of one tower at most :data:`ACE_BURST_GAP_TICKS` apart) each time
-  the plane reaches the same point of its loop (replay Ace modes results, doc removed 2026-11-06: DUDOAVB
-  slot 1, path 0 at about (-57, -45) from the tower, a burst every ~254 ticks). Replayed at the recorded ticks the
-  bursts drift out of phase with the sim's plane. The records carry no plane position, so the phase is the sim's:
-  the first burst of a series (bursts at most :data:`ACE_SERIES_GAP_TICKS` apart) keeps its recorded tick, and the
-  plane's position relative to its tower and its direction there are the series' reference. Each later burst fires,
-  as a whole (its presses keep their recorded spacing), at the first tick its own plane passes the reference point
-  (within :data:`ACE_LOCK_PX`, flying within 45 degrees of the reference direction) in a window of
-  +-:data:`ACE_PHASE_WINDOW_TICKS` around its recorded tick, and not before half the recorded gap after the previous
-  burst fired (``phase_locked``); without a pass in the window it fires at the window's end, and without a visible
-  plane or reference at its recorded tick (``phase_fallback``). The plane is the own aircraft with the lowest id
-  above its tower's id (the list aircraft is created right after its tower), as the Observation has no parent id.
+* (i) [ace-path] an Ace's ``TowerCommand flight_path`` (event 24, the path button) plays at its recorded tick like
+  every other input: the game applies it there (``CNetworkGameController::HandleEvent<24>`` @0x10021d16c and the
+  owner's ``CTowerUpgradeScreen_Phone::ChangeFlightMode`` @0x10066b396 both call ``CAircraft::SwitchToPath(path,
+  false)`` on a FollowPath plane; ``engine.aircraft.command``).
 * (j) [withdrawals] the record has none of the owner's bank withdrawals (a spectator never sees one); the inferred
   ones (``trace.withdrawals``, the sidecar ``<dataset>/withdrawals/<id>.json``) are played as the slot's
   ``WithdrawBank`` inputs at their ticks (option ``withdrawals``, default on). The engine withdraws what the bank holds
@@ -99,8 +90,7 @@ Rules (``act`` at every observation; the harness drives it every tick with no re
   tick the simulator's round r was first observed plus that offset, and not before round r starts here (inputs before
   round 1's recorded start keep their ticks). Order is kept: an input is handed over at max(its due tick, the previous
   input's). Inputs of round r still pending when round r + 1 starts keep their tick (late, as in the record's own long
-  rounds). Rules (b)-(k) count from the re-timed tick; the inferred withdrawals and the re-path bursts are re-timed
-  the same way. Off wherever the record's round starts are imposed.
+  rounds). Rules (b)-(k) count from the re-timed tick; the inferred withdrawals are re-timed the same way. Off wherever the record's round starts are imposed.
 * (m) [opp-ref] a power aimed at the opponent's k-th placement (replay records v8: Knock Out,
   ``trace.inputs.opp_ordinal_ref``) resolves against the opponent seat's accepted placements: the replayed seats of
   one match share them (:meth:`bind_match`). It waits while his tower is not placed yet; with no such seat (a bot
@@ -131,8 +121,7 @@ inputs), ``submitted``, ``accepted``, ``deferred`` (inputs that waited at least 
 accepted later), ``dropped`` / ``dropped_by``, ``refused`` / ``refused_by`` (final engine refusals by reason) /
 ``refused_by_kind`` (by ``<reason>:<input kind>``, :func:`input_kind`; ``refused_by`` is its sum per reason),
 ``retried`` (queue-full resubmissions), ``skipped`` (recorded banana pulls), ``unplayed`` (inputs not yet due or
-still waiting when the match ended), ``phase_locked`` / ``phase_fallback`` ((i): later re-path bursts fired on their
-plane's phase / at the window end or the recorded tick), ``withdrawals_inferred`` / ``withdrawals_done`` /
+still waiting when the match ended), ``withdrawals_inferred`` / ``withdrawals_done`` /
 ``withdrawals_short`` / ``withdrawals_not_bank`` ((j), (f); only when the slot has inferred withdrawals),
 ``send_lag`` / ``send_rtt`` / ``sends_lagged`` ((k); only when ``send_lag`` or ``send_rtt`` is on; ``sends_lagged``
 counts the inputs played off their recorded tick; ``sends_recv`` the inputs played at ``tick_recv + send_rtt``),
@@ -197,18 +186,6 @@ _CASH_TYPES = ("PlaceTower", "UpgradeTower", "SendBloons")
 COLLECT_MATCH_TICKS = 20
 #: [collects-log] entries kept per kind (late / expired) in ``stats["collect_contradictions"]``
 COLLECT_LOG_CAP = 20
-#: (i) [ace-phase] presses of one tower's ``flight_path`` at most this far apart form one burst (the recorded micro:
-#: 3 presses within ~0.5 s)
-ACE_BURST_GAP_TICKS = 45
-#: a burst more than this after the previous burst of its tower starts a new series (with its own reference phase)
-ACE_SERIES_GAP_TICKS = 900
-#: a later burst fires when its plane reaches the reference phase within this many ticks of its recorded tick
-ACE_PHASE_WINDOW_TICKS = 120
-#: the plane is at the reference phase within this distance of the reference point (relative to its tower) ...
-ACE_LOCK_PX = 12.0
-#: ... flying within 45 degrees of the reference direction
-ACE_LOCK_COS = math.cos(math.radians(45.0))
-
 
 #: (m) [opp-ref] the live match the replayed seats were last bound to and its seats by slot (one match at a time: the
 #: seats of a match bind one after the other before it starts)
@@ -287,29 +264,6 @@ class _Item:
 
 
 @dataclass(slots=True)
-class _Series:
-    """(i) consecutive re-path bursts of one tower: the reference phase (plane position relative to its tower, unit
-    direction), taken at the first burst fired at its recorded tick with the plane in sight."""
-
-    ref_pos: tuple[float, float] | None = None
-    ref_dir: tuple[float, float] | None = None
-
-
-@dataclass(slots=True)
-class _Burst:
-    """(i) one recorded re-path burst (``flight_path`` presses of one tower)."""
-
-    k: int  # the tower's placement ordinal
-    items: list[_Item]
-    tick: int  # the recorded tick of its first press
-    series: _Series
-    prev: "_Burst | None" = None  # the previous burst of the series; None: the series head (recorded tick)
-    fired: int | None = None  # the tick its first press was released (a head: its recorded tick)
-    locked: bool = False
-    at: tuple[float, float] | None = None  # the plane relative to its tower when it fired (report)
-
-
-@dataclass(slots=True)
 class _Sent:
     """A submission without a result yet."""
 
@@ -332,7 +286,7 @@ class ProReplayPlayer:
                  dataset: str | Path | None = None, match_id: str | None = None,
                  max_defer_ticks: int = MAX_DEFER_TICKS, queue_retry_ticks: int = QUEUE_RETRY_TICKS,
                  collect: bool = True, player_name: str | None = None, rank: int | None = None,
-                 side: str | None = None, ace_phase: bool = True, withdrawals: bool = True,
+                 side: str | None = None, withdrawals: bool = True,
                  send_lag: int = 0, send_rtt: int | None = None, retime: bool = False,
                  split_sends: bool = True, recorded_collects: bool = True,
                  power_retry_ticks: int = POWER_RETRY_TICKS) -> None:
@@ -348,7 +302,6 @@ class ProReplayPlayer:
         #: (c) [power-stamp] retry window of a recorded cross-field power refused as not ready / locked
         self.power_retry_ticks = max(0, int(power_retry_ticks))
         self.collect = bool(collect)
-        self.ace_phase = bool(ace_phase)
         self.withdrawals = bool(withdrawals)
         #: (k) [send-lag] recorded SendBloons inputs are played this many ticks after their recorded tick
         self.send_lag = max(0, int(send_lag))
@@ -391,8 +344,7 @@ class ProReplayPlayer:
                    max_defer_ticks=int(round(float(p.get("max_defer_s", MAX_DEFER_S)) * TICK_RATE_HZ)),
                    queue_retry_ticks=int(p.get("queue_retry_ticks", QUEUE_RETRY_TICKS)),
                    collect=bool(p.get("collect", True)), player_name=p.get("name"), rank=p.get("rank"),
-                   side=p.get("side"), ace_phase=bool(int(p.get("ace_phase", 1))),
-                   withdrawals=bool(int(p.get("withdrawals", 1))), send_lag=int(p.get("send_lag", 0)),
+                   side=p.get("side"), withdrawals=bool(int(p.get("withdrawals", 1))), send_lag=int(p.get("send_lag", 0)),
                    send_rtt=None if p.get("send_rtt") is None else int(p["send_rtt"]),
                    retime=bool(int(p.get("retime", 0))), split_sends=bool(int(p.get("split_sends", 1))),
                    recorded_collects=bool(int(p.get("recorded_collects", 1))),
@@ -450,13 +402,8 @@ class ProReplayPlayer:
         self._spawn_tick: dict[int, int] = {}  # own pickup id -> the tick it appeared here
         self._alive_prev: set[int] = set()
         self._gone: dict[int, int] = {}  # own pickup id -> the tick it left the board (collected here or expired)
-        self.n_col_before = 0        #: (i) [ace-phase] the re-path bursts (heads included, in recorded order), the held bursts' released presses
-        #: waiting for their shifted tick, each tracked plane's last (tick, position relative to its tower)
-        self._bursts: list[_Burst] = []
-        self._sched: list[_Item] = []
-        self._air_prev: dict[int, tuple[int, float, float]] = {}
+        self.n_col_before = 0
         self._n_actions = 0
-        self.n_phase_locked = self.n_phase_fallback = 0
         self.n_submitted = self.n_accepted = self.n_deferred = self.n_deferred_done = 0
         self.n_retried = self.n_skipped = 0
         self.n_cash_keyed = self.n_cash_set = self.n_bank_set = 0
@@ -622,9 +569,6 @@ class ProReplayPlayer:
                         it.rnd, it.roff = int(rs[j][0]), int(it.tick) - int(rs_ticks[j])
                 self._cq.append(it)
             self.n_col_ids = sum(len(k) for _t, k in self._rec_collects)
-        if self.ace_phase:
-            held = self._group_bursts(todo)
-            todo = [it for it in todo if it.idx not in held]
         self._todo = todo
 
     # ------------------------------------------------------------------------------------------------ retime
@@ -679,123 +623,6 @@ class ProReplayPlayer:
                 self.n_retimed += 1
             it.tick, it.rnd = d, None
         self._last_due = max(self._last_due, int(it.tick))
-
-    def _group_bursts(self, todo: list[_Item]) -> set[int]:
-        """(i) the re-path bursts and series of each tower; returns the input indices of the bursts after each series'
-        head (held out of the recorded-tick queue, released by :meth:`_phase`)."""
-        per: dict[int, list[_Item]] = {}
-        for it in todo:
-            a = it.action
-            k = _ref_of(a)
-            if k is not None and isinstance(a, A.TowerCommand) and a.command == "flight_path":
-                per.setdefault(k, []).append(it)
-        held: set[int] = set()
-        for k, items in per.items():
-            groups: list[list[_Item]] = []
-            for it in items:
-                if groups and it.tick - groups[-1][-1].tick <= ACE_BURST_GAP_TICKS:
-                    groups[-1].append(it)
-                else:
-                    groups.append([it])
-            prev: _Burst | None = None
-            for g in groups:
-                if prev is None or g[0].tick - prev.items[-1].tick > ACE_SERIES_GAP_TICKS:
-                    b = _Burst(k=k, items=g, tick=g[0].tick, series=_Series(), fired=g[0].tick)
-                else:
-                    b = _Burst(k=k, items=g, tick=g[0].tick, series=prev.series, prev=prev)
-                    held.update(it.idx for it in g)
-                self._bursts.append(b)
-                prev = b
-        self._bursts.sort(key=lambda b: b.items[0].idx)
-        return held
-
-    def _plane(self, obs: "Observation", k: int) -> tuple[float, float] | None:
-        """(i) the plane of the tower with placement ordinal k, relative to that tower: the own aircraft with the
-        lowest id above the tower's (``engine.subtowers.spawn_aircraft`` creates it right after its tower), within
-        three loop radii of the tower; None when the tower or the plane is not in sight."""
-        sim = self._placed.get(k)
-        if sim is None or k in self._sold:
-            return None
-        tw = None
-        best = None
-        for tv in obs.my_board.towers or ():
-            if tv.id == sim and tv.kind == "tower":
-                tw = tv
-            elif tv.kind == "aircraft" and tv.id > sim and (best is None or tv.id < best.id):
-                best = tv
-        if tw is None or best is None:
-            return None
-        rel = (float(best.x) - float(tw.x), float(best.y) - float(tw.y))
-        return rel if math.hypot(*rel) <= 400.0 else None
-
-    def _release(self, b: _Burst, t: int, at: tuple[float, float] | None, locked: bool) -> None:
-        shift = t - self._rt(b.items[0])  # (l) from its re-timed tick (the recorded one without re-timing)
-        b.fired, b.locked, b.at = t, locked, at
-        for it in b.items:
-            it.tick, it.rnd = self._rt(it) + shift, None
-        self._sched.extend(b.items)
-        self._sched.sort(key=lambda x: (x.tick, x.idx))
-        if locked:
-            self.n_phase_locked += 1
-        else:
-            self.n_phase_fallback += 1
-
-    def _phase(self, obs: "Observation", t: int) -> None:
-        """(i) the series references at their heads' recorded ticks, then the held bursts that reach their phase."""
-        planes: dict[int, tuple[tuple[float, float], tuple[float, float] | None]] = {}
-        for k in {b.k for b in self._bursts if b.prev is None and b.series.ref_pos is None or b.fired is None}:
-            rel = self._plane(obs, k)
-            if rel is None:
-                self._air_prev.pop(k, None)
-                continue
-            pv = self._air_prev.get(k)
-            vel = None
-            if pv is not None and pv[0] < t:
-                n = float(t - pv[0])
-                vel = ((rel[0] - pv[1]) / n, (rel[1] - pv[2]) / n)
-            self._air_prev[k] = (t, rel[0], rel[1])
-            planes[k] = (rel, vel)
-
-        def take_ref(b: _Burst) -> None:
-            p = planes.get(b.k)
-            if p is None or p[1] is None:
-                return
-            sp = math.hypot(*p[1])
-            if sp > 1e-6:
-                b.series.ref_pos = p[0]
-                b.series.ref_dir = (p[1][0] / sp, p[1][1] / sp)
-
-        for b in self._bursts:
-            # (l) [retime] a burst's tick is its first press's re-timed due tick (None: its round has not started)
-            bt = self._due_of(b.items[0])
-            if b.prev is None:  # a series head: its presses keep their recorded (re-timed) ticks
-                if b.series.ref_pos is None and bt is not None and t >= bt and b.at is None:
-                    take_ref(b)
-                    b.at = planes[b.k][0] if b.k in planes else (math.nan, math.nan)
-                continue
-            if b.fired is not None or b.prev.fired is None or bt is None:
-                continue
-            pf = self._rt(b.prev.items[0]) if b.prev.prev is None else b.prev.fired  # a head fires at its tick
-            earliest = max(bt - ACE_PHASE_WINDOW_TICKS, pf + (b.tick - b.prev.tick) // 2)
-            if t < earliest:
-                continue
-            ser = b.series
-            p = planes.get(b.k)
-            if ser.ref_pos is None or ser.ref_dir is None or p is None or p[1] is None:
-                if t >= bt:
-                    if ser.ref_pos is None:
-                        take_ref(b)  # no reference yet: this burst, at its recorded tick, is the reference
-                    self._release(b, t, p[0] if p is not None else None, False)
-                continue
-            (rx, ry), (vx, vy) = p
-            sp = math.hypot(vx, vy)
-            dx, dy = ser.ref_pos[0] - rx, ser.ref_pos[1] - ry
-            ux, uy = ser.ref_dir
-            if (sp > 1e-6 and math.hypot(dx, dy) <= ACE_LOCK_PX and (vx * ux + vy * uy) / sp >= ACE_LOCK_COS
-                    and -1.5 * sp <= (dx * vx + dy * vy) / sp <= 0.5 * sp):
-                self._release(b, t, (rx, ry), True)
-            elif t >= bt + ACE_PHASE_WINDOW_TICKS:
-                self._release(b, t, (rx, ry), False)
 
     # ------------------------------------------------------------------------------------------------ results
     def _match(self, r: Any) -> _Sent | None:
@@ -1052,10 +879,6 @@ class ProReplayPlayer:
         self._observe_round(obs)
         self._ingest(obs)
         t = int(obs.tick)
-        if self._bursts:
-            self._phase(obs, t)
-            while self._sched and self._sched[0].tick <= t:
-                self._reopen(self._sched.pop(0))
         while self._qi < len(self._todo) and self._ready(self._todo[self._qi], t):
             it = self._todo[self._qi]
             self._take_due(it)
@@ -1261,8 +1084,7 @@ class ProReplayPlayer:
 
     # ------------------------------------------------------------------------------------------------ report
     def stats(self) -> dict[str, Any]:
-        unplayed = (len(self._todo) - self._qi) + len(self._open) + len(self._sched) + sum(
-            len(b.items) for b in self._bursts if b.fired is None)
+        unplayed = (len(self._todo) - self._qi) + len(self._open)
         by_reason: Counter[str] = Counter()
         for key, n in self.refused_by.items():
             by_reason[key.split(":", 1)[0]] += n
@@ -1299,8 +1121,7 @@ class ProReplayPlayer:
                 "dropped": sum(self.dropped_by.values()), "dropped_by": dict(sorted(self.dropped_by.items())),
                 "refused": sum(self.refused_by.values()), "refused_by": dict(sorted(by_reason.items())),
                 "refused_by_kind": dict(sorted(self.refused_by.items())),
-                "retried": self.n_retried, "skipped": self.n_skipped, "unplayed": unplayed,
-                "phase_locked": self.n_phase_locked, "phase_fallback": self.n_phase_fallback, **wd}
+                "retried": self.n_retried, "skipped": self.n_skipped, "unplayed": unplayed, **wd}
 
     def eval_report(self) -> dict[str, Any]:
         return {"pro": {"match_id": self.match_id, "slot": self.slot, "name": self.player_name, "rank": self.rank,
