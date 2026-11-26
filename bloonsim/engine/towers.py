@@ -550,6 +550,7 @@ def apply_upgrade(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
     # [fix-farm] CTowerUpgradedEvent (CTowerManager::UpgradeTower 0x10016e870-0x10016e8a9), then FirePlacementSequence
     from bloonsim.engine.weapons import on_tower_upgraded
 
+    _end_upgrade_modifiers(side, ctx, tower)
     on_tower_upgraded(side, tower, old, new, fresh)
     _fire_placement_sequence(side, gd, ctx, tower, new)
 
@@ -579,16 +580,21 @@ def _fire_on_upgrade_target_mode(side: "SideState", gd: "GameData", ctx: "StepCo
     sequence fires; CTowerManager::UpgradeTower then fires the new one as usual (0x10016e8bb). Real trace
     btdb_20261017_030424 (Sub 664, 3/0 -> 4/0 Reactor): the Submerge slot 7 counts 2 shots that tick, the Support
     slot 5 (only in the new sequence) 1. The TowerModifier tasks this extra shot creates end with the
-    CTowerUpgradedEvent sent right after ApplyUpgrade (0x10016e8a9) when TerminateOnUserUpgrade: the trace keeps 2
-    CApplyTowerModifierTask (slots 5 and 7), not 3. INFERRED: the weapons fire with their fully upgraded
-    definition (the purchase's own WeaponUpgrades are applied after ApplyTowerUpgrade)."""
-    from bloonsim.engine import modifiers
-
-    before = {id(k) for k in side.tasks.values()} | {id(k) for k in side.pending_tasks}
+    CTowerUpgradedEvent sent right after ApplyUpgrade (0x10016e8a9) when TerminateOnUserUpgrade
+    (:func:`_end_upgrade_modifiers`): the trace keeps 2 CApplyTowerModifierTask (slots 5 and 7), not 3. INFERRED: the
+    weapons fire with their fully upgraded definition (the purchase's own WeaponUpgrades are applied after
+    ApplyTowerUpgrade)."""
     seq = old.tower_fields.get("PlacementFiringSequence", _base_raw(gd, tower, "PlacementFiringSequence", ())) or ()
     _fire_slots(side, gd, ctx, tower, new, seq)
-    created = [k for k in list(side.tasks.values()) + list(side.pending_tasks) if id(k) not in before]
-    for k in created:
+
+
+def _end_upgrade_modifiers(side: "SideState", ctx: "StepContext", tower: TowerState) -> None:
+    """``CApplyTowerModifierTask::HandleEvent(CTowerUpgradedEvent)`` @0x100399142, the event CTowerManager::UpgradeTower
+    sends after ApplyUpgrade (0x10016e8a9): every TowerModifier task whose user tower is the upgraded one and has
+    TerminateOnUserUpgrade (+0x259) removes its modifiers and terminates at once (not at its next Process)."""
+    from bloonsim.engine import modifiers
+
+    for k in list(side.tasks.values()) + list(side.pending_tasks):
         if (getattr(k, "kind", None) == "tower_modifier" and k.alive and k.source_tower == tower.id
                 and k.terminate_on_upgrade):
             modifiers.end_modifier_task(side, ctx, k)

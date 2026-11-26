@@ -185,7 +185,7 @@ def _life(gd: "GameData", type_name: str, seq: tuple[int, ...], rt: Any, tf: Any
     sets_mode = bool(seq) and _upgrade_sets_target_mode(gd, SimpleNamespace(type_name=type_name, upgrade_seq=tuple(seq)),
                                                          seq[-1])
     # [pkg3] an upgrade-set target mode on a tower with TowerModifier tasks is native (fs_actions.cpp apply_upgrade ->
-    # fs_modifiers.cpp end_upgrade_shot_modifiers: the extra shot's TerminateOnUserUpgrade modifiers end at once)
+    # fs_modifiers.cpp end_upgrade_modifiers: the tower's TerminateOnUserUpgrade modifiers end at the upgrade event)
     if td is not None and bool(getattr(td, "can_be_overlapped", False)):
         reasons.append("CanBeOverlapped")
     tower = SimpleNamespace(type_name=type_name, upgrade_seq=tuple(seq))

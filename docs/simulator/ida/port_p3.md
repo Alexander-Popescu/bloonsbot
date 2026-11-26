@@ -101,3 +101,45 @@ a key, and to what). "Equal" = the sim produces the same game state for every va
   file), force positions / ApplyToTarget / AppliedToTower / FollowTarget on an Effect with sub-tasks (none in the
   data, per the effect_with_tasks note). Open: an Effect with sub-tasks, no SpriteFile and an Audio key terminates on
   its first Process in the game; the sim reports `Effect:animation_end` for it when it also has no Duration.
+
+## CApplyTowerModifierTask
+
+- HandleEvent(CTowerUpgradedEvent) @0x100399142 (64): the upgraded tower is the user tower (+0xe8) and +0x259
+  (TerminateOnUserUpgrade) -> RemoveAllModifiers and Terminate at once. CTowerManager::UpgradeTower sends the event
+  after ApplyUpgrade (0x10016e8a9) and before FirePlacementSequence. Changed: the sim ended such a task at the event
+  only when the upgrade's extra target-mode shot had just created it, every other one at its next Process
+  (`_source_valid`), so the upgraded tower's other towers kept the modifier through the towers pass of that tick.
+  Now `engine/towers._end_upgrade_modifiers` (called in `apply_upgrade` at the event) and `fs_modifiers.cpp
+  end_upgrade_modifiers` (called in `fs_actions.cpp` apply_upgrade before `on_tower_upgraded`) end every live and
+  pending TowerModifier task of the tower with TerminateOnUserUpgrade; the created-by-the-extra-shot filter is gone
+  (it was a subset). 6.24 data: CrowsNest, MonkeySubSubmerge, MonkeySubSupport, MonkeyVillage.
+- RemoveAllModifiers @0x100399182 (339): per affected tower (map +0x3d0): a stack modifier (+0x390 != 0) removes its
+  (level, id) entries and sends CTowerModifierApplied; else (aura) the tower and its +0x128 children get the
+  recombine flag +0x210. Sim `end_modifier_task` (instances removed / `mark_all_dirty` for auras). Equal.
+- RemoveModifiers @0x100399520 (302): the same for one tower, then its map entry erased. Equal (`end_modifier_task`
+  per target, the aura recombine).
+- Recombine @0x100398ba6 (65): recombine flag on the tower and its children. Equal (`modifiers_dirty`).
+- IsInRange @0x1003993b4 (363): the user tower with +0x248 (ApplyToUserTower) -> true; Area rect (+0x258): `|dx| <=
+  w * 0.5f` and `|dy| <= h * 0.5f`; else `r * r >= d2` in float32 with r = the task's modified Range (vt+0x28 of the
+  snapshot stack on +0x24c). Sim `_targets_in_range(inclusive=True)` for the spawned re-test; no 6.24 file sets
+  Area. Equal.
+- Clone @0x1003983e0 (198): copy, RoundDuration end round. Equal (`powers_economy.attach_round_duration`).
+
+## Not done: CApplyTowerModifierTask (read whole, not ported)
+
+- HandleEvent(CTowerSpawnedEvent) @0x10039931e (149): not the user tower, task live, user tower functionally
+  enabled; an aircraft is range-tested at its parent (+0x428) but filtered and modified itself; IsInRange and the
+  filter -> RemoveModifiers + AddModifier. Sim `process_tower_modifier_task` (`modify_new_towers`): new towers at the
+  task's next Process, candidates exclude aircraft (their aircraft children added unfiltered). The ModifyNewlySpawned
+  TowerModifiers of 6.24 data (default true is overridden to false by every power but SuperMonkeyFanClub, the eco
+  powers and PriceGouge): not compared further in this pass. Open.
+- HandleEvent(CTowerRemovedEvent) @0x100399660 (211): the user tower removed -> RemoveAll + Terminate unless +0x3ed
+  and (Duration > 0 or RoundDuration > 0); the removed tower leaves the map; an empty map with +0x3e9 -> RemoveAll +
+  Terminate. HandleEvent(CTowerMovedEvent) @0x100399746 (240): ModifyMovingTowers (+0x24a), user enabled: a moved
+  tower in range and passing the filter gains the modifier if absent, else loses it. HandleEvent(CTowerModifierApplied)
+  @0x100399848 (1020): non-Area task, the event's tower is the user tower: re-snapshot its stack; a larger modified
+  range adds the modifier to the towers now in range (GetTowersInRange with the filter), a smaller one removes it
+  from those out of range. FireSubTasks @0x100398f36 (486): +0x3e8 -> sub-tasks fired at the given point with no bloon
+  and direction 1.0, kept in +0x400. Sim: the removal,
+  moving-tower (`powers_sabotage.py`) and end-round paths exist; the range re-test on the user tower's modifier change
+  (CTowerModifierApplied) has no sim counterpart. Read, not ported in this pass: open.

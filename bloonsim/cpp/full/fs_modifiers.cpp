@@ -185,14 +185,14 @@ static void end_modifier_task(Ctx& c, Side& side, Task& task) {
     }
 }
 
-// [pkg3] engine.towers._fire_on_upgrade_target_mode (B-10): the TowerModifier tasks the extra placement shot of an
-// upgrade-set target mode created (ids >= first_id) with TerminateOnUserUpgrade end at once (CTowerUpgradedEvent
-// right after ApplyUpgrade); live tasks first, then pending ones, like the Python created list
-void end_upgrade_shot_modifiers(Ctx& c, Side& side, i64 tower_id, i64 first_id) {
+// engine.towers._end_upgrade_modifiers: CApplyTowerModifierTask::HandleEvent(CTowerUpgradedEvent) @0x100399142, the
+// event sent by CTowerManager::UpgradeTower after ApplyUpgrade: every TowerModifier task of the upgraded user tower with
+// TerminateOnUserUpgrade (+0x259) removes its modifiers and terminates at once; live tasks first, then pending ones
+void end_upgrade_modifiers(Ctx& c, Side& side, i64 tower_id) {
     auto one = [&](Task& k) {
         if (k.kind != TK_TOWER_MODIFIER || !k.alive) return;
         const ModTask& m = *k.m;
-        if (m.id >= first_id && m.has_src && m.source_tower == tower_id && m.term_upg) end_modifier_task(c, side, k);
+        if (m.has_src && m.source_tower == tower_id && m.term_upg) end_modifier_task(c, side, k);
     };
     for (auto& k : side.tasks) one(k);
     for (auto& k : side.pending_tasks) one(k);
