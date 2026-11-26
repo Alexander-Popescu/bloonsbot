@@ -15,17 +15,21 @@ the first call the cash covers it (an item refused is issued again; one with no 
 * ``{"round": R, "upgrade": i, "path": p}``: one tier on path p (0 or 1) of the i-th tower this script placed (0:
   the first).
 
-``sends``: each item fired once, from the start of its round:
+``sends``: each item fired once, from ``at`` ticks (default 0) into its round:
 
 * ``{"round": R, "send": S, "n": k, "camo": false, "regrow": false}``: k sends of set S;
-* ``{"round": R, "all_in": true}``: of the rows of ``react.rushes`` for the cash then (each one set, as many as the
-  cash buys and the queue lets out, its Bloon Boost last when that power is in the loadout and ready), the one with
-  most RBE (ties: the cheaper).
+* ``{"round": R, "all_in": true, "share": f, "camo": c, "regrow": g}``: a budget of the share f (default 1) of the
+  cash then, spent as a mixed schedule over every set the game sells now (``match.sends.quote``: unlocked, the
+  modifiers allowed, the price inside the budget; Lead and the MOAB class included) with camo c and regrow g (left
+  out: false; camo and regrow raise a set's price, not its RBE): at every call, while the queue has room, the densest set the budget left and
+  the cash pay (most dollars per queue-second: cost / (quantity x interval), the seconds its wave holds the queue's
+  head, as the plan search's test rush), slower ones only when it does not pay; when the budget left pays no set,
+  Bloon Boost (when that power is in the loadout and ready) and the all-in ends.
 
-``eco``: ``{"send": S or "auto", "above": X, "from": R0, "to": R1}``: in rounds R0 (default 1) to R1 (default
-99), while no ``sends`` item and no build item due is waiting, one send of S (``auto``: ``plan.eco_set``) at every
-call the queue has room and the cash after it stays above X (default 0). ``stats()`` notes every all-in (its
-actions, RBE, cost and the cash) or that no rush row was found.
+``eco``: ``{"send": S or "auto", "above": X, "from": R0, "to": R1}``, or a list of them (the first whose rounds hold
+the current one counts): in rounds R0 (default 1) to R1 (default 99), while no ``sends`` item, no all-in and no build
+item due is waiting, one send of S (``auto``: ``plan.eco_set``) at every call the queue has room and the cash after it
+stays above X (default 0). ``stats()`` notes every all-in (its budget and the sends it made).
 
 Sends go out as the queue takes them (its room counted with our sends on their way) and while the cash, less the
 cost of our actions on their way, pays them; a refused send is not issued again.
@@ -55,13 +59,15 @@ class ScriptPlayer:
         self.wait: Any = None  # the build item's action on its way
         self.fired: set[int] = set()  # the sends items done
         self.stream: list[Any] = []  # sends (and a Bloon Boost) waiting for the queue
+        self.rush: dict[str, Any] | None = None  # the all-in under way
         self.flight: list[Any] = []  # our actions with no result yet
         self.placed: list[int] = []  # the ids of our placed towers, in build order
         self.notes: list[str] = []
 
     def stats(self) -> dict[str, Any]:
         return {"build_done": self.i, "placed": list(self.placed), "sends_fired": sorted(self.fired),
-                "stream_left": len(self.stream), "notes": self.notes[-20:]}
+                "stream_left": len(self.stream), "rush_left": None if self.rush is None else round(self.rush["left"]),
+                "rush_sent": None if self.rush is None else dict(self.rush["sent"]), "notes": self.notes[-20:]}
 
     def _build(self, st: Any, me: int, it: Mapping[str, Any]) -> Any:
         from bloonsim.decision_core import plan as P
@@ -90,7 +96,9 @@ class ScriptPlayer:
     def act(self, obs: Any) -> list[Any]:
         from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
-        from bloonsim.match.actions import SendBloons
+        from bloonsim.lab.answers import power_refused_now
+        from bloonsim.match.actions import ActivatePower, SendBloons
+        from bloonsim.match.sends import quote
 
         st, me, gd = self.view.state, self.index, self.gd
         for r in getattr(obs, "action_results", None) or ():
@@ -120,18 +128,22 @@ class ScriptPlayer:
                 self.wait, cash = a, cash - cost(a)
             break
         for k, it in enumerate(self.spec.get("sends") or ()):
-            if k in self.fired or rnd < int(it.get("round", 0)):
+            if k in self.fired or (rnd, P.clock(st)[1]) < (int(it.get("round", 0)), int(it.get("at", 0))):
                 continue
             self.fired.add(k)
             if it.get("all_in"):
-                rows = R.rushes(st, me, gd, max(0.0, cash))
-                if rows:
-                    best = max(rows, key=lambda x: (x[1], -x[2]))
-                    self.stream += best[3]
-                    self.notes.append(f"r{rnd} all-in: {len(best[3])} actions, rbe {best[1]:.0f}, cost {best[2]:.0f}, "
-                                      f"cash {cash:.0f}")
-                else:
-                    self.notes.append(f"r{rnd} all-in: no rush row for cash {cash:.0f}")
+                budget, c, g = max(0.0, cash) * float(it.get("share", 1.0)), bool(it.get("camo")), bool(it.get("regrow"))
+                dens = []
+                for s in gd.sends:
+                    q = quote(st, gd, me, s.name, c, g)
+                    if q.unlocked and q.modifiers_allowed and 0 < float(q.cost) <= budget:
+                        dens.append((float(q.cost) / max(1e-9, int(s.quantity) * float(s.interval)),
+                                     SendBloons(s.name, camo=c, regrow=g)))
+                order = [a for _d, a in sorted(dens, key=lambda v: -v[0])]
+                boost = ActivatePower(R.BLOON_BOOST) if power_refused_now(st, gd, me, R.BLOON_BOOST) is None else None
+                self.rush = {"round": rnd, "budget": budget, "left": budget, "order": order, "boost": boost, "sent": {}}
+                if not order:
+                    self.notes.append(f"r{rnd} all-in: no rush row for ${budget:.0f}")
             else:
                 a = SendBloons(str(it["send"]), camo=bool(it.get("camo")), regrow=bool(it.get("regrow")))
                 self.stream += [a] * int(it.get("n", 1))
@@ -142,9 +154,29 @@ class ScriptPlayer:
             a = self.stream.pop(0)
             out.append(a)
             cash, room = cash - c, room - (type(a).__name__ == "SendBloons")
-        eco = self.spec.get("eco")
+        rush = self.rush
+        while rush is not None and room > 0:  # the all-in: the densest set paid, else a slower one
+            a = next((a for a in rush["order"] if cost(a) <= min(rush["left"], cash)), None)
+            if a is None:
+                break
+            c = cost(a)
+            out.append(a)
+            cash, room, rush["left"] = cash - c, room - 1, rush["left"] - c
+            k = f"{a.bloonset}{' camo' * a.camo}{' regrow' * a.regrow}"
+            rush["sent"][k] = rush["sent"].get(k, 0) + 1
+        if rush is not None and all(cost(a) > rush["left"] for a in rush["order"]):  # the budget pays no set: done
+            if rush["boost"] is not None:
+                out.append(rush["boost"])
+            self.notes.append(f"r{rush['round']} all-in ${rush['budget']:.0f}: "
+                              + (", ".join(f"{n}x {k}" for k, n in rush["sent"].items()) or "no send")
+                              + f", ${rush['budget'] - rush['left']:.0f} sent by r{rnd}"
+                              + (", Bloon Boost" if rush["boost"] is not None else ""))
+            self.rush = None
+        ecos = self.spec.get("eco") or []
+        eco = next((e for e in (ecos if isinstance(ecos, list) else [ecos])
+                    if int(e.get("from", 1)) <= rnd <= int(e.get("to", 99))), None)
         due = self.i < len(build) and rnd >= int(build[self.i].get("round", 0))  # a build item waiting for cash
-        if eco and not self.stream and not due and room > 0 and int(eco.get("from", 1)) <= rnd <= int(eco.get("to", 99)):
+        if eco and not self.stream and self.rush is None and not due and room > 0:
             name = P.eco_set(st, me, gd) if eco.get("send", "auto") == "auto" else str(eco["send"])
             if name is not None and cash - cost(SendBloons(name)) > float(eco.get("above", 0)):
                 out.append(SendBloons(name))
