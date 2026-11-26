@@ -9,33 +9,35 @@ first decision the cash covers it; ``defence`` (a tower at a spot, a tower tier)
 by the start of round r (bought from the start of round r-1, before economy), an item without one is bought by the
 reaction when its hold fork fails, list items first. Never a sale, a boost or a power.
 
-The value of a plan for the search of round K (:meth:`Game.value`): three continuous games from the match's start
-to the end of round K+2, the plan executed by ``react.run`` (the live rules, and the live reaction on every think;
-every power of ours set as spent), each scored by ``plan.score``: its economy the mean of ``plan.economy`` (from
-the ticks into the round) at round K+2's start, every think period after it and the game's end (cash counts as
-cash until spent; a purchase counts from the tick it lands), its lives and levels (dead below everything, every
-life past ``plan.spare`` of the game's starting lives before any economy) those of its end. A game ends when round
-K+2 is over and his sent bloons are gone or have leaked, the bot reacting to the last tick. In each round he is the
-eco peer (each round's :meth:`Game.eco_step`, what his defence leaves); in round
-K+2 the games part: (1) the stream; (2) a rush at the round's start; (3) a rush at half the round (the peer's
-length of it, :meth:`Game.peer`), no eco of his in round K+2 in either. The rush: of ``react.rushes`` for the cash
-of the saver at the rush tick (he in a game of his own against the plan, no eco, his real lives under the bot's
-own lives rule: his cash at round K+2's start,
-plus the income paid by the rush tick), added to his cash at the rush, chosen per plan and rush game on the plan's
-own board
-at the rush tick (:meth:`Game.rush`): two candidates, the set whose whole stream, as the queue takes it, takes most
-lives from the towers standing then alone, and the set whose sends the queue takes for most dollars (ties: most
-RBE); each is played (once when they are the same set) and the game that ends worse for us by ``plan.score``
-counts. His actions in each game are submitted at the ticks his queue takes them
-(:meth:`Game.queue`, on the game's own board at the round's start); games with the same schedule are played once.
-The plan's value: the fewest lives left of the three games (``plan.score``'s order), then the mean of their
-economies; dead in one: dead.
+The value of a plan for the search of round K (:meth:`Game.value`): three continuous games to the end of round
+K+2, the plan executed by ``react.run`` (the live rules, and the live reaction on every think; every power of ours
+set as spent), from one common start (:meth:`Game.lead`: the plan played to round K+2's start; round K = 1 from the
+match's start, round K > 1 from a copy of ``Game.lead0``, the prefix played once to round K's start in
+:meth:`Game.setup`), each scored by ``plan.score``: its economy the mean of ``plan.economy`` (from the ticks into
+the round) at round K+2's start, every think period after it and the game's end (cash counts as cash until spent; a
+purchase counts from the tick it lands), its lives and levels (dead below everything, every life past
+``plan.spare`` of the game's starting lives before any economy) those of its end. A game ends when round K+2 is
+over and his sent bloons are gone or have leaked, the bot reacting to the last tick. In each round he is the eco
+peer (each round's :meth:`Game.eco_step`, what his defence leaves); in round K+2 the games part: (1) the stream;
+(2) a rush at the round's start; (3) a rush at half the round (the peer's length of it, :meth:`Game.peer`), no eco
+of his in round K+2 in either. The rush budget: the saver's cash at round K+2's start plus his income paid by the
+rush tick (:meth:`Game.saver`: he in a game of his own against the plan, no eco, his real lives under the bot's
+own lives rule; round K > 1 from a copy of ``Game.saver0``, played once in :meth:`Game.setup`), added to his cash at
+the rush. The rush is chosen per plan and rush game on the plan's own board at the rush tick (:meth:`Game.rush`):
+per row of ``react.rushes`` (one set a row) as many sends of its set as the budget pays, then the row's Bloon
+Boost, scheduled by :meth:`Game.queue` on a copy of that board (each action submitted every tick until the engine
+takes it, to the peer's round K+2 length into the round) and forked on the towers standing then alone. Two
+candidates: A, the row whose stream takes most lives in its fork (ties: most sends taken); B, the row whose taken
+sends cost most (ties: most RBE taken), only when it is not A's row. Each is played from the rush tick, its actions
+submitted at their scheduled ticks into the round, and the game that ends worse for us by ``plan.score`` counts; a
+(rush tick, schedule) is played once in a value. The plan's value: the fewest lives left of the three games
+(``plan.score``'s order), then the mean of their economies; dead in one: dead.
 
 The search (:func:`search`). Fixed are the round K-1 result's items bought by round K's start in its value game
 (first in their list, in order); every other item is free. (1) Enumerated plans (:func:`candidates`): after the fixed
 items, every economy of ``N_MOVES`` moves, each the next farm at its first free spot, the next path-0 tier of the
-first farm of the list that has one, or an eco item (merged into an eco item it follows), a sequence with an
-impossible move left out; each with every defence opening (none, or a tower of each defence type at its first free
+first farm of the list whose path 0 is under 4 and whose lower path after the tier is at most 2, or an eco item
+(merged into a free eco item it follows), a sequence with an impossible move left out; each with every defence opening (none, or a tower of each defence type at its first free
 spot by round K+1 or by round K+2: due from round K's or round K+1's start). They and the round K-1 result (fixed
 items first) are valued; with ``search-one --seed``, in place of the enumeration, another map side's result
 moved here (:func:`seeded`, after the fixed items: :func:`after_base`). The spot pass (:func:`search`) on the best of them: each free defence tower in turn
@@ -45,13 +47,16 @@ type's first spot (``Game.pref``), and the enumeration's best ``N_TOP`` are valu
 after that a layer keeps the best ``WIDTH`` and the best of each defence timing (the round of the first free
 defence item with a round, or none) not among them. A node's children insert one item at any place after the fixed items
 of its list (a tier: after its tower's items) or remove one free item (an eco item, or a tower's last item): in
-``economy`` the next farm at the first free farm spot, each open farm tier, eco to each of ``ECO_STEPS`` more income
-(merged into a free eco item it follows); in ``defence`` each tower type at its first free
-spot and each open tier of a tower of the list, each without a round, by round K+1 and by round K+2. It stops at
-the first layer whose best beats the best valued before it by less than ``MIN_GAIN``, or when no node has fewer than ``MAX_ITEMS``
-items; the spot pass then runs once more on the best plan. Two plans with the same lists are one node. A node
-costs three games
-from the match's start (no state is cached).
+``economy`` the next farm at the first free farm spot, each open farm tier (a path's next tier when after it the
+higher path is at most 4 and the lower at most 2), eco to each of ``ECO_STEPS`` more income than the highest eco
+target before it (merged into a free eco item it follows); in ``defence`` each tower type at its first free spot
+and each open tier of a tower of the list, each without a round, by round K+1 and by round K+2. An economy child
+with an eco item whose target is at or below the highest eco target before it in its list (the fixed items
+counted) is dropped. It stops at the first layer whose best beats the best valued before it by less than
+``MIN_GAIN``, or when no node has fewer than ``MAX_ITEMS`` items; the spot pass then runs once more on the best
+plan. Two plans with the same lists are one node. A node costs the common start from round K's start to round K+2's
+(K = 1: from the match's start), the saver's game over the same rounds and the three games (a rush game twice when
+its candidates differ).
 """
 
 from __future__ import annotations
@@ -347,7 +352,7 @@ class Game:
         stream taken by the queue from now to the round's end (:meth:`queue`), its Bloon Boost after. Candidate A:
         the stream that takes most lives from the towers standing on ``b`` alone to its end (ties: most sends
         taken); candidate B: the stream whose sends the queue takes for most dollars (ties: most RBE). (words,
-        every candidate in them; A, and B unless it is A's set: tag, schedule (ticks into the round), words, sends
+        every candidate in them; A, and B unless it is A's row: tag, schedule (ticks into the round), words, sends
         taken, dollars taken, lives on the standing board.)"""
         from bloonsim.decision_core import plan as P
         from bloonsim.decision_core import react as R
@@ -589,7 +594,8 @@ def eco_item(g: Game, eco: tuple, j: int, step: float = ECO_STEPS[0]) -> tuple:
 
 def candidates(g: Game) -> list[Plan]:
     """The enumerated plans (module docstring): after the fixed items, every economy of ``N_MOVES`` moves F (the
-    next farm at its first free spot), T (the next path-0 tier of the first farm of the list that has one), E (an
+    next farm at its first free spot), T (the next path-0 tier of the first farm of the list whose path 0 is under 4
+    and whose lower path after the tier is at most 2), E (an
     eco item, :func:`eco_item`), a sequence with an impossible move left out; each with every defence opening: none,
     or a tower of each defence type at its first free spot by round K+1 or by round K+2."""
     import itertools
