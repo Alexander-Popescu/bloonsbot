@@ -324,6 +324,9 @@ def _rotate_to_face_target(side: "SideState", tower: "TowerState", ws: "WeaponSt
     b = side.bloons
     if r is None or not bool(b.alive[r]) or bool(b.popped[r]):
         return
+    # RotateToFaceTarget stores +0xd0 = bloon GetXY - tower GetXY (float32), the vector CWeapon::Fire @0x10036db8e
+    # passes to the root tasks when the weapon has no target (+0xc8 null) at the shot
+    ws.private["aim_dir"] = (f32(float(b.x[r]) - tower.x), f32(float(b.y[r]) - tower.y))
     if tower.kind == "aircraft":
         # [RE-AIR] CONFIRMED @0x10036cf54-0x10036cfcc: rot = RadToDeg(atan2(dy, dx) wrapped to [0, 2pi)) + 90 in
         # float32 (kept exactly for aircraft, whose rotation feeds ForwardFiring and UpdateRotationToTarget)
@@ -776,6 +779,11 @@ def fire(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerSta
     elif target_point is not None:
         # [verify1] CWeapon::Fire 0x10036e019-0x10036e024: the vector handed to the root tasks = target - launch pos
         tctx.extra["dir"] = (f32(target_point[0] - origin[0]), f32(target_point[1] - origin[1]), ws.aim_angle)
+    else:
+        # CWeapon::Fire @0x10036db8e with no target (+0xc8 null): the vector is +0xd0 (RotateToFaceTarget's last
+        # bloon - tower, ctor (0, -1))
+        dx, dy = ws.private.get("aim_dir", _INITIAL_AIM_DIR)
+        tctx.extra["dir"] = (dx, dy, ws.aim_angle)
     disabled = set(disabled_root_tasks(ws, spec))
     for i, task in enumerate(spec.tasks):
         if i in disabled:

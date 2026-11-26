@@ -126,6 +126,8 @@ FS_SPLIT static void rotate_to_face_target(Side& side, Tower& t, WeaponSt& ws, c
     i64 r = target_row(b, ws);  // [C10-5] = b.row_of(ws.target)
     if (r < 0 || !b.alive[r] || b.popped[r]) return;
     double bx = (double)b.x[r], by = (double)b.y[r];
+    // +0xd0 = bloon GetXY - tower GetXY (float32): CWeapon::Fire passes it when the weapon has no target at the shot
+    dset(ws.priv, K2::aim_dir, Val::tuple({Val::fl(f32(bx - t.x)), Val::fl(f32(by - t.y))}));
     if (air) {  // [RE-AIR] the f32 game angle only (aircraft.set_rotation): fs_aircraft.cpp
         air_set_rotation(t, angle_from_dir(f32(bx - t.x), f32(by - t.y)));
         return;
@@ -436,6 +438,16 @@ void fire(Ctx& c, Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w, bool 
         // [verify1] CWeapon::Fire 0x10036e019-0x10036e024: the vector handed to the root tasks = target - launch pos
         base.has_dir = true;
         base.dir_x = f32(tpx - ox); base.dir_y = f32(tpy - oy); base.dir_h = aim;
+    } else {
+        // CWeapon::Fire @0x10036db8e with no target: +0xd0 (RotateToFaceTarget's last bloon - tower, ctor (0, -1))
+        double dx = 0.0, dy = -1.0;
+        const Val* ad = dget(ws.priv, K2::aim_dir);
+        if (ad && (ad->t == Val::TUPLE || ad->t == Val::LIST) && ad->l.size() == 2) {
+            dx = val_num(&ad->l[0], 0.0);
+            dy = val_num(&ad->l[1], -1.0);
+        }
+        base.has_dir = true;
+        base.dir_x = dx; base.dir_y = dy; base.dir_h = aim;
     }
     i64 tid = t.id, slot = ws.slot;
     // disabled_root_tasks, taken once before the loop (weapons.fire): [C8-5] the runtime set when present, else the
