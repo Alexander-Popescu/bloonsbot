@@ -645,6 +645,10 @@ def survey_trace(path):
                 cur["towers"][s].update(tw)
                 for i, v in tw.items():
                     cur["tiers0"][s].setdefault(i, v[1])
+                for t_ in fr.towers:  # a hand-aimed tower whose manual target moves: re-aimed (input) in the window
+                    if "manual_x" in t_ and t_["manual_x"] == t_["manual_x"] and cur["aim0"][s].setdefault(t_["id"], (t_["manual_x"], t_["manual_y"])) != (
+                            t_["manual_x"], t_["manual_y"]):
+                        cur["reaimed"][s].add(t_["id"])
                 cur["now"][s] = set(tw)
                 cur["powers"].add((s, tuple((p["key"], p["uses"]) for p in fr.powers)))
                 cur["sim"][s].append((snap.tick, *_sim_tick(m.state, s, gd, cur["inv"][s])))
@@ -669,8 +673,8 @@ def survey_trace(path):
                     fld = (rl[-1][1:3] if rl else None, sl[-1][1:3] if sl else None)
                     for own, tw in cur["towers"][s].items():
                         if (own not in cur["inv"][s].values() or own not in cur["now"].get(s, ())
-                                or cur["tiers0"][s][own] != tw[1]):
-                            continue  # placed, upgraded or sold inside the window: the sim, with no input, has not
+                                or cur["tiers0"][s][own] != tw[1] or own in cur["reaimed"][s]):
+                            continue  # placed, upgraded, sold or re-aimed inside the window: the sim, with no input, has not
                         r, x = R.get(own, {}), Sx.get(own, {})
                         par = cur["towers"][s].get(int(tw[0].split()[-1])) if tw[1] is None else None
                         rows.append({"trace": Path(path).name, "slot": s, "at": cur["at"], "tower": own,
@@ -687,7 +691,8 @@ def survey_trace(path):
                 f = _fork(imp)
                 cur = {"at": snap.tick, "m": Match.from_state(f, gd), "inv": {s: _inv(imp, s) for s in (0, 1)},
                        "real": defaultdict(list), "sim": defaultdict(list), "towers": defaultdict(dict),
-                       "tiers0": defaultdict(dict), "now": {}, "powers": set(),
+                       "tiers0": defaultdict(dict), "now": {}, "powers": set(), "aim0": defaultdict(dict),
+                       "reaimed": defaultdict(set),
                        "ban": defaultdict(lambda: defaultdict(lambda: [0, 0.0])), "ban_seen": {
                            (lab, s): {c.id for c in cs} for s in (0, 1) for lab, cs in (
                                ("r", [c for c, _b in imp.pickups[s].values()]),
@@ -886,7 +891,7 @@ def main():
         return
     ctx = LiveContext.from_trace_context(tc)
     imp = Importer(ctx)
-    real, towers, roots, shots0, rws, sws, rair, sair = [], {}, defaultdict(list), {}, [], [], {}, {}
+    real, towers, roots, shots0, rws, sws, rair, sair, aims = [], {}, defaultdict(list), {}, [], [], {}, {}, []
     seen, qprev, prev_alive = set(), None, {}
     drop, ptrs = None, set()  # --power: a placed power's drop point (the cast frame's new owner-less pile)
     for snap in snapshots_of(tr.frames()):
@@ -913,6 +918,11 @@ def main():
             for i, v in tw.items():
                 shots0.setdefault(i, v[3])
             rws.append((snap.tick, _real_weapons(fr)))
+            for t_ in fr.towers if a.detail is not None else ():  # the detail tower's manual target when it moves
+                if t_["id"] == a.detail and "manual_x" in t_:
+                    p_ = (round(float(t_["manual_x"]), 1), round(float(t_["manual_y"]), 1))
+                    if not aims or aims[-1][1] != p_:
+                        aims.append((snap.tick, p_))
             if snap.tick - a.at in BL_AT:
                 rair[snap.tick] = {x["id"]: imp.ctx.xy(a.slot, float(x["x"]), float(x["y"]))
                                    for x in fr.aircraft or () if not x["removed"]}
@@ -1012,6 +1022,7 @@ def main():
             print(f"  {lab} projectiles of tower {a.detail} (first, last, pierce first..last, pops, child-same):",
                   [(q["first"], q["last"], f"{q['pierce0']}..{q['pierce']}", len(q["pops"]), q["child_same"])
                    for q in PP.values() if q["owner"] == a.detail])
+        print(f"  real manual target of tower {a.detail} (tick, game x y; each change):", aims[:40])
     real0 = (a.at, *_real_tick(fr_at, tr)[:3])
     print("  sim hit rings seeded at the fork (projectile hit id: bloons):", {k: sorted(v) for k, v in seeded.items()})
     for lab, (_, lay0, PP) in (("real", analyse([real0] + real[:2], towers, radius, rbe)),
