@@ -14,7 +14,10 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then
    * **an opening to kill** (on a think in which our side holds as it is; a candidate is forked only when what
      its last fork found can have changed, :meth:`PlanPlayer._kill`): a send our cash and our sales pay, forked
      on his side with the round's own bloons, against the board he has after spending all he has on defence and
-     against his own strongest rush at us, with a margin (:func:`~.react.kill`).
+     against his own strongest rush at us, with a margin (:func:`~.react.kill`). Live (:func:`make_plan_player`)
+     this search runs as a :class:`KillJob` beside the decider on a copy of the think's state, one at a time; the
+     think that finds it finished takes its kill only when it is at most :data:`KILL_STALE_TICKS` old and
+     ``react.kill_holds`` passes it on the state then (:meth:`PlanPlayer._kill_live`). Elsewhere it runs in the think;
    A trigger's reaction: the first of the plan's own defence steps that holds; else of the answers that hold,
    the one with fewest lives past ``plan.past``'s bar, then back on the plan soonest (:func:`~.react.defend`); or
    the kill's sales and sends;
@@ -50,6 +53,9 @@ URGENT_TICKS = R.DELAY_TICKS + 6
 #: the verification bound; ``tools/live_measure.py late``: every live placement and upgrade landed before its last
 #: input was done) is decided again at the next decision
 RETRY_TICKS = 240
+#: live: a kill found by a :class:`KillJob` started more than this many ticks before the think that takes it is
+#: dropped unchecked
+KILL_STALE_TICKS = 240
 #: the kinds whose effect :meth:`PlanPlayer._landed` reads on the board: accepted / ok, they stay pending until it
 #: does or :data:`RETRY_TICKS` pass after that result
 LANDED_KINDS = ("PlaceTower", "UpgradeTower", "SellTower", "ActivatePower")
@@ -136,6 +142,44 @@ class _SinkLog:
             close()
 
 
+class KillJob:
+    """Live: one search for a new kill at a time (``PlanPlayer._kill`` on a copy of the think's state) on a thread
+    of its own, so the decider's thinks never wait for it. The engine runs one fork at a time across threads
+    (``cpp/full/fullsim.cpp`` ``g_engine_mx``, taken per chunk of at most 4096 ticks with the GIL released), so a
+    defence fork waits at most the job's chunk in flight. Counts: jobs started, finished, kills dropped as stale,
+    kills re-checked and passed / failed."""
+
+    def __init__(self) -> None:
+        self.thread: Any = None
+        self.out: tuple | None = None  # the finished job's (start tick, ``_kill``'s result, its rows), taken once
+        self.started = self.finished = self.stale = self.passed = self.failed = self.errors = 0
+
+    def busy(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
+    def take(self) -> tuple | None:
+        out, self.out = self.out, None
+        return out
+
+    def start(self, fn: Callable[[], tuple]) -> None:
+        import threading
+
+        def go() -> None:
+            try:
+                self.out = fn()
+            except Exception:  # noqa: BLE001 - a failed search is no kill; counted
+                self.errors += 1
+            self.finished += 1
+
+        self.started += 1
+        self.thread = threading.Thread(target=go, name="PlanPlayer-kill", daemon=True)
+        self.thread.start()
+
+    def report(self) -> dict[str, int]:
+        return {"started": self.started, "finished": self.finished, "stale": self.stale, "passed": self.passed,
+                "failed": self.failed, "errors": self.errors}
+
+
 class PlanPlayer:
     """Module docstring; the ``Player`` protocol (``players/base.py``) plus the ``LivePlayer`` hooks
     (``bind_match``, ``warm_up``, ``act(obs, urgent=)``). ``towers``: our loadout; ``log_sink``: the decision log
@@ -162,6 +206,9 @@ class PlanPlayer:
         self.view: Any = None
         self.index: int | None = None
         self.info: Any = None
+        #: live (:func:`make_plan_player`): the search for a new kill runs as a :class:`KillJob` beside the decider;
+        #: None (every caller without the live loop): inline in the think
+        self.kill_job: KillJob | None = None
         self._reset_match()
         self._new_match()
 
@@ -610,7 +657,7 @@ class PlanPlayer:
         f0 = self.kill_forks
         # our side holds as it is, and no kill was called off this round
         if len(rows) == 1 and not self._stream and not self._pending and P.clock(st)[0] != self._off_round:
-            k = self._kill(st, me, tick)
+            k = self._kill(st, me, tick, self._kill_rows) if self.kill_job is None else self._kill_live(st, me, tick)
             if k is not None:
                 self.kills += 1
                 acts, self._stream = list(k[0]), list(k[1])
@@ -625,23 +672,47 @@ class PlanPlayer:
         self.kill_think_s[k] = max(self.kill_think_s[k], round(dt, 3))
         return acts
 
-    def _kill(self, st: Any, me: int, tick: int) -> tuple | None:
-        """The kill check of this think: (our sales, the stream) of a guaranteed kill (``react.kill``). A candidate
-        is forked only when what its last fork found (:attr:`_kill_seen`) can have changed (``react._open``), so
-        most thinks fork nothing. When the stream does the damage only started later (the check's wait), every
-        candidate is forked again at that tick."""
+    def _kill(self, st: Any, me: int, tick: int, rows: list) -> tuple | None:
+        """The kill check of this think: (our sales, the stream) of a guaranteed kill (``react.kill``; its rows in
+        ``rows``). A candidate is forked only when what its last fork found (:attr:`_kill_seen`) can have changed
+        (``react._open``), so most thinks fork nothing. When the stream does the damage only started later (the
+        check's wait), every candidate is forked again at that tick."""
         due = self._kill_at is not None and tick >= self._kill_at
         if due:
             self._kill_at = None
             self._kill_seen.clear()
-        f0 = R.FORKS[0]
-        k = R.kill(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, self._kill_seen,
+        f0 = R.forks_here()
+        k = R.kill(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), rows, self._kill_seen,
                    self.his_extra_lives, not due, self.kill_triggers)
-        self.kill_checks += R.FORKS[0] > f0
-        self.kill_forks += R.FORKS[0] - f0
+        self.kill_checks += R.forks_here() > f0
+        self.kill_forks += R.forks_here() - f0
         if k is not None and k[2]:
             self._kill_at = tick + k[2]
             return None
+        return k
+
+    def _kill_live(self, st: Any, me: int, tick: int) -> tuple | None:
+        """Live, the kill check of this think without its search: the result of the finished :class:`KillJob`
+        (its rows shown) is taken; a kill older than :data:`KILL_STALE_TICKS` is dropped, a younger one is started
+        only when ``react.kill_holds`` passes it on this state. Then, with no job running and no kill taken, a job
+        is started on a copy of this state (:meth:`_kill`, its own rows)."""
+        from bloonsim.match.snapshot import clone_state
+
+        j, k = self.kill_job, None
+        out = None if j.busy() else j.take()
+        if out is not None:
+            t0, r, self._kill_rows = out
+            if r is not None and tick - t0 > KILL_STALE_TICKS:
+                j.stale += 1
+            elif r is not None and R.kill_holds(st, me, self.gd, tuple(st.config.loadouts[1 - me].towers), r[0],
+                                                r[1], self.his_extra_lives):
+                j.passed += 1
+                k = r
+            elif r is not None:
+                j.failed += 1
+        if k is None and not j.busy():
+            snap, rows = clone_state(st), []
+            j.start(lambda: (tick, self._kill(snap, me, tick, rows), rows))
         return k
 
     def _send(self, st: Any, me: int) -> list[Any]:
@@ -698,6 +769,7 @@ class PlanPlayer:
                 "steps_played": self.steps_played, "plan_steps": len(self.steps.all if self.steps else ()),
                 "kill_checks": self.kill_checks, "kill_forks": self.kill_forks, "kill_triggers": dict(self.kill_triggers),
                 "kill_think_s": {"without a kill fork": self.kill_think_s[0], "with": self.kill_think_s[1]},
+                "kill_jobs": None if self.kill_job is None else self.kill_job.report(),
                 "forks_run": R.FORKS[0] - self._forks0, "slowest_think_s": round(self.slowest_think_s, 3), "queue": list(self.queue),
                 "weighing": [R.row_words(r) for r in self.weighing], "notes": list(self.notes[-20:])}
 
@@ -711,6 +783,7 @@ def make_plan_player(gd: Any, index: int, info: Any, *, log_sink: Any = None, ma
     from bloonsim.live.loop import LivePlayer
 
     p = PlanPlayer(gd, log_sink=log_sink, seed=int(seed or 1), echo=echo, own_schedule=False)
+    p.kill_job = KillJob()
     p.log_match_id = match_id
     lp = LivePlayer(p, index)
     lp.echo = echo

@@ -16,6 +16,7 @@ Named numbers defined here: :data:`HOLD_TICKS`, :data:`THINK_TICKS`, :data:`HOLD
 from __future__ import annotations
 
 import math
+import threading
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -64,6 +65,13 @@ _EXTRA_LIVES = 1_000_000
 BLOON_BOOST = "BloonPower_Boost"
 #: the forks run in this process (the players report their share)
 FORKS = [0]
+#: the forks run on each thread (:func:`forks_here`: a live kill job's count is its own)
+_HERE = threading.local()
+
+
+def forks_here() -> int:
+    """The forks :func:`run` has started on this thread."""
+    return getattr(_HERE, "n", 0)
 
 
 @dataclass(frozen=True)
@@ -147,6 +155,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     from bloonsim.match.snapshot import clone_state
 
     FORKS[0] += 1
+    _HERE.n = forks_here() + 1
     me, him = int(me), 1 - int(me)
     ms = clone_state(state)
     real = int(ms.players[me].lives)
@@ -887,7 +896,7 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
     found = lambda c: seen[_name(c)][-1] if _name(c) in seen else math.inf  # noqa: E731
     why = {_name(c): _open(seen.get(_name(c)), c[1], need, his, nat, hcash) for c in top}
     opened = sorted((c for c in top if why[_name(c)]), key=lambda c: -found(c))
-    f0 = FORKS[0]
+    f0 = forks_here()
 
     def count(w: str) -> None:
         if tally is not None:
@@ -953,7 +962,7 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
         xs = [(level, x) for level, x in xs if x is not None]
         most = 1 + sum(3 + 2 * (type(x[3][-1]).__name__ != "SendBloons") + threats * all(
             q[:3] != (id(state), int(state.tick), tuple(map(repr, sold(level)))) for q in _COUNTER) for level, x in xs)
-        if k and FORKS[0] - f0 + most > KILL_FORKS:  # the rest at the next thinks
+        if k and forks_here() - f0 + most > KILL_FORKS:  # the rest at the next thinks
             break
         count(why[_name(c)])
         stood, deep = 0.0, None  # the most damage on his board as it stood; after his all-in, when it was reached
@@ -999,6 +1008,26 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
         later[0][1]["state"] = "waits: the start with most damage"
         return (), [], later[1]
     return None
+
+
+def kill_holds(state: Any, me: int, gd: Any, his_towers: Sequence[str], sales: Sequence[Any], stream: Sequence[Any],
+               offset: int = 0) -> bool:
+    """Whether a kill :func:`kill` found on an earlier state (our ``sales``, the ``stream``) is still one on
+    ``state``, by the last two tests of its start only: started now, it does his lives times :data:`KILL_MARGIN` on
+    the board he has spending all he has on defence (:func:`_answer`), and he has lost that before we have lost our
+    lives times :data:`DEFEND_MARGIN` when he answers with his own rush (:func:`_race`, his money to our last send's
+    issue)."""
+    me, him = int(me), 1 - int(me)
+    lives = _his(state, me, offset)
+    need = lives * KILL_MARGIN
+    if lives <= 0:
+        return False
+    f = run(state, me, gd, ours=sales, stream=stream, by=me, lag=KILL_LAG, foe=True, ticks=KILL_LAG + RUSH_TICKS,
+            answer=_answer(him, gd, his_towers, KILL_LAG + DELAY_TICKS)[0])
+    if f[1] < need:
+        return False
+    lost, hurt, _w = _race(state, me, gd, stream, need, KILL_LAG, sales=sales, until=_issued(f[3], me, int(state.tick)))
+    return hurt >= need and lost * DEFEND_MARGIN < int(state.players[me].lives)
 
 
 def _answer(him: int, gd: Any, towers: Sequence[str], at: int) -> tuple[Any, list[str]]:
