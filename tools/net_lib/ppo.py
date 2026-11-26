@@ -11,8 +11,9 @@ second layer, the policy untouched). :func:`toy` is the known-answer check.
 **Games** (:func:`draw`): game ``g`` is drawn by ``default_rng([SEED, g])``: against the current network
 (:data:`MIX`'s shares; both players' steps are learned from), a past snapshot (one kept every :data:`SNAP_EVERY`
 updates; the first is the start), a human opponent (``league_lib/humans.json``, neither dropped nor held out:
-``arena.seat_game``, to the recording's last round), a script (``league_lib/seed_league.json``, ``arena.play`` to
-its ``max_round``) or the passive opponent (``data.PASSIVE``, to round ``env.ROUND_CAP``); a game against a network
+``arena.seat_game``, to the recording's last round), a script of the real league (``league_lib/real_league.json``)
+or of the seed league (``league_lib/seed_league.json``; both ``arena.play`` to its ``max_round``) or the passive
+opponent (``data.PASSIVE``, to round ``env.ROUND_CAP``); a game against a network
 ends at the start of round ``env.ROUND_CAP + 1`` (alive then: 0); maps: the plan maps; the seed draws slot and
 side. All networks sample. Reward: +1 when the
 opponent dies, -1 when we die, 0 otherwise; while fewer than :data:`SHAPING_GAMES` games are learned from, also
@@ -49,7 +50,8 @@ CLIP, LAM, GAMMA, ENT, VF, LR, EPOCHS, MINIBATCH, MAX_NORM = 0.2, 0.95, 1.0, 0.0
 BATCH_GAMES, SNAP_EVERY, CHECK_MINUTES, SEED = 64, 10, 20.0, 2026112604
 PLANNED_GAMES = 100_000
 SHAPING_GAMES = PLANNED_GAMES // 4
-MIX = (("self", 0.45), ("past", 0.2), ("human", 0.2), ("script", 0.1), ("passive", 0.05))
+#: real-loadout opponents (the humans and the real league's scripts) are 45 % of the games
+MIX = (("self", 0.3), ("past", 0.15), ("human", 0.2), ("real", 0.25), ("script", 0.05), ("passive", 0.05))
 
 
 # ---- the network's training math ----
@@ -275,20 +277,21 @@ def episodes(res: dict, shaping: bool) -> list[dict]:
     return out
 
 
-def pools() -> tuple[list[str], list[dict], list[dict], list[dict]]:
-    """(plan maps, the training humans, the held-out humans, the scripts)."""
+def pools() -> tuple[list[str], list[dict], list[dict], list[dict], list[dict]]:
+    """(plan maps, the training humans, the held-out humans, the seed scripts, the real league's scripts)."""
     from ladder_lib.search import arena
 
     from net_lib.data import plan_maps, scripts
 
     hs = json.loads((ROOT / "tools" / "league_lib" / "humans.json").read_text(encoding="utf-8"))["players"]
     use = [e for e in hs if not e["dropped"]]
-    return plan_maps(arena()[0]), [e for e in use if not e["held_out"]], [e for e in use if e["held_out"]], scripts()
+    return (plan_maps(arena()[0]), [e for e in use if not e["held_out"]], [e for e in use if e["held_out"]], scripts(),
+            scripts("real_league.json"))
 
 
 def draw(g: int, st: dict, pl: tuple) -> dict:
     """Game ``g``'s job (module docstring)."""
-    maps, hum, _held, sc = pl
+    maps, hum, _held, sc, real = pl
     r = np.random.default_rng([SEED, g])
     u, acc, kind = r.random(), 0.0, MIX[-1][0]
     for k, share in MIX:
@@ -309,7 +312,8 @@ def draw(g: int, st: dict, pl: tuple) -> dict:
 
         job.update(how="arena", opp={**PASSIVE, "max_round": ROUND_CAP})
     else:
-        job.update(how="arena", opp=sc[int(r.integers(len(sc)))])
+        pick = real if kind == "real" else sc
+        job.update(how="arena", opp=pick[int(r.integers(len(pick)))])
     return job
 
 
@@ -323,20 +327,24 @@ def _kdl(rs: list[dict]) -> str:
 
 
 def checks(pool: Any, w: str, start: str, pl: tuple, maps5: list[str]) -> tuple[str, dict]:
-    """(a) the held-out humans, (b) the nine scripts on ``maps5`` x 4 cells, (c) 200 games against the start
-    (``net_lib.play``, map ``i % M``, seed ``i``); the network plays its most probable move. Their line and numbers."""
-    maps, _hum, held, sc = pl
+    """(a) the held-out humans, (b) the nine scripts on ``maps5`` x 4 cells, (b') the real league's scripts on the
+    first 2 of ``maps5`` x 2 cells, (c) 200 games against the start (``net_lib.play``, map ``i % M``, seed ``i``); the
+    network plays its most probable move. Their line and numbers."""
+    maps, _hum, held, sc, real = pl
     base = {"w": w, "sample": False}
     jobs = ([{**base, "kind": "held", "how": "seat", "opp": e, "seed": 0} for e in held]
             + [{**base, "kind": "scripts", "how": "arena", "opp": s, "map": m, "seed": c}
                for m in maps5 for s in sc for c in range(4)]
+            + [{**base, "kind": "real", "how": "arena", "opp": s, "map": m, "seed": c}
+               for m in maps5[:2] for s in real for c in range(2)]
             + [{**base, "kind": "copy", "how": "net", "opp": start, "map": maps[i % len(maps)], "seed": i}
                for i in range(200)])
     rs = pool.map(game, jobs, chunksize=1)
-    by = {k: [r for r in rs if r["kind"] == k] for k in ("held", "scripts", "copy")}
+    by = {k: [r for r in rs if r["kind"] == k] for k in ("held", "scripts", "real", "copy")}
     c = by["copy"]
     wn, ls = sum(r["z"] > 0 for r in c), sum(r["z"] < 0 for r in c)
-    line = (f"held-out humans {_kdl(by['held'])} | scripts {_kdl(by['scripts'])} | vs start: wins {wn}, losses {ls}, "
+    line = (f"held-out humans {_kdl(by['held'])} | scripts {_kdl(by['scripts'])} | real league {_kdl(by['real'])} | "
+            f"vs start: wins {wn}, losses {ls}, "
             f"draws {len(c) - wn - ls} (wins per 100 decided {100 * wn / max(1, wn + ls):.0f})")
     errs = [r["errors"][0][:200] for r in rs if r["errors"]][:2]
     return line + (f" | errors: {errs}" if errs else ""), {"copy_wins": wn, "copy_losses": ls}

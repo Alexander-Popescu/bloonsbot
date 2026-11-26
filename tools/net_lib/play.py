@@ -33,9 +33,11 @@ def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 20, arena:
     other = "right" if a_side == "left" else "left"
     specs, sides = ((a, b), (a_side, other)) if sa == 0 else ((b, a), (other, a_side))
     players = [G.make_player(s, gd, seed * 2 + i) for i, s in enumerate(specs)]
-    cfg = MatchConfig(map_name=str(map_name), loadouts=(_loadout(specs[0], gd), _loadout(specs[1], gd)), seed=seed // 4,
-                      map_sides=sides, mode=mode, ruleset=ruleset, visibility=visibility_preset("memory"),
-                      core="cpp_full", round_complete_transit_ticks=G.rc_transit())
+    los = (_loadout(specs[0], gd), _loadout(specs[1], gd))
+    lottery = any(len(lo.towers) > int(getattr(gd.rules, "selectable_tower_count", 3) or 3) for lo in los)
+    cfg = MatchConfig(map_name=str(map_name), loadouts=los, seed=seed // 4, map_sides=sides, mode=mode,
+                      ruleset=ruleset, visibility=visibility_preset("memory"), core="cpp_full",
+                      lottery_tower=lottery, round_complete_transit_ticks=G.rc_transit())
     r = Rollout(new_state(cfg, gd), gd, copy=False, require_native=False)
     for i, p in enumerate(players):
         p.bind_match(None, i)

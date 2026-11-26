@@ -101,7 +101,8 @@ def main() -> int:
                 "winner"] is not None else 2], "end": dead, "round": r.get("round"), "lives": r.get("lives"),
                 "build": f"{s.get('build_done')}/{s.get('build_planned')} skipped {s.get('skipped')}",
                 "sends": f"{s.get('sends_sent')}/{s.get('sends_scheduled')} left {s.get('stream_left')}",
-                "rush": s.get("rush_sent"), "notes": [n for n in s.get("notes", []) if "all-in" in n or "skip" in n],
+                "defend_answers": s.get("answers"), "lottery": r.get("lottery", [None, None])[1],
+                "notes": [n for n in s.get("notes", []) if "all-in" in n or "skip" in n or "Power" in n],
                 "errors": r.get("errors"), "s": r.get("seconds")}), flush=True)
     return 0
 

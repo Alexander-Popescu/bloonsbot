@@ -4,7 +4,9 @@
 **Schedule** (:func:`schedule`): game ``g`` is map ``g % M`` of the M maps with a plan file (sorted), script
 ``(g // M) % 9`` of ``league_lib/seed_league.json``, cell ``(g // 9M) % 4`` (the arena's seed rule: slot
 ``seed % 2``, side ``(seed // 2) % 2``), repeat ``k = g // 36M``; arena seed ``4 k + cell``; one game in
-:data:`PASSIVE_EVERY` is against :data:`PASSIVE` instead (to round 30). The played seat is spec ``a``.
+:data:`PASSIVE_EVERY` is against :data:`PASSIVE` instead (to round 30); of the others, one in :data:`REAL_EVERY`
+(``g % 3 == 2``, ``j = g // 3``) is against script ``j % R`` of the R in ``league_lib/real_league.json``, map
+``(j // R) % M``, seed ``(j // RM) % 4``. The played seat is spec ``a``.
 
 **Record** (:func:`record`): one arena game (``league_lib.arena.play``). At the seat's first call at or after each
 decision point a decision starts: the observation and mask (``Env.obs`` / ``Env.mask``) of the state with the
@@ -32,8 +34,9 @@ ROOT = Path(__file__).resolve().parents[2]
 COPY = ROOT / "game_data" / "net" / "copy"
 
 
-def scripts() -> list[dict]:
-    d = json.loads((ROOT / "tools" / "league_lib" / "seed_league.json").read_text(encoding="utf-8"))
+def scripts(file: str = "seed_league.json") -> list[dict]:
+    """The script players of ``league_lib/<file>`` (``real_league.json``: the real-loadout league)."""
+    d = json.loads((ROOT / "tools" / "league_lib" / file).read_text(encoding="utf-8"))
     return [p for p in d["players"] if p.get("kind") == "script"]
 
 
@@ -64,12 +67,17 @@ PASSIVE = {"name": "passive30", "kind": "script", "loadout": ["BananaFarm", "Blo
 
 #: one game in this many is against :data:`PASSIVE` (such a game takes about 13 times a scripted one's time)
 PASSIVE_EVERY = 12
+#: one game in this many (not a passive one) is against a script of ``real_league.json`` instead
+REAL_EVERY = 3
 
 
-def schedule(g: int, maps: list[str], sc: list[dict]) -> tuple[dict, str, int]:
+def schedule(g: int, maps: list[str], sc: list[dict], real: list[dict] = ()) -> tuple[dict, str, int]:
     """(script spec, map, arena seed) of game ``g`` (module docstring)."""
     nm, ns = len(maps), len(sc)
     cell, k = (g // (nm * ns)) % 4, g // (4 * nm * ns)
+    if real and g % REAL_EVERY == REAL_EVERY - 1 and not is_passive(g):
+        j = g // REAL_EVERY
+        return real[j % len(real)], maps[(j // len(real)) % nm], (j // (len(real) * nm)) % 4
     return PASSIVE if is_passive(g) else sc[(g // nm) % ns], maps[g % nm], 4 * k + cell
 
 
@@ -108,7 +116,7 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
     gd = arena()[0]
     env = env or Env(gd)
     env.reset()
-    b, m, seed = schedule(g, plan_maps(gd), scripts())
+    b, m, seed = schedule(g, plan_maps(gd), scripts(), scripts("real_league.json"))
     a = dict(A.BOT) if weights is None else {"kind": "net", "name": "net", "weights": weights}
     rows: list[tuple[np.ndarray, np.ndarray, int]] = []
     cnt = {"points": 0, "wait": 0, "unmapped": {}, "masked": 0, "rows": 0, "over": 0, "picks": 0}

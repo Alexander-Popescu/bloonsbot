@@ -27,6 +27,8 @@ An item with ``"n": k`` is k items in a row.
 ``sends``: each item fired once, from ``at`` ticks (default 0) into its round:
 
 * ``{"round": R, "send": S, "n": k, "camo": false, "regrow": false}``: k sends of set S;
+* ``{"round": R, "boost": true}``: Bloon Boost (``react.bloon_boost``; none held: nothing) once the sends items
+  before it are out and the engine takes the power;
 * ``{"round": R, "all_in": true, "share": f, "camo": c, "regrow": g}``: a budget of the share f (default 1) of the
   cash then, spent as a mixed schedule over every set the game sells now (``match.sends.quote``: unlocked, the
   modifiers allowed, the price inside the budget; Lead and the MOAB class included) with camo c and regrow g (left
@@ -38,7 +40,15 @@ An item with ``"n": k`` is k items in a row.
 ``eco``: ``{"send": S or "auto", "above": X, "from": R0, "to": R1}``, or a list of them (the first whose rounds hold
 the current one counts): in rounds R0 (default 1) to R1 (default 99), while no ``sends`` item, no all-in and no build
 item due is waiting, one send of S (``auto``: ``plan.eco_set``) at every call the queue has room and the cash after it
-stays above X (default 0). ``stats()`` notes every all-in (its budget and the sends it made).
+stays above X (default 0). With the spec's ``"eco_reserve": Y`` a build item waiting for cash does not stop it: then
+the cash after the send stays above Y too. ``stats()`` notes every all-in (its budget and the sends it made).
+
+``"defend": true``: the hand-written bot's reaction with the script's own towers. At a round's start and while a
+bloon he sent is on our track, in our send queue or on its way to it, at most once per ``THINK_TICKS``, before the
+build item: ``react.defend`` on the state with our actions on their way, the loadout's towers (no manual-aim one),
+no plan, the lives budget from the round's start lives (``react.round_lives``), no deadline; its answer (a purchase,
+a power, farm sales below half lives) is issued, and ``stats()["answers"]`` counts them. The bananas on our side are
+collected at every call (the defence forks of ``react.run`` collect them too).
 
 Sends go out as the queue takes them (its room counted with our sends on their way) and while the cash, less the
 cost of our actions on their way, pays them, in order (a send the cash does not pay holds the ones after it); a
@@ -77,13 +87,40 @@ class ScriptPlayer:
         self.notes: list[str] = []
         self.skipped = 0  # build items skipped (no legal spot, no such tower)
         self.scheduled = self.sent = self.late = 0  # the sends items' sends: scheduled, out, the latest delay (ticks)
+        self.line: dict[str, Any] = {}  # react.round_lives' record of the round's start lives
+        self.thought, self.think_round, self.answers, self.hush = -(10 ** 9), -1, 0, -1
 
     def stats(self) -> dict[str, Any]:
         return {"build_done": self.i, "build_planned": len(self.spec.get("build") or ()), "skipped": self.skipped,
                 "placed": list(self.placed), "sends_fired": sorted(self.fired), "sends_scheduled": self.scheduled,
                 "sends_sent": self.sent, "latest_delay_ticks": self.late, "stream_left": len(self.stream),
                 "rush_left": None if self.rush is None else round(self.rush["left"]),
-                "rush_sent": None if self.rush is None else dict(self.rush["sent"]), "notes": self.notes[-20:]}
+                "rush_sent": None if self.rush is None else dict(self.rush["sent"]), "answers": self.answers,
+                "notes": self.notes[-20:]}
+
+    def _defend(self, st: Any, me: int) -> list[Any]:
+        """The ``"defend"`` think of this call (module docstring): the answer's actions, or none."""
+        from bloonsim.decision_core import plan as P
+        from bloonsim.decision_core import react as R
+        from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
+
+        tick, rnd, sd = int(st.tick), P.clock(st)[0], st.sides[me]
+        n = int(sd.bloons.n)
+        his = bool(n and (sd.bloons.sent[:n] & sd.bloons.alive[:n]).any()) or bool(sd.spawner.send_queue) or any(
+            m.kind == "sent_wave" and m.sender == 1 - me for m in st.network)
+        if tick - self.thought < P.DEFAULT.THINK_TICKS or not (his or rnd != self.think_round):
+            return []
+        self.thought, self.think_round = tick, rnd
+        towers = tuple(t for t in st.players[me].loadout.towers if t not in MANUAL_AIM_TOWERS)
+        pend = [(a, tick + R.delay(a)) for a in self.flight]
+        a = R.defend(st, me, self.gd, towers, P.Plan(), set(), [], pending=pend, hush=self.hush,
+                     opening=R.round_lives(self.line, st))
+        if a is None:
+            return []
+        self.answers += 1
+        self.hush = rnd if a.sells else self.hush
+        self.notes.append(f"r{rnd} defend: {a.label}")
+        return list(a.actions)
 
     def _build(self, st: Any, me: int, it: Mapping[str, Any]) -> Any:
         from bloonsim.match.actions import UpgradeTower
@@ -120,6 +157,13 @@ class ScriptPlayer:
         cost = lambda a: P.cost([a], st, me, gd)  # noqa: E731
         cash = float(st.players[me].cash) - sum(cost(a) for a in self.flight if cost(a) < float("inf"))
         room = P._room(st, me) - sum(type(a).__name__ == "SendBloons" for a in self.flight)
+        clicks = []
+        if self.spec.get("defend"):
+            from bloonsim.match.actions import CollectAt
+
+            clicks = [CollectAt(x, y) for x, y in R.bananas(st, me)]
+            out = self._defend(st, me)
+            cash -= sum(c for a in out for c in [cost(a)] if c < float("inf"))
         build = self.spec.get("build") or ()
         while self.wait is None and self.i < len(build) and rnd >= int(build[self.i].get("round", 0)):
             a = self._build(st, me, build[self.i])
@@ -135,6 +179,8 @@ class ScriptPlayer:
         for k, it in enumerate(self.spec.get("sends") or ()):
             if k in self.fired or (rnd, P.clock(st)[1]) < (int(it.get("round", 0)), int(it.get("at", 0))):
                 continue
+            if it.get("boost") and any(j not in self.fired for j in range(k)):  # after the items before it
+                continue
             self.fired.add(k)
             if it.get("all_in"):
                 budget = max(0.0, cash) * float(it.get("share", 1.0))
@@ -143,17 +189,28 @@ class ScriptPlayer:
                 self.rush["boost"] = ActivatePower(b) if b and power_refused_now(st, gd, me, b) is None else None
                 if not self.rush["order"]:
                     self.notes.append(f"r{rnd} all-in: no rush row for ${budget:.0f}")
+            elif it.get("boost"):  # Bloon Boost after the sends before it are out (none held: skipped)
+                b = R.bloon_boost(st, gd, me)
+                if b:
+                    self.stream.append((ActivatePower(b), int(st.tick)))
             else:
                 a = SendBloons(str(it["send"]), camo=bool(it.get("camo")), regrow=bool(it.get("regrow")))
                 dt = P.clock(st)[1]
                 at = int(st.tick) - (dt - int(it.get("at", 0)) if rnd == int(it.get("round", 0)) else 0)
                 self.stream += [(a, at)] * int(it.get("n", 1))
                 self.scheduled += int(it.get("n", 1))
-        while self.stream and room > 0:
-            c = cost(self.stream[0][0])
-            if c > cash:
+        while self.stream:
+            a, at = self.stream[0]
+            if type(a).__name__ == "ActivatePower":  # issued when the engine takes it now
+                if power_refused_now(st, gd, me, a.power) is not None:
+                    break
+                out.append(self.stream.pop(0)[0])
+                self.notes.append(f"r{rnd} {a.power}")
+                continue
+            c = cost(a)
+            if c > cash or room <= 0:
                 break
-            a, at = self.stream.pop(0)
+            self.stream.pop(0)
             out.append(a)
             cash, room = cash - c, room - 1
             self.sent, self.late = self.sent + 1, max(self.late, int(st.tick) - at)
@@ -173,12 +230,14 @@ class ScriptPlayer:
         eco = next((e for e in (ecos if isinstance(ecos, list) else [ecos])
                     if int(e.get("from", 1)) <= rnd <= int(e.get("to", 99))), None)
         due = self.i < len(build) and rnd >= int(build[self.i].get("round", 0))  # a build item waiting for cash
-        if eco and not self.stream and self.rush is None and not due and room > 0:
+        keep = self.spec.get("eco_reserve")  # set: a waiting build item does not stop the eco, the cash keeps this
+        if eco and not self.stream and self.rush is None and (keep is not None or not due) and room > 0:
             name = P.eco_set(st, me, gd) if eco.get("send", "auto") == "auto" else str(eco["send"])
-            if name is not None and cash - cost(SendBloons(name)) > float(eco.get("above", 0)):
+            bar = max(float(eco.get("above", 0)), float(keep) if due else 0.0)
+            if name is not None and cash - cost(SendBloons(name)) > bar:
                 out.append(SendBloons(name))
         self.flight += out
-        return out
+        return clicks + out
 
 
 def place_action(st: Any, gd: Any, me: int, t: str, spot: Any = None) -> Any:
