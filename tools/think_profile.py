@@ -128,7 +128,6 @@ def run(path: str, out: str, max_ticks: int | None, detail: Sequence[int] = (), 
         return w
 
     R.kill = tag("kill", R.kill)
-    R.stands = tag("stands", R.stands)
 
     orig_think = PL.PlanPlayer._think
 

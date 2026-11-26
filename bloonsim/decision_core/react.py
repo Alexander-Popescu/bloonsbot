@@ -869,37 +869,6 @@ def _his(state: Any, me: int, offset: int) -> int:
     return lives - int(offset) * (lives > int(offset) // 2)
 
 
-def stands(state: Any, me: int, gd: Any, stream: Sequence[Any], his0: int, his_towers: Sequence[str],
-           offset: int = 0, log: list | None = None, pending: Sequence[tuple[Any, int]] = (),
-           sales: Sequence[Any] = (), pr: Params = DEFAULT) -> str | None:
-    """Why the kill under way is called off, None while it stands: the sends it has still to make (``stream``, out
-    from now) forked on the real position by the two forks :func:`kill` started it on, without the start's margins;
-    ``his0``: his lives when it started (the words' damage done: ``his0`` less his lives now). Our bloons already
-    sent are in the position (on his track, in his queue, on their way), ours ``pending`` on their way are in both
-    forks (the kill's sends and sales issued and not seen landed). "his answer outgrew it": he spends all he has on
-    defence from now (:func:`_answer`) and loses fewer than his lives now. "we would be dead before he is": the race
-    (:func:`_race`): the lives we lose there reach our lives, or he loses fewer than his lives now. ``sales``: the
-    kill's sales not issued yet, made now in both forks. ``log``: a line of what was computed is appended. The words
-    carry the tick of ``state`` (live, the re-check runs on a copy of an earlier think's state)."""
-    lives = _his(state, me, offset)
-    done, at = his0 - lives, int(state.tick)
-    f = run(state, me, gd, ours=sales, stream=stream, by=int(me), need=lives, ticks=pr.RUSH_TICKS, foe=True,
-            issued=pending, answer=_answer(1 - int(me), gd, his_towers, 0, pr)[0], pr=pr)
-    hurt = f[1]
-    lost, hit, race = _race(state, me, gd, stream, lives, 0, pending, sales=sales,
-                            until=_issued(f[3], me, at), pr=pr) if hurt >= lives else (0, 0, "not run")
-    left = sum(type(a).__name__ == "SendBloons" for a in stream)
-    sent = sum(type(a).__name__ == "SendBloons" for a, _t in pending)
-    if log is not None:
-        log.append(f"t{at}: done {done}, his lives {lives}, the {left} sends left and {sent} on their way: he "
-                   f"loses {hurt} with his answer; the race: {race}")
-    if hurt < lives:
-        return (f"his answer outgrew it (at t{at}: done {done}, the {left} sends left and {sent} on their way "
-                f"take {hurt} of his {lives} lives)")
-    return f"we would be dead before he is (the race: {race})" \
-        if lost >= int(state.players[int(me)].lives) or hit < lives else None
-
-
 def _top(state: Any, me: int, gd: Any, offset: int, times: float = 1.0,
          pr: Params = DEFAULT) -> tuple[int, float, list]:
     """(his lives, the damage a kill needs: his lives times :data:`KILL_MARGIN`, the kill's candidates: the sends
@@ -947,22 +916,21 @@ def _issued(r: Any, s: int, t0: int) -> int:
 
 
 def _race(state: Any, me: int, gd: Any, stream: Sequence[Any], need: float, lag: int,
-          issued: Sequence[tuple[Any, int]] = (), sales: Sequence[Any] = (), until: int = 0,
-          pr: Params = DEFAULT) -> tuple[int, int, str]:
-    """The one race of a kill, for its start (:func:`kill`, with its margins) and while it runs (:func:`stands`,
-    without them): (the lives we lose, the lives he loses, stopped once he has lost ``need``, its inputs and results
-    in words). The fork of the real position: the kill's ``sales`` now, our ``stream`` from ``lag`` ticks on, the
-    strongest rush his money pays by ``until`` ticks from now (our last send's issue, :func:`_counter`: his farms
-    sold now) sent at us from now as his cash pays each send, ours ``issued`` on their way, nothing else bought."""
+          sales: Sequence[Any] = (), until: int = 0, pr: Params = DEFAULT) -> tuple[int, int, str]:
+    """The one race of a kill's start (:func:`kill`, :func:`kill_holds`): (the lives we lose, the lives he loses,
+    stopped once he has lost ``need``, its inputs and results in words). The fork of the real position: the kill's
+    ``sales`` now, our ``stream`` from ``lag`` ticks on, the strongest rush his money pays by ``until`` ticks from
+    now (our last send's issue, :func:`_counter`: his farms sold now) sent at us from now as his cash pays each
+    send, nothing else bought."""
     him = 1 - int(me)
     words, counter = _counter(state, me, gd, sales, until, pr)
     lost, hurt, n = run(state, me, gd, ours=sales, his=_sold(_farm_sales(state, him, gd)) if counter else (),
                         stream=stream, by=int(me), lag=lag, counter=counter,
-                        need=need, issued=issued, foe=True, ticks=lag + pr.RUSH_TICKS, pr=pr)[:3]
+                        need=need, foe=True, ticks=lag + pr.RUSH_TICKS, pr=pr)[:3]
     lives = int(state.players[int(me)].lives)
     return lost, hurt, (f"{words or 'none his cash pays'}: at t{int(state.tick)}, our lives {lives}, his cash "
                  f"{float(state.players[him].cash):,.0f}, {len(sales)} sold, our {len(stream)} sends from {lag} ticks, "
-                 f"our towers {len(state.sides[int(me)].towers)}, {len(issued)} of ours on their way; after {n} ticks "
+                 f"our towers {len(state.sides[int(me)].towers)}; after {n} ticks "
                  f"he has lost {hurt} lives (needs {need:.0f}), we {lost}")
 
 
@@ -1279,4 +1247,4 @@ def row_words(r: dict) -> str:
 
 __all__ = ["Answer", "HOLD_N", "HOLD_TICKS", "KILL_AHEAD", "KILL_MARGIN", "RUSH_N", "RUSH_TICKS", "answers",
            "bananas", "defend", "economy_of", "funds", "held", "kill", "money_step", "row_words",
-           "run", "rushes", "stands"]
+           "run", "rushes"]

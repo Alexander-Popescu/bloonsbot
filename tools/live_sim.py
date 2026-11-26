@@ -53,6 +53,10 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     # a kill from cash, then his lives raised past what the rest of the stream can take: the kill's call-off
     "killcall": {"rush": [(99, 0, "RedGroup1", 1)], "sets": [(8, 60, "our_cash", 20000.0), (8, 60, "his_lives", 40),
                                                              (8, 900, "his_lives", 150)], "end": 9},
+    # killcall's kill, then his rush with our lives set to 10 as it fires: the kill is called off, the answer has the cash
+    "killrush": {"rush": [(8, 300, "PinkSpaced1", 20000.0)], "sets": [(8, 60, "our_cash", 20000.0),
+                                                                      (8, 60, "his_lives", 40)],
+                 "lives_fire": 10, "end": 9},
     # a kill our cash (0 at round 8) cannot pay: its farm sales go out as its sends need them
     "killsell": {"rush": [(99, 0, "RedGroup1", 1)], "sets": [(8, 60, "our_cash", 0.0), (8, 60, "his_lives", 40)],
                  "end": 9},
@@ -740,8 +744,6 @@ def show(res: dict[str, Any]) -> None:
         print(f"     answer t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts']}")
         for w in rec["weighing"][:None if sale else 8]:
             print(f"       {w[:160]}")
-    for n in getattr(lp.player, "stands_log", ()):  # every think of a kill under way, the race too
-        print(f"     stands {n}")
     for rec in lp.player.log_sink.kills:
         st = rec["state"]["me"]
         print(f"     kill t{rec['tick']} r{rec['round']} lives {st['lives']} cash {st['cash']:.0f}: acts {rec['acts'][:4]}")
