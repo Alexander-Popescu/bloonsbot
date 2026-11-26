@@ -69,12 +69,17 @@ FARM_MIN = 3
 
 def _by_strength(gd: Any, map_name: str, side: str, t: str, spots: list) -> list:
     """``spots`` of a measured type in the order of ``placement.measured_spots``, spots it does not hold in the
-    table's order after; other types as given."""
+    table's order after; other types, and a map side not measured yet (``spot_facts.py spots`` measures it from
+    this table), as given."""
     from bloonsim.maps_ai.placement import STRENGTH, measured_spots
 
     if t not in STRENGTH:
         return spots
-    rank = {(round(x, 1), round(y, 1)): k for k, (x, y) in enumerate(measured_spots(gd, map_name, side, t))}
+    try:
+        ms = measured_spots(gd, map_name, side, t)
+    except ValueError:
+        return spots
+    rank = {(round(x, 1), round(y, 1)): k for k, (x, y) in enumerate(ms)}
     return sorted(spots, key=lambda s: rank.get((round(s[0], 1), round(s[1], 1)), 1 << 30))
 
 

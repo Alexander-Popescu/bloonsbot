@@ -792,7 +792,8 @@ def pro_provenance(gd: Any, map_name: str, side: str) -> dict[tuple[str, int, in
 
 def measured_spots(gd: Any, map_name: str, side: str, tower: str) -> list[tuple[float, float]]:
     """The measured spots of a ``STRENGTH`` type on the map side (``spot_strength.json``), by the sum of the early
-    ``rank`` and the late ``rank_late`` (a tower stands to the end), ties by ``rank``, without the recording-derived ones (:func:`recorded` of :func:`pro_provenance`); [] for another type; a side
+    ``rank`` and the late ``rank_late`` (a tower stands to the end; a row not measured late yet: its ``rank``
+    twice), ties by ``rank``, without the recording-derived ones (:func:`recorded` of :func:`pro_provenance`); [] for another type; a side
     the file does not hold raises."""
     if tower not in STRENGTH:
         return []
@@ -808,7 +809,8 @@ def measured_spots(gd: Any, map_name: str, side: str, tower: str) -> list[tuple[
                              f"--maps {map_name}:{side} --out F, then tools/spot_facts.py merge F ...")
         prov = pro_provenance(gd, map_name, side)
         _MEASURED[key] = [(float(r["x"]), float(r["y"])) for r in
-                          sorted(rows, key=lambda r: (r["rank"] + r["late"]["rank_late"], r["rank"]))
+                          sorted(rows, key=lambda r: (r["rank"] + (r.get("late") or {}).get("rank_late", r["rank"]),
+                                                      r["rank"]))
                           if not recorded(prov.get((tower, round(r["x"]), round(r["y"])), ""))]
     return list(_MEASURED[key])
 

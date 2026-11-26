@@ -1008,6 +1008,16 @@ class PickLoadout(Goal):
             return _fail(f"the lobby closed ({c.role})", **self.detail())
         if self.lobby_t0 is None:
             self.lobby_t0 = now
+        stage_fn = getattr(snap, "lobby_stage", None)
+        stage = stage_fn() if callable(stage_fn) else None
+        if stage is not None and stage != "CLobbyModule_TowerSelect" and self.picker_t0 is not None \
+                and not self.readied:
+            # [arena_20261126a] the lobby left the tower select after the picker showed (MapRandomise phase 2): the
+            # slots are cleared; the search starts over when the picker is back (direction, pages, give-ups, clock)
+            self.picker_t0, self.pending = None, None
+            self.dir, self.dir_pages, self.view_before_page = "right", 0, None
+            self.gave_up, self.attempts = [], {t: 0 for t in self.wanted}
+            self.history.append({"restart": stage})
         ws = nav.scope(snap, c)
         slots = nav._slots(ws)
         self.picked = [s.tower for s in slots]
@@ -1119,6 +1129,10 @@ class PickLoadout(Goal):
             if self.dir == "right":
                 self.dir, self.dir_pages, self.view_before_page = "left", 0, None
                 return _wait("no right chevron: trying left")
+            if self.nav.clock() - (self.picker_t0 or 0.0) < cfg.pick_verify_s:
+                # [arena_20261126a] the picker was up 0.3 s: its chevrons not built yet
+                self.dir = "right"
+                return _wait(f"no chevrons yet for {t}: the picker is settling")
             self.gave_up.append(t)
             self.history.append({"not_found": t, "why": "no chevrons"})
             return _wait(f"no {t} card and no chevrons: skipped")

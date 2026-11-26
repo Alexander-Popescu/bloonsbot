@@ -366,6 +366,12 @@ class PlanPlayer:
             self.steps = P.load(str(sd.map_name), str(sd.map_side), self.plan_doc)
             self._note(f"plan {sd.map_name} {sd.map_side}: {len(self.steps.economy)} economy, "
                        f"{len(self.steps.defence)} defence steps")
+            # a step of a tower the match's loadout lacks (a lobby pick that did not take) is never playable
+            off = [i for i, s in enumerate(self.steps.all) if s.tower and self.cfg.towers
+                   and s.tower not in self.cfg.towers]
+            if off:
+                self.dropped.update(off)
+                self._note(f"plan steps {off} dropped: their towers are not in the loadout {list(self.cfg.towers)}")
         self.enact_results(getattr(obs, "action_results", None) or ())
         self._follow(st, me)
         self._fit(st, me)
@@ -674,10 +680,11 @@ class PlanPlayer:
         import time
 
         t0 = time.perf_counter()
-        from bloonsim.league.game import BOT_TOWERS
+        from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
 
-        # the bot's towers, whatever else the match's loadout offers
-        gd, towers, rows = self.gd, tuple(t for t in self.cfg.towers if t in BOT_TOWERS), []
+        # the match's loadout as the game reports it (live: the trace's; a lobby whose pick did not take gives other
+        # towers), without the manual-aim ones (the live bot cannot aim them)
+        gd, towers, rows = self.gd, tuple(t for t in self.cfg.towers if t not in MANUAL_AIM_TOWERS), []
         self.n_thinks += 1
         self._last_think = tick
         spare = st
