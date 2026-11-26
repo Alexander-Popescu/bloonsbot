@@ -359,5 +359,34 @@ def roots() -> None:
     print(f"{len(keep) + len(STEP_ROOTS)} roots -> {ROOTS_FILE}")
 
 
+def todo() -> None:
+    """`todo CLASS_REGEX [N]`: the rows of the matching classes per status (counts, bytes), then the N largest rows
+    not yet verified / not-gameplay (address, size, class::method)."""
+    rx, n = re.compile(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else 40
+    rows = [r.split("\t") for r in (DOCS / "ida" / "ledger.tsv").read_text().splitlines()[1:]]
+    rows = [r for r in rows if rx.fullmatch(r[2])]
+    for s in STATUSES:
+        sel = [r for r in rows if r[4] == s]
+        print(f"{s}: {len(sel)} / {sum(int(r[1]) for r in sel)}")
+    left = sorted((r for r in rows if r[4] in ("modelled-unverified", "not-modelled")), key=lambda r: -int(r[1]))
+    for r in left[:n]:
+        print(f"{r[0]}\t{r[1]}\t{r[2]}::{r[3]}\t{r[4]}")
+
+
+def mark() -> None:
+    """`mark "ADDR|STATUS|NOTE" ...`: set the status and note of ledger rows by address (a port pass's result)."""
+    tsv = DOCS / "ida" / "ledger.tsv"
+    lines = tsv.read_text().splitlines()
+    want = {a.lower(): (s, n) for a, s, n in (x.split("|", 2) for x in sys.argv[2:])}
+    for i, ln in enumerate(lines[1:], 1):
+        r = ln.split("\t")
+        if r[0].lower() in want:
+            r[4], r[7] = want.pop(r[0].lower())
+            lines[i] = "\t".join(r)
+    tsv.write_text("\n".join(lines) + "\n")
+    if want:
+        sys.exit(f"not in the ledger: {sorted(want)}")
+
+
 if __name__ == "__main__":
-    {"classes": classes, "roots": roots, "build": build}[sys.argv[1]]()
+    {"classes": classes, "roots": roots, "build": build, "todo": todo, "mark": mark}[sys.argv[1]]()

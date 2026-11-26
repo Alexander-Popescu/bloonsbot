@@ -515,11 +515,12 @@ def _apply_tower_upgrade(gd: "GameData", body: _Body, tu: Mapping[str, Any], ctx
 
 
 def _slot_indices(wu: Mapping[str, Any]) -> list[int]:
-    if "SlotIndices" in wu:
-        return [int(i) for i in wu["SlotIndices"]]
+    """CTowerFactory::ApplyWeaponUpgrade @0x1000a50ce: ``SlotIndex`` first, else ``SlotIndices``, else slot 0."""
     if "SlotIndex" in wu:
         return [int(wu["SlotIndex"])]
-    return [0]  # neither -> slot 0 (_schema_group_a.md §4, wiki-checked)
+    if "SlotIndices" in wu:
+        return [int(i) for i in wu["SlotIndices"]]
+    return [0]
 
 
 def _apply_weapon_upgrade(body: _Body, wu: Mapping[str, Any], ctx: _Ctx, only: Iterable[int] | None = None) -> None:
