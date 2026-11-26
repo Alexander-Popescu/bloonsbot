@@ -450,7 +450,12 @@ def rush(mid, slot, t0, t1):
     while r.tick < t0 - 400 and game.advance(min(60, t0 - 400 - r.tick)):
         pass
     seen, gone, leak, i = {}, {}, {}, len(r.state.events.events)
-    every, slives, wtrail = {}, [], defaultdict(list)
+    every, slives, wtrail, lastd = {}, [], defaultdict(list), {}
+    from bloonsim.engine.paths import route_length_lut, side_routes
+    from bloonsim.unknowns import UnknownsConfig
+    u, sd0 = UnknownsConfig(), r.state.sides[slot]
+    lut = route_length_lut(side_routes(game.gd, sd0.map_name, sd0.map_side, u.link_flag_underground_bit,
+                                       underground_span=u.underground_span))
     sends = []
     order = game.gd.bloon_order
     from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
@@ -475,6 +480,7 @@ def rush(mid, slot, t0, t1):
             if bid not in every:
                 every[bid] = (int(r.tick), order[int(b.type_idx[j])], round(float(b.distance[j]), 1),
                               "sent" if b.sent[j] else "round")
+            lastd[bid] = (int(r.tick), round(float(b.distance[j]), 3), int(b.route[j]), bool(b.popped[j]))
         for bid in list(every):
             if bid not in alive and bid not in gone:
                 gone[bid] = int(r.tick)
@@ -529,8 +535,11 @@ def rush(mid, slot, t0, t1):
           "(tick, rbe) / gone tick:")
     for bid, (t, typ, d, o) in sorted(every.items(), key=lambda kv: kv[1][0]):
         if d < 5:
+            ld = lastd.get(bid)
             print(f"   {t} {typ} {o} id {bid} -> " + (f"leaked {leak[bid][0]} rbe {leak[bid][2]}" if bid in leak
-                                                      else f"gone {gone.get(bid)}"))
+                                                      else f"gone {gone.get(bid)}") +
+                  (f" | last alive tick {ld[0]} distance {ld[1]} route {ld[2]} length {float(lut[ld[2]]):.3f} popped "
+                   f"flag {ld[3]}" if ld else ""))
     print("sim leaks of bloons first seen past the track start:",
           [(v[0], v[1], v[2], every.get(bid, (None,) * 4)[3]) for bid, v in sorted(leak.items(), key=lambda kv: kv[1][0])
            if bid not in every or every[bid][2] >= 5])

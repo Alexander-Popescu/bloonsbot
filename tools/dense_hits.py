@@ -236,7 +236,20 @@ def exits(tr, slot):
     for t, d, p, typ, drop, gone in out:
         end[p] = max(end[p], d)
     print("path exits (largest last distance):", {p: round(v, 2) for p, v in end.items()})
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.engine.paths import side_routes
+    from bloonsim.trace.setup import trace_setup
+    from bloonsim.unknowns import UnknownsConfig
+    gd = load_game_data()
+    st = trace_setup(tr, gd, fit_map=False)
+    u = UnknownsConfig()
+    for ms in gd.map(st.map_name).sides:
+        rs = side_routes(gd, st.map_name, ms, u.link_flag_underground_bit, underground_span=u.underground_span)
+        print(f"sim route lengths {st.map_name} map side {ms}:", {k: round(float(v.length), 3) for k, v in rs.items()})
     lk = [round(end[p] - d, 2) for t, d, p, typ, drop, gone in out if drop and end[p] - d < 30]
+    for p in sorted(end):
+        v = sorted((round(d, 2), typ) for t, d, pp, typ, drop, gone in out if pp == p and drop and end[p] - d < 30)
+        print(f"path {p} leaks' last-frame distances (n {len(v)}): min {v[:3]} max {v[-3:]}")
     pn = [(t, typ, round(end[p] - d, 2)) for t, d, p, typ, drop, gone in out if not drop and end[p] - d < 20]
     print(f"leaks (left on a lives drop within 30 px of the exit): n {len(lk)}; exit - last distance: "
           f"{sorted(Counter(lk).items())[:30]}")
