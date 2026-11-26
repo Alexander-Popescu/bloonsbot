@@ -38,6 +38,22 @@ _HELD = {STATUS_FLAGS[k] for k in ("BloonChipperSuck", "ShredBloon", "MoveOnCurv
 _CHIPPED = {STATUS_FLAGS[k] for k in ("BloonChipperSuck", "ShredBloon")}  # a Bloonchipper's bloon (no projectile)
 
 
+def _fork(imp):
+    """``live.state.fork_base`` with ``MatchConfig.core`` = CORE; every tower with an imported aim point keeps it
+    (``flags["hand_aimed"]``: the player's recorded aim, as with no input in the real game; the "auto" hand-aim
+    stand-in, ``engine.weapons.wants_auto_aim``, would re-aim it at every shot)."""
+    from dataclasses import replace
+
+    from bloonsim.live.state import fork_base
+    f = fork_base(imp)
+    f.config = replace(f.config, core=CORE)
+    for side in f.sides:
+        for t in side.towers.values():
+            if t.aim_point is not None:
+                t.flags["hand_aimed"] = True
+    return f
+
+
 def _fate(seq, ids):
     """``seq``: [(tick, {id: (type, held statuses)})] from the fork tick on -> per id of ``ids`` its states at the
     fork and every change after it ((tick, type, statuses) or (tick, 'gone'))."""
@@ -582,13 +598,10 @@ def survey_trace(path):
     """One trace, both slots: forks every SURVEY_EVERY ticks from 60 ticks after the first tower appears, each run
     SURVEY_N ticks with the real inflow (as the single fork of :func:`main`); per fork and real tower one row: type,
     tiers, real / sim shots and pops (:func:`analyse` on both), and the field at +SURVEY_N (bloons, layers)."""
-    from dataclasses import replace
-
     from bloonsim.engine.bloons import add_bloon
     from bloonsim.engine.phases import StepContext
     from bloonsim.engine.targeting import bloon_static
     from bloonsim.live.importer import Importer, LiveContext, snapshots_of
-    from bloonsim.live.state import fork_base
     from bloonsim.match.match import Match
     from bloonsim.trace import dataset as DS
     tc = DS.open_context(path)
@@ -671,8 +684,7 @@ def survey_trace(path):
         if nxt is not None and snap.tick == nxt:
             nxt += SURVEY_EVERY
             try:
-                f = fork_base(imp)
-                f.config = replace(f.config, core=CORE)
+                f = _fork(imp)
                 cur = {"at": snap.tick, "m": Match.from_state(f, gd), "inv": {s: _inv(imp, s) for s in (0, 1)},
                        "real": defaultdict(list), "sim": defaultdict(list), "towers": defaultdict(dict),
                        "tiers0": defaultdict(dict), "now": {}, "powers": set(),
@@ -910,12 +922,8 @@ def main():
         prev_alive = _alive_dist(fr)
         if snap.tick > a.at + a.n:
             break
-    from dataclasses import replace
-
-    from bloonsim.live.state import fork_base
     from bloonsim.match.match import Match
-    fork = fork_base(imp)
-    fork.config = replace(fork.config, core=CORE)
+    fork = _fork(imp)
     print("import notes:", [n for n in imp.ctx.notes if n.startswith("fork")][-6:])
     print("projectile records at the fork (imported / dropped by reason):", imp.proj_counts[a.slot])
     print("tower modifiers at the fork:", {t.id: [(getattr(md, "name", None) or type(md).__name__) for md in
