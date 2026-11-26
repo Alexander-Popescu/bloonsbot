@@ -319,6 +319,8 @@ NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"bloon_adjustment", "boost_reducer", 
 #: flags dict and read natively by fs_projectiles.cpp tower_left_hand, fs_weapons.cpp launch_position and
 #: fs_actions.cpp do_command / apply_upgrade; bridge._tower_reason checks their types (int or bool)
 NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"hand", "launch_mirror"}
+#: [redeploy] tower +0x146 as a RedeployTower flight leaves it (engine.aircraft.can_upgrade_flag, fs_aircraft.cpp)
+NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"can_upgrade"}
 #: [package 7] TowerState.flags keys of a CreateTower sub-tower (pending until its first TOWERS loop ends)
 NATIVE_SUBTOWER_FLAGS: frozenset[str] = NATIVE_TOWER_FLAGS | {"pending_add"}
 #: ProjectileState.private keys of a native projectile (spawn_projectile's keys, then payload / hit id / the world

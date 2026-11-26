@@ -359,7 +359,7 @@ static void mega_plan(const Data& d, const Side& side, const PowSpec& ps, i64 se
         state = minstd_next(state);
         i64 fallback = state & 1;
         const TowerDefA* td = d.act.tower(t.type_name);
-        if (mega_path(t, ps.mega_rule, 0) == -1 || !td || td->combos.empty()) continue;  // _can_upgrade_flag
+        if (mega_path(t, ps.mega_rule, 0) == -1 || !td || !air_can_upgrade_flag(d, t)) continue;  // _can_upgrade_flag
         i64 path = mega_path(t, ps.mega_rule, fallback);
         if (path == -1) continue;
         i64 lv[2] = {mega_level(t, 0), mega_level(t, 1)};
@@ -492,7 +492,7 @@ static bool placement_ok(Ctx& c, Side& side, const PowSpec& ps, double x, double
     if (!ps.has_fp) return false;
     const MaskData* m = c.d.act.mask(side.map_name, side.map_side);
     if (!m) return false;
-    if (!mask_allows(*m, ps.fp, x, y) && !(ps.fp.on_path && near_route(*m, x, y))) return false;
+    if (!mask_allows(*m, ps.fp, x, y, side.mask_mods) && !(ps.fp.on_path && near_route(*m, x, y))) return false;
     const TowerDefA* td = c.d.act.tower(ps.tower_type);
     if (!td) return false;
     bool has_block = false;

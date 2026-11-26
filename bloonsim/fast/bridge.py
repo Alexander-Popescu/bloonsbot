@@ -605,6 +605,8 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
         for bid, pids in side.homing.items():
             if type(bid) is not int or type(pids) is not list or not all(type(x) is int for x in pids):
                 return R("homing", "homing entry types")
+        if not all(_mask_mod_ok(m) for m in side.mask_mods):  # [redeploy] fs_aircraft.cpp mask_mod_from
+            return R("tower_state", "mask modifier types")
         for t in side.towers.values():
             r = _tower_reason(gd, side, t)
             if r:

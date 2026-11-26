@@ -307,8 +307,12 @@ def tower_command(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: 
             x, y = float(args[0]), float(args[1])
         except (IndexError, TypeError, ValueError):
             return RejectReason.INVALID_ARGUMENT
-        why = air.redeploy(side, gd, plane, st, target_tower_id, x, y,
-                           bool(ms.players[player].stats.get("abilities_blocked")))
+        from bloonsim.engine.tasks import powers_sabotage as _sab
+
+        # the ability button: Deactivated Abilities (CAbilityButton::Process @0x10033c2b8) / abilities_blocked
+        blocked = (_sab.ui_feature_disabled(ms, player, _sab.FEATURE_ABILITIES)
+                   or bool(ms.players[player].stats.get("abilities_blocked")))
+        why = air.redeploy(side, gd, plane, st, target_tower_id, x, y, blocked)
         return None if why is None else {
             "no_ability": RejectReason.NO_ABILITY, "blocked": RejectReason.ABILITIES_BLOCKED,
             "not_ready": RejectReason.ABILITY_NOT_READY}.get(why, RejectReason.INVALID_ARGUMENT)
