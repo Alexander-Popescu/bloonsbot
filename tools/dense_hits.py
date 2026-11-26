@@ -180,6 +180,7 @@ def analyse(ticks, towers, radius, rbe):
                         best, bd = pid, d
                 if best is not None:
                     P[best]["pops"].append(g)
+                    P[best].setdefault("pop_at", []).append((t, g, v[0]))
                     popper[g] = best
                     if parent.get(g) is not None and popper.get(parent[g]) == best:
                         P[best]["child_same"] += 1
@@ -658,6 +659,10 @@ def main():
     print("projectile records at the fork (imported / dropped by reason):", imp.proj_counts[a.slot])
     print("tower modifiers at the fork:", {t.id: [(getattr(md, "name", None) or type(md).__name__) for md in
                                                   t.modifiers] for t in fork.sides[a.slot].towers.values()})
+    seeded = defaultdict(set)  # sim projectile hit id -> the bloons whose hit ring holds it at the fork
+    for bid, ring in fork.sides[a.slot].bloons.hit_ring.items():
+        for h in ring:
+            seeded[int(h)].add(int(bid))
     m = Match.from_state(fork, gd)
     inv = _inv(imp, a.slot)
     stw = {inv.get(t.id): t for t in fork.sides[a.slot].towers.values()}
@@ -674,6 +679,7 @@ def main():
     from bloonsim.engine.bloons import add_bloon
     from bloonsim.engine.phases import StepContext
     sim = []
+    sim0 = (a.at, *_sim_tick(m.state, a.slot, gd, inv))  # the fork's own frame
     side = m.state.sides[a.slot]
     if a.power:
         from bloonsim.match.actions import ActivatePower
@@ -723,6 +729,14 @@ def main():
             print(f"  {lab} projectiles of tower {a.detail} (first, last, pierce first..last, pops, child-same):",
                   [(q["first"], q["last"], f"{q['pierce0']}..{q['pierce']}", len(q["pops"]), q["child_same"])
                    for q in PP.values() if q["owner"] == a.detail])
+    real0 = (a.at, *_real_tick(fr_at, tr)[:3])
+    print("  sim hit rings seeded at the fork (projectile hit id: bloons):", {k: sorted(v) for k, v in seeded.items()})
+    for lab, (_, lay0, PP) in (("real", analyse([real0] + real[:2], towers, radius, rbe)),
+                               ("sim ", analyse([sim0] + sim[:2], towers, radius, rbe))):  # the first two ticks' pops
+        print(f"  {lab} field at +0/+1/+2 {lay0}; pops at +1/+2 (tick, bloon, type, projectile, owner, seeded at the "
+              f"fork):",
+              sorted((t, g, ty, pid, q["owner"], g in seeded.get(pid, ()) if lab == "sim " else None)
+                     for pid, q in PP.items() for t, g, ty in q.get("pop_at", ()) if t <= a.at + 2))
     for lab, tl in (("real", rl), ("sim ", sl)):
         print(f"  {lab} field (tick, bloons, layers, lives):",
               [x for x in tl if (x[0] - a.at) in (1, 30, 60, 120, 200, 300)])
