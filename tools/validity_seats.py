@@ -99,8 +99,8 @@ WIN = 120  # a difference lasts when sim and record lives differ at both ends of
 
 def exact(rec, game, slot, end_tick):
     """Seat ``slot``: sim lives (event steps) against the record's lives timeline at every tick either steps (both
-    step functions), inside the game (0..end_tick - WIN). A difference lasts at t when |sim - record| > 0 at t and at
-    t + WIN. ``first``: first lasting tick, its round and size; ``d``: per round r with round r + 1 started, the
+    step functions), inside the game (0..end_tick - WIN). A difference lasts at t when |sim - record| > 0 at t, at
+    every tick in (t, t + WIN] where either steps, and at t + WIN. ``first``: first lasting tick, its round and size; ``d``: per round r with round r + 1 started, the
     lasting difference at the record's start tick of round r + 1 (0 when not lasting); ``max``: the largest lasting
     difference (tick, round, size); ``bands``: per round the largest |lasting difference| at any compared tick."""
     from bloonsim.players.pro import record_round_starts
@@ -116,12 +116,15 @@ def exact(rec, game, slot, end_tick):
         i = bisect_right(keys[id(tl)], t)
         return tl[i - 1][1] if i else None
 
-    def diff(t):
+    def raw(t):
         a, b = at(stl, t), at(rtl, t)
-        if a is None or b is None or a == b:
+        return 0 if a is None or b is None else a - b
+
+    def diff(t):  # the difference at t when it is nonzero at t, at every step tick in (t, t + WIN] and at t + WIN
+        v = raw(t)
+        if not v or not raw(t + WIN):
             return 0
-        a2, b2 = at(stl, t + WIN), at(rtl, t + WIN)
-        return a - b if a2 is not None and b2 is not None and a2 != b2 else 0
+        return v if all(raw(u) for u in ticks[bisect_right(ticks, t):bisect_right(ticks, t + WIN)]) else 0
 
     def rnd(t):
         return max((k for k, v in rst.items() if v <= t), default=0)
@@ -266,7 +269,7 @@ def table(spec, vs):
                      if y else ""))
             if x["misses"]:
                 print("    misses", x["misses"][:4])
-    print(f"lasting = |sim - record| > 0 at t and t+{WIN}; band value per seat = its largest |lasting difference| at a "
+    print(f"lasting = |sim - record| > 0 at t, at every step tick of either in (t, t+{WIN}] and at t+{WIN}; band value per seat = its largest |lasting difference| at a "
           "round end (record's next round start) in the band")
     for b, _lo, _hi in bands:
         v, w = agg[b], aggb[b]
@@ -447,6 +450,7 @@ def rush(mid, slot, t0, t1):
     while r.tick < t0 - 400 and game.advance(min(60, t0 - 400 - r.tick)):
         pass
     seen, gone, leak, i = {}, {}, {}, len(r.state.events.events)
+    every, slives = {}, []
     sends = []
     order = game.gd.bloon_order
     from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
@@ -464,12 +468,18 @@ def rush(mid, slot, t0, t1):
             alive.add(bid)
             if bid not in seen and bool(b.sent[j]):
                 seen[bid] = (int(r.tick), order[int(b.type_idx[j])], round(float(b.distance[j]), 1))
-        for bid in list(seen):
+            if bid not in every:
+                every[bid] = (int(r.tick), order[int(b.type_idx[j])], round(float(b.distance[j]), 1),
+                              "sent" if b.sent[j] else "round")
+        for bid in list(every):
             if bid not in alive and bid not in gone:
                 gone[bid] = int(r.tick)
         evs = r.state.events.events
         for e in evs[i:]:
             k = str(getattr(e.kind, "value", e.kind))
+            if k in ("lives_lost", "lives_gained") and e.player == slot:
+                slives.append((int(e.tick), (1 if k == "lives_gained" else -1) * int(e.data.get("amount") or 0),
+                               {kk: vv for kk, vv in e.data.items() if kk != "amount"}))
             if k == "bloon_leaked" and e.player == slot:
                 leak[int(e.data.get("id"))] = (int(e.tick), e.data.get("type"), e.data.get("rbe"))
             elif k in ("send_queued", "send_started", "send_purchased"):
@@ -507,6 +517,16 @@ def rush(mid, slot, t0, t1):
     rtl = [(int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(slot)) or () if n is not None]
     rs = [(t, n) for t, n in rtl if t0 - 400 <= t <= t1]
     print("record lives steps:", rs, "lost", (rs[0][1] - rs[-1][1]) if rs else 0)
+    print("sim lives changes (tick, amount, data):", slives)
+    print("every bloon entering the defender's track (distance < 5 when first seen): tick type origin -> leaked "
+          "(tick, rbe) / gone tick:")
+    for bid, (t, typ, d, o) in sorted(every.items(), key=lambda kv: kv[1][0]):
+        if d < 5:
+            print(f"   {t} {typ} {o} id {bid} -> " + (f"leaked {leak[bid][0]} rbe {leak[bid][2]}" if bid in leak
+                                                      else f"gone {gone.get(bid)}"))
+    print("sim leaks of bloons first seen past the track start:",
+          [(v[0], v[1], v[2], every.get(bid, (None,) * 4)[3]) for bid, v in sorted(leak.items(), key=lambda kv: kv[1][0])
+           if bid not in every or every[bid][2] >= 5])
 
 
 def tower(name, seqs):
