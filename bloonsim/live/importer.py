@@ -51,7 +51,8 @@ the finders a clone of the same state (the live fork base).
     the tick).
 
 Everything the recorder does not capture is listed in ``memstate.FIELD_TABLE`` / ``RECORDER_GAPS``; the fork drops
-projectiles, statuses other than Camo / Regen and a popped bloon's MultiLayerDamage (:meth:`Importer._statuses`),
+projectiles (but a Bloonchipper grab, :meth:`Importer._put_grabs`), the statuses :meth:`Importer._statuses` does
+not list (it imports Camo / Regen, a popped bloon's MultiLayerDamage, ShredBloon, MoveOnCurve, Glue and Ice),
 and collectables (the imported pickups carry no task-tree reference
 for the fast core; a fork's player does not collect).
 """
@@ -81,6 +82,10 @@ _MODE_BY_FLAG = {v: k for k, v in TARGET_MODE_FLAGS.items()}
 _CAMO = STATUS_FLAGS["Camo"]
 _REGEN = STATUS_FLAGS["Regen"]
 _MLD = STATUS_FLAGS["MultiLayerDamage"]
+_DR = STATUS_FLAGS["DiminishingReturns"]
+#: the Glue / Ice statuses Importer._statuses imports from the applying tower's task
+_SLOW_BITS = frozenset(STATUS_FLAGS[n] for n in ("Glue", "StrongGlueTop", "StrongGlueBottom", "Ice", "Slow",
+                                                 "Permafrost"))
 #: distance along the route under which a new bloon counts as freshly spawned (natural or sent), not a child
 SPAWN_DISTANCE = 30.0
 #: track distance within which a new bloon of a child type of a bloon popped in the previous frame is its child
@@ -448,7 +453,7 @@ class Importer:
                 continue
             self._bloons(s, fr, T)  # first: the weapons' targets are this frame's bloons
             self._towers(s, fr, ctx, T)
-            self._statuses(s, fr)  # after the towers: a chipper's held bloons and its store
+            self._statuses(s, fr, ctx)  # after the towers: a chipper's held bloons and its store
             self._banks(s)
             self._queue(s, fr, ctx, T)
             self._round_completion(s, fr)
@@ -1291,7 +1296,7 @@ class Importer:
         if alive_now:  # engine-created bloons (a fork's next spawns) must sort after the client's ids
             self.ms.ids.next_id = max(self.ms.ids.next_id, max(alive_now) + 1)
 
-    def _statuses(self, s: int, fr: "Frame") -> None:
+    def _statuses(self, s: int, fr: "Frame", ctx: Any) -> None:
         """The bloon statuses the engine needs beyond the Camo / Regen row flags (records: type, class, duration,
         remaining, +0x68, expired; no source tower, no amounts).
 
@@ -1310,11 +1315,18 @@ class Importer:
           engine flag no-move.
         - The store of each bloon-store weapon: its shredding bloons that were seen with BloonChipperSuck (the
           grabbed ones; a shredding bloon's children carry ShredBloon only).
-        BloonChipperSuck (a grab in flight) is not imported: the grab projectile is not, so the bloon is free."""
+        BloonChipperSuck (a grab in flight) is not imported: the grab projectile is not, so the bloon is free.
+        - Glue / StrongGlueTop / StrongGlueBottom / Ice / Slow / Permafrost not expired: ``engine.status.apply_status``
+          of the first StatusEffect task of that type in the weapons of the field's tower nearest the bloon that has
+          one (a Glue Gunner / Ice Tower: speed scale, DoT rate, MOAB multipliers, source tower), then the record's
+          remaining, duration and layers (+0x68: 1 or -1 for these); the DiminishingReturns the task adds gets the
+          DiminishingReturns record's remaining and duration (its count of applications is 1). The DoT timer is the task's InitialTimer (the
+          record holds none); a bloon immune to the status or without such a tower on the field keeps none."""
         import math
 
         from bloonsim.engine.status import (_CURVE, _CURVE_DURATION, _SHRED, _SUCK, BF_INACTIVE, BF_NOMOVE,
-                                            StatusInstance, _new_curve, _new_shred, set_bloon_flags)
+                                            StatusInstance, _new_curve, _new_shred, apply_status, set_bloon_flags,
+                                            status_type_bit)
         from bloonsim.engine.towers import spec
 
         side = self.ms.sides[s]
@@ -1322,9 +1334,18 @@ class Importer:
         grabbed = self.grabbed[s]
         alive = set()
         stores = []  # (tower, weapon, ShredBloon task params)
+        appliers: dict[int, list[tuple[Any, Any]]] = {}  # Glue / Ice status bit -> [(tower, StatusEffect task)]
         for t in side.towers.values():
+            seen_bits: set[int] = set()
             for j, w in enumerate(spec(self.gd, t).weapons):
-                if w is None or not w.params.get("UseBloonStore") or j >= len(t.weapons) or t.weapons[j] is None:
+                if w is None:
+                    continue
+                for k in w.walk():
+                    bit = status_type_bit(k.params.get("Status") or "") if k.type == "StatusEffect" else None
+                    if bit in _SLOW_BITS and bit not in seen_bits:
+                        seen_bits.add(bit)
+                        appliers.setdefault(bit, []).append((t, k))
+                if not w.params.get("UseBloonStore") or j >= len(t.weapons) or t.weapons[j] is None:
                     continue
                 task = next((k for k in w.walk() if k.params.get("Status") == "ShredBloon"), None)
                 stores.append((t, t.weapons[j], task.params if task is not None else {}))
@@ -1350,6 +1371,21 @@ class Importer:
                     tb.statuses.setdefault(bid, {})[_MLD] = StatusInstance(
                         bit=_MLD, remaining=-1.0, layers_left=1, permanent=True, params={"flag_0x74": False})
                     tb.overflow[bid] = -f32(float(b["health"]))
+                if typ in appliers and not st["expired"] and r is not None:
+                    bx, by = float(tb.x[r]), float(tb.y[r])
+                    tower, task = min(appliers[typ], key=lambda e: (e[0].x - bx) ** 2 + (e[0].y - by) ** 2)
+                    tb.statuses.get(bid, {}).pop(typ, None)
+                    if apply_status(side, self.gd, ctx, r, task, source_tower=tower.id, source_player=s):
+                        inst = tb.statuses[bid][typ]
+                        inst.remaining = rem
+                        inst.duration = f32(float(st["duration"]))
+                        inst.layers_left = int(st["layers"])
+                        dr = tb.statuses[bid].get(_DR)
+                        rec = next((x for x in b["statuses"] if int(x["type"]) == _DR and not x["expired"]), None)
+                        if dr is not None and rec is not None:  # the task's DiminishingReturns: the record's time
+                            dr.remaining, dr.duration = f32(float(rec["remaining"])), f32(float(rec["duration"]))
+                            dr.params["timers"][typ] = min(dr.params["timers"].get(typ, dr.remaining), dr.remaining)
+                    continue
                 if typ not in (_SHRED, _CURVE) or st["expired"] or r is None:
                     continue
                 e = nearest(float(tb.x[r]), float(tb.y[r]))

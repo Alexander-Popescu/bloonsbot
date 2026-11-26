@@ -557,11 +557,22 @@ def main():
     ap.add_argument("--placements", action="store_true", help="per placement / upgrade: the delay to the first shot")
     ap.add_argument("--exits", action="store_true", help="the track distance of bloons in their last frame")
     ap.add_argument("--paths", action="store_true", help="the path index of the bloons entering, against the sim rule")
+    ap.add_argument("--towers", action="store_true", help="the tower types per slot and the tick each first appears")
     ap.add_argument("--map", action="store_true", help="TRACE is a map name: its spawn pattern and the sim's routes")
     a = ap.parse_args()
     if a.map:
         from bloonsim.data.gamedata import load_game_data
         map_routes(load_game_data(), a.trace)
+        return
+    if a.towers:
+        from bloonsim.trace.reader import Trace
+        p = Path(a.trace)
+        for f in sorted(p.rglob("*.btrace")) if p.is_dir() else [p]:  # a folder: every trace under it
+            tr, first = Trace.open(str(f)), {}
+            for fr in tr.frames():
+                for t in fr.towers:
+                    first.setdefault((fr.slot, tr.tower_name(t["type"])), fr.tick)
+            print(f.name, "tower types (slot, type: first tick):", dict(sorted(first.items())), flush=True)
         return
     if a.placements or a.exits or a.paths:
         from bloonsim.trace.reader import Trace
