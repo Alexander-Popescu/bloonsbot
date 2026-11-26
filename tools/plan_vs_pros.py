@@ -152,6 +152,38 @@ def write_plans(template: str, maps: list[str], where: str) -> int:
     return 0
 
 
+def peer_games(maps: list[str]) -> int:
+    """``--peer``: per map side, its plan file's plan played from the match's start against the eco peer to the end
+    of round 3 (``search.Game.lead``: the live rules, the live reaction); per round's end the plan steps done and
+    our lives, then income, cash and the steps the game dropped (refused by the engine)."""
+    from bloonsim.decision_core import plan as PL
+
+    from ladder_lib.params import LadderParams
+    from ladder_lib.search import ME, Game
+
+    for mp in maps:
+        for side in ("left", "right"):
+            pl = PL.load(mp, side)
+            with contextlib.redirect_stdout(io.StringIO()):
+                g = Game(mp, side, 1, LadderParams())
+                g.setup()
+            got, words, lead = set(), [], None
+            for m in (2, 3, 4):
+                lead = g.lead(pl, m, lead)
+                r = lead[0]
+                new = [i for i in range(len(pl.all)) if i not in got and PL.done(pl, i, r.state, ME, lead[3]["dropped"])]
+                got |= set(new)
+                words.append(f"by r{m} (t{int(r.tick)}, lives {int(r.lives(ME))}): "
+                             + (", ".join(PL.words(pl, i) for i in new) or "nothing"))
+            print(f"{mp} {side}: " + "; ".join(words) + f" | income {float(r.income(ME)):.0f} cash "
+                  f"{float(r.cash(ME)):.0f} | dropped: "
+                  + (", ".join(PL.words(pl, i) for i in sorted(lead[3]["dropped"])) or "none") + " | on the board: "
+                  + ", ".join(f"{t.type_name}@{t.x:.0f},{t.y:.0f} {tuple(t.upgrade_seq)}"
+                              for _i, t in sorted(r.state.sides[ME].towers.items())
+                              if getattr(t, "kind", "tower") == "tower"), flush=True)
+    return 0
+
+
 def seeded(path: str, map_name: str, side: str, k: int):
     """The plan of search result ``path`` (another map side's) on this map side (``search.seeded``)."""
     from ladder_lib.params import LadderParams
@@ -384,7 +416,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lines", nargs=2, default=None, metavar=("VERSION", "ROUND"),
                     help="only print the seat line (with the plan the game played) of every game of "
                          "ladder/VERSION/own/rROUND, by map and the bot's side")
+    ap.add_argument("--peer", action="store_true", help="only play each --maps side's plan file against the eco peer "
+                                                        "to the end of round 3 (search.Game.lead)")
     a = ap.parse_args(argv)
+    if a.peer:
+        return peer_games(a.maps or [])
     if a.lines:
         pool, gd = P.load_pool(), arena()[0]
         for g in sorted(load_games(a.lines[0], "own", int(a.lines[1])), key=lambda g: (g["map"], g["fid"])):
