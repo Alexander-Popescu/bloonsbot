@@ -654,14 +654,24 @@ static void process_flying(Ctx& c, Side& side, Tower& a) {
         recombine_if_dirty(c, side, a);
         i64 id = a.id;
         Scratch<i64> slots_s;  // [C4a]
-        runnable_slots_into(a, ts, *slots_s);
-        for (i64 slot : *slots_s) {
-            if (slot < 0 || slot >= (i64)a.weapons.size()) continue;
-            WeaponSt& ws = a.weapons[(size_t)slot];
-            const WeaponSpec* w = ts.weapon(slot);
-            if (ws.present && w) process_weapon(c, side, a, ws, *w);
-            if (!side.tower(id)) return;
-        }
+        struct Arg {
+            Ctx& c;
+            Side& side;
+            Tower& a;
+            const TowerSpec& ts;
+            i64 id;
+        } arg{c, side, a, ts, id};
+        run_weapon_slots(a, ts, *slots_s, [](void* p, i64 slot) -> int {
+            Arg& g = *(Arg*)p;
+            int fired = 0;
+            if (slot >= 0 && slot < (i64)g.a.weapons.size()) {
+                WeaponSt& ws = g.a.weapons[(size_t)slot];
+                const WeaponSpec* w = g.ts.weapon(slot);
+                if (ws.present && w) fired = process_weapon(g.c, g.side, g.a, ws, *w) ? 1 : 0;
+            }
+            return g.side.tower(g.id) ? fired : -1;
+        }, &arg);
+        if (!side.tower(id)) return;
         a.air.elapsed = f32(a.air.elapsed + DT);
         if (ts.air.has_duration) {  // [package 6+] Duration > 0: lifetime_left, removal at elapsed >= Duration
             a.sub.has_life = true;

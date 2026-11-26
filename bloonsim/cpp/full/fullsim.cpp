@@ -122,6 +122,7 @@ struct EngineWrite {
 // sources is listed here.
 static const char* const PREWARM[] = {
     "CollectIds", "hand", "switch_hand", "launch_mirror",  // [collects] [hand] [hand-launch]
+    "HeliPilot",  // fs_weapons.cpp find_weapon_target (spotting through the helicopter)
     "SetCursor","action:UpgradeTower (native spec)", "air", "rotates_to_target", "AircraftSpeed", "parent_type",
     "child_spacing_px", "spawn_modifier_affects:", "ParticleEffect", "collectable_spawned", "collectable_expired",
     "collected", "bank_deposited", "bank_interest", "bank_withdrawn", "value", "tower", "balance", "before", "after",

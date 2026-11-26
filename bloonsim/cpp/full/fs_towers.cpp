@@ -59,33 +59,38 @@ const TowerSpec& spec_of(const State& s, const Tower& t) { return *s.data->specs
 // TOWERS phase (engine.towers.process_towers)
 // ------------------------------------------------------------------------------------------------------------
 
-void advance_sequence(Tower& t, i64 slot) {
-    Val* groups = dget_mut(t.flags, K2::seq_groups);
-    if (!groups || !groups->truthy()) return;
-    Val* pos = dget_mut(t.flags, K2::seq_pos);
-    if (!pos) {
-        std::vector<Val> z(groups->l.size(), Val::in(0));
-        t.flags.push_back(KV{K2::seq_pos, Val::list(std::move(z))});
-        pos = &t.flags.back().v;
-        groups = dget_mut(t.flags, K2::seq_groups);
+// engine.towers.run_weapon_slots (CBaseTower::Process @0x1002b2658 weapon loop): `run(slot)` is one ProcessWeapon,
+// 1 fired, 0 not, -1 the tower is gone (stop). A FiringSequence group's index advances after its slot ran when it
+// fired, its enabled flag (+0x48, read before the call) was clear, or it is out of ammo (0x1002b2778-0x1002b27f0)
+void run_weapon_slots(Tower& t, const TowerSpec& ts, std::vector<i64>& res, int (*run_fn)(void*, i64), void* arg) {
+    auto run = [&](i64 s) { return run_fn(arg, s); };
+    runnable_slots_into(t, ts, res);
+    if (!ts.fires_in_sequence) {
+        for (i64 s : res)
+            if (run(s) < 0) return;
+        return;
     }
-    for (size_t g = 0; g < groups->l.size(); g++) {
-        const auto& grp = groups->l[g].l;
+    size_t ng = ts.firing_sequence.size();
+    for (size_t g = 0; g < ng; g++) {
+        const auto& grp = ts.firing_sequence[g];
         if (grp.empty()) continue;
         i64 n = (i64)grp.size();
-        i64 p = pos->l[g].i;
-        i64 m = ((p % n) + n) % n;
-        if (grp[m].i == slot) pos->l[g] = Val::in((((p + 1) % n) + n) % n);
+        i64 p = dget(t.flags, K2::seq_pos)->l[g].i;
+        i64 s = grp[(size_t)(((p % n) + n) % n)];
+        if (s < 0 || s >= (i64)t.weapons.size() || !t.weapons[(size_t)s].present) continue;
+        bool enabled = t.weapons[(size_t)s].enabled;
+        int fired = run(s);
+        if (fired < 0) return;
+        const WeaponSt& ws = t.weapons[(size_t)s];
+        if (fired || !enabled || (ws.has_ammo && ws.ammo <= 0))
+            dget_mut(t.flags, K2::seq_pos)->l[g] = Val::in((((p % n) + n) % n + 1) % n);
     }
+    for (i64 s : res)
+        if (run(s) < 0) return;
 }
 
-std::vector<i64> runnable_slots(Tower& t, const TowerSpec& ts) {
-    std::vector<i64> out;
-    runnable_slots_into(t, ts, out);
-    return out;
-}
-
-// [C4a] runnable_slots into a caller's (scratch) vector: the common no-sequence case allocates nothing
+// [C4a] into a caller's (scratch) vector: every slot with a weapon (no FiresWeaponsInSequence), else the
+// ManuallyFired slots (run after the groups); keeps flags["seq_groups"] / ["seq_pos"] in step with the spec
 void runnable_slots_into(Tower& t, const TowerSpec& ts, std::vector<i64>& res) {
     res.clear();
     if (!ts.fires_in_sequence) {
@@ -120,23 +125,9 @@ void runnable_slots_into(Tower& t, const TowerSpec& ts, std::vector<i64>& res) {
             dset(t.flags, K2::seq_pos, Val::list(std::move(z)));
         }
     }
-    const Val* pos = dget(t.flags, K2::seq_pos);
-    std::vector<i64> current, listed;
-    for (size_t g = 0; g < ts.firing_sequence.size(); g++) {
-        const auto& grp = ts.firing_sequence[g];
-        for (i64 s : grp) listed.push_back(s);
-        if (grp.empty()) continue;
-        i64 n = (i64)grp.size();
-        i64 p = pos->l[g].i;
-        i64 s = grp[(size_t)(((p % n) + n) % n)];
-        if (std::find(current.begin(), current.end(), s) == current.end()) current.push_back(s);
-    }
     for (i64 s : slots) {
-        if (std::find(current.begin(), current.end(), s) != current.end()) res.push_back(s);
-        else if (std::find(listed.begin(), listed.end(), s) == listed.end()) {
-            const WeaponSpec* w = ts.weapon(s);
-            if (w && w->manually_fired) res.push_back(s);
-        }
+        const WeaponSpec* w = ts.weapon(s);
+        if (w && w->manually_fired) res.push_back(s);
     }
 }
 
@@ -148,18 +139,27 @@ FS_SPLIT static void process_tower(Ctx& c, Side& side, Tower& t, std::vector<i64
     if (!t.enabled) return;
     recombine_if_dirty(c, side, t);  // fs_modifiers.cpp (Village auras)
     // [pw-sabotage] CBaseTower::ProcessWeapon 0x1002b2ddb: no weapon Process while not functionally enabled
-    if (!t.mods.empty() && !functionally_enabled(t)) return;
+    // (ProcessWeapon returns 0; the sequence loop still runs)
+    bool functional = t.mods.empty() || functionally_enabled(t);
     const TowerSpec& ts = spec_of(c.s, t);
-    runnable_slots_into(t, ts, slots);  // [C4a]
     TowerReads tr;  // [C9-3] flags["facing"] once per tower (fs_weapons.cpp TowerReads: no slot writes it)
     tr.facing = val_num(dget(t.flags, K2::facing), 0.0);
-    for (i64 slot : slots) {
-        if (slot < 0 || slot >= (i64)t.weapons.size()) continue;
-        WeaponSt& ws = t.weapons[(size_t)slot];
-        const WeaponSpec* w = ts.weapon(slot);
-        if (!ws.present || !w) continue;
-        process_weapon(c, side, t, ws, *w, &tr);
-    }
+    struct Arg {
+        Ctx& c;
+        Side& side;
+        Tower& t;
+        const TowerSpec& ts;
+        TowerReads& tr;
+        bool functional;
+    } arg{c, side, t, ts, tr, functional};
+    run_weapon_slots(t, ts, slots, [](void* p, i64 slot) -> int {
+        Arg& a = *(Arg*)p;
+        if (!a.functional || slot < 0 || slot >= (i64)a.t.weapons.size()) return 0;
+        WeaponSt& ws = a.t.weapons[(size_t)slot];
+        const WeaponSpec* w = a.ts.weapon(slot);
+        if (!ws.present || !w) return 0;
+        return process_weapon(a.c, a.side, a.t, ws, *w, &a.tr) ? 1 : 0;
+    }, &arg);
 }
 
 void process_towers(Ctx& c) {

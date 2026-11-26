@@ -1232,6 +1232,7 @@ def _weapon(gd: "GameData", w: Any, ref: tuple) -> dict[str, Any]:
         "self_camo": bool(p["CanSelfTargetCamo"]) if "CanSelfTargetCamo" in p else None,
         "filter": compile_filter(gd, p.get("TargetingFilter")), "targeting_arc": float(p.get("TargetingArc", 0.0)),
         "can_spot": bool(p.get("CanSpotFromOtherTowers")),
+        "disable_slot_out_of_ammo": bool(p.get("DisableSlotWhenOutOfAmmo")),
         "total_ammo": None if p.get("TotalAmmo") is None else int(p["TotalAmmo"]),
         "allow_firing_only_on_round_start": bool(p.get("AllowFiringOnlyOnRoundStart")),
         "spread_cooldown": bool(p.get("SpreadCooldownOverRound", True)),

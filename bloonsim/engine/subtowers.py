@@ -81,13 +81,13 @@ def update_motion(side: "SideState", gd: "GameData", ctx: "StepContext", aircraf
 
 def _process_flying(side: "SideState", gd: "GameData", ctx: "StepContext", a: "TowerState",
                     spec: "ResolvedTower") -> None:
-    """[RE-AIR] One aircraft with flight state: ``CBaseTower::Process`` (weapons in ``runnable_slots`` order; then,
+    """[RE-AIR] One aircraft with flight state: ``CBaseTower::Process`` (weapons in ``run_weapon_slots`` order; then,
     while enabled, ``elapsed(+0x180) += dt`` and ``Duration > 0 and elapsed >= Duration`` set +0x184,
     0x1002b2c67-0x1002b2c91), ``CAircraft::Process`` @0x10029e278 -> ``UpdateMotion`` (always), then removal in the
     same tick (``CTowerManager::Process`` @0x10016de4c)."""
     from bloonsim.engine import aircraft as air
     from bloonsim.engine.modifiers import recombine_if_dirty
-    from bloonsim.engine.towers import remove_tower, runnable_slots
+    from bloonsim.engine.towers import remove_tower, run_weapon_slots
     from bloonsim.engine.weapons import process_weapon
 
     st = air.state(a)
@@ -95,13 +95,15 @@ def _process_flying(side: "SideState", gd: "GameData", ctx: "StepContext", a: "T
     a.flags["rotates_to_target"] = bool(air._field(gd, a, "RotatesToTarget", False))
     if a.enabled:
         recombine_if_dirty(side, gd, ctx, a)
-        for slot in runnable_slots(gd, a, spec):
+        def run(slot: int) -> bool | None:
             ws = a.weapons[slot] if slot < len(a.weapons) else None
             w = spec.weapons[slot] if slot < len(spec.weapons) else None
-            if ws is not None and w is not None:
-                process_weapon(side, gd, ctx, a, ws, w)
-            if a.id not in side.towers:
-                return
+            fired = process_weapon(side, gd, ctx, a, ws, w) if ws is not None and w is not None else False
+            return bool(fired) if a.id in side.towers else None
+
+        run_weapon_slots(gd, a, spec, run)
+        if a.id not in side.towers:
+            return
         dur = air._field(gd, a, "Duration", None)
         st.elapsed = f32(st.elapsed + ctx.dt)
         if dur is not None and float(dur) > 0.0:
