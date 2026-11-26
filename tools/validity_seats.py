@@ -466,7 +466,7 @@ def rush(mid, slot, t0, t1):
     from bloonsim.engine.towers import spec as tower_spec
     tw_shots, tw_proj, tw_pops0, in_rng, aimed = Counter(), Counter(), {}, defaultdict(Counter), defaultdict(Counter)
     prev_shots, seen_proj, aimed_type, shot_ticks = {}, set(), defaultdict(Counter), defaultdict(list)
-    shot_log, rng_ticks, dist_at = [], defaultdict(set), {}
+    shot_log, rng_ticks, dist_at, proj_log, proj_path = [], defaultdict(set), {}, {}, defaultdict(list)
     while r.tick <= t1 and game.advance(1):
         sd = r.state.sides[slot]
         if r.tick >= t0:
@@ -509,6 +509,14 @@ def rush(mid, slot, t0, t1):
                 if getattr(tk, "kind", None) == "projectile" and tk.id not in seen_proj:
                     seen_proj.add(tk.id)
                     tw_proj[int(tk.owner_tower)] += 1
+                if getattr(tk, "kind", None) == "projectile":  # per projectile: first / last tick, slot, path
+                    pl_ = proj_log.setdefault(tk.id, [int(r.tick), tk.task_ref[1] if len(tk.task_ref) > 1 else None,
+                                                     tk.target_bloon, round(tk.x, 1), round(tk.y, 1), None, None, None])
+                    pl_[5:8] = [int(r.tick), (round(tk.x, 1), round(tk.y, 1)), tk.pierce_left]
+                    jr = bb.row_of(int(tk.target_bloon)) if tk.target_bloon is not None else None
+                    proj_path[tk.id].append((int(r.tick), round(tk.x, 1), round(tk.y, 1), tk.pierce_left,
+                                             (round(float(bb.x[jr]), 1), round(float(bb.y[jr]), 1))
+                                             if jr is not None and jr >= 0 else None))
         if any(tw.kind == "tower" and not functionally_enabled(tw) for tw in sd.towers.values()):
             off_ticks.append(int(r.tick))
         for tw in sd.towers.values():  # a tower's weapons (slot, phase, timer) its first 30 ticks
@@ -606,6 +614,11 @@ def rush(mid, slot, t0, t1):
               f"projectiles {tw_proj.get(tw.id, 0)} pops {pops.get(tw.id, 0) - tw_pops0.get(tw.id, 0)} | shot targets "
               f"{ {k[1]: dict(v) for k, v in aimed_type.items() if k[0] == tw.id} } | shot ticks "
               f"{ {k[1]: v for k, v in shot_ticks.items() if k[0] == tw.id} }")
+    print("projectiles (id: first tick, weapon slot, target, x0, y0, last tick, last x,y, pierce left):")
+    for pid, v in sorted(proj_log.items()):
+        print(f"   {pid}: {v}")
+        if v[2] is not None and v[2] in leak:  # aimed at a bloon that leaked: its path (tick, x, y, pierce, target xy)
+            print(f"      path {proj_path[pid]}")
     print("leaked bloons in the window: id type leak tick | ticks inside each weapon's range {(tower, slot): n} | "
           "shots fired with it as the target {(tower, slot): n}:")
     for bid, v in sorted(leak.items(), key=lambda kv: kv[1][0]):
@@ -613,7 +626,9 @@ def rush(mid, slot, t0, t1):
             print(f"   {bid} {v[1]} t{v[0]} | in range {dict(in_rng.get(bid, {}))} | aimed {dict(aimed.get(bid, {}))}")
             ts = rng_ticks.get(bid, set())
             for t, key, tid, typ, d, rt in shot_log:
-                if (t, key) in ts and tid != bid:  # a shot of a weapon whose range held this bloon at that tick
+                if tid == bid:
+                    print(f"      t{t} {key} shot AT this bloon: distance {d} route {rt}")
+                elif (t, key) in ts:  # a shot of a weapon whose range held this bloon at that tick
                     print(f"      t{t} {key} shot at {tid} {typ} distance {d} route {rt}; this bloon distance, route "
                           f"{dist_at.get((bid, t))}")
 

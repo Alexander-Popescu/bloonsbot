@@ -27,6 +27,29 @@ DUEKWXS/0 (TrackPower_LightningBolts at t4993, first difference t5123).
   (tick, distance, which weapon) against the Apprentice's 0/1 weapons (Fireball AoE range 72 on impact, bolt
   pierce 3).
 
+### The Red of t2786, traced (`--rush DUEKCRA 0 2728 2790`, with the projectile lines added to the tool)
+
+- Bloon id 40, a round Red on route 0 (length 1389.68); it leaks at t2786. It is not a child: the earlier "first
+  seen past the track start" is the route-0 track whose first sample was taken late; it is a round bloon.
+- It was inside the Apprentice's range (both weapons) for 106 ticks in t2550-2790; its weapons aimed at it twice:
+  - t2731 bolt (slot 0, projectile 276, pierce 3) aimed at it at (209.7,194.0), distance 1346.6. The bolt pops one
+    bloon at t2732 next to the tower (pierce 3 -> 2) and is spent at t2738 near (182,190) on two more bloons of the
+    sent stream crossing the line (route 6), 32 px short of the Red.
+  - t2737 fireball (slot 3, projectile 277, pierce 1, ForcePersists) aimed at it at (214.4,194.0); it touches a bloon
+    near (179.5,189.2) at t2745 (CollisionType Once: the first bloon touched) and explodes there (AoE Range 72,
+    MaxTargets 30). The Red is then at about (220.7,194.0): 41.5 px from the centre, inside 72 x 0.625 = 45 plus its
+    HitAddon, but it is not popped. The window's 18 pops are the explosion's and the bolt's.
+- Speeds seen: the bolt 5.87 px per tick, the fireball 4.8 px per tick: 560 and 460 x 0.625 / 60, so the sim's
+  0.625 scale applies to projectile speed as well as to ranges.
+- Candidate, not checked in the sim: the explosion's GetBloonsInRange list held more than 30 bloons (the route-6
+  stream was passing), and the MaxTargets cut took the first 30 in grid order (x-major cells: the Red's column,
+  x 220, comes after the stream's columns, x 180-200), leaving the Red. The game's order is the same
+  (`GetBloonsInRange` @0x100108af6, see apprentice.md), so this alone does not explain the record; what can differ is
+  the set: which bloons were in the 45 px circle at that tick (positions a tick apart, the impact point).
+- Not done (time box): the count of bloons in the explosion's circle at t2745 and their order; the readings asked for
+  (the two weapons' timers, the fireball's contact rule, the weapon order in a tick, the first shot of the weapon
+  bought by the 0/1 upgrade) and the sensitivity runs.
+
 ## DUDODGR/0 the_rift (-17 at the end of round 5)
 
 - Board at the first part (t3930, round 4): MonkeyFarmer, MonkeyAce 0/0 (157,177) Any, BananaFarm (the
