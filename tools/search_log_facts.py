@@ -62,7 +62,8 @@ def kind(x: str) -> str:
 
 def main() -> int:
     lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-    val, order, stages, cur = {}, [], [], []
+    nd = int(sys.argv[2]) if len(sys.argv) > 2 else 0  # the fixed defence items (the result's "fixed")
+    val, order, stages, cur, cost = {}, [], [], [], {}
     words = Counter()
     for ln in lines:
         m = LINE.match(ln)
@@ -72,6 +73,7 @@ def main() -> int:
             if key not in val:
                 val[key] = int(m.group(1))
                 order.append(key)
+                cost[key] = (float(m.group(4)), int(m.group(5)))
             cur.append(key)
         elif ln.startswith(("enumerated:", "spot pass and the top", "layer:", "spot pass on the best")):
             stages.append((ln, cur))
@@ -87,12 +89,13 @@ def main() -> int:
               f"gain {None if best is None or top is None else top - best}")
         best = top
     # beams by search.search's rules (rounded values: ties at a whole dollar in valuation order)
-    seen = [k for k in order[:order.index(stages[1][1][-1]) + 1]]
+    seen = order[:order.index((stages[1][1] or stages[0][1])[-1]) + 1]
     ranked = sorted(seen, key=lambda k: -val[k])
-    beam = ranked[:3] + [c for c in {opening(c[1]): c for c in reversed(ranked)}.values() if c not in ranked[:3]]
+    beam = ranked[:3] + [c for c in {opening(c[1][nd:]): c for c in reversed(ranked)}.values() if c not in ranked[:3]]
     beams.append(beam)
     tags = {}
-    for li, (ln, ks) in enumerate(stages[2:-1], 1):
+    layers = [s for s in stages[2:] if s[0].startswith("layer:")]
+    for li, (ln, ks) in enumerate(layers, 1):
         prev = beams[-1]
         rk = {p: ("top3 #%d" % (prev.index(p) + 1) if prev.index(p) < 3 else "best of opening/timing") for p in prev}
         for k in ks:
@@ -132,6 +135,12 @@ def main() -> int:
     root = chain[-1]
     print(f"root in the enumeration: rank {er.index(root) + 1 if root in er else 'not enumerated'} of {len(er)}")
     print(f"enumerated dead {sum(val[k] < -1e14 for k in enum)}, past the spare {sum(-1e14 <= val[k] < -1e8 for k in enum)}")
+    print(f"all plans: within the spare {sum(val[k] >= -1e8 for k in val)}, past the spare "
+          f"{sum(-1e14 <= val[k] < -1e8 for k in val)}, dead {sum(val[k] < -1e14 for k in val)}")
+    secs = [cost[k][0] for k in val]
+    print(f"seconds per plan: mean {sum(secs) / max(1, len(secs)):.1f}, max {max(secs, default=0)}")
+    for k in sorted(val, key=lambda k: -cost[k][0])[:5]:
+        print(f"  expensive: {cost[k][0]} s, {cost[k][1]} forks, value {val[k]}: {k}")
     return 0
 
 
