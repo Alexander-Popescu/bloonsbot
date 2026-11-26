@@ -84,15 +84,39 @@ def held(rows: Sequence[dict]) -> bool:
     return bool(rows) and rows[0].get("state") == "holds"
 
 
-def money_step(thought: bool, short: Any, think: Any) -> list | None:
+def money_step(thought: bool, short: Any, think: Any, ok: Any = None) -> list | None:
     """The one rule of an economy step of the plan (``plan.next``), for the live player and every fork
-    (:func:`run`): it is played only after a think that bought nothing and found the position holding.
-    ``thought``: a think ran on this call (and bought nothing); ``short()``: the last think's position does not
-    hold (until a think finds it holding, no economy step), or it is the round of our last farm sale (no economy
-    step until the next round starts); ``think()``: run a think now, its actions. None: play
+    (:func:`run`): it is played only after a think that bought nothing and found the position holding, and
+    (``ok`` given: where thinks run) only when ``ok()``, the step's fork to the end of the next round, holds
+    (:func:`licensed`; :func:`next_end`). ``thought``: a think ran on this call (and bought nothing); ``short()``: the last think's
+    position does not hold (until a think finds it holding, no economy step), or it is the round of our last farm
+    sale (no economy step until the next round starts); ``think()``: run a think now, its actions. None: play
     the step; else the actions played instead of it (the think's answer; []: the step waits)."""
     acts = [] if thought or short() else think()
-    return acts if acts or short() else None
+    if acts or short():
+        return acts
+    return [] if ok is not None and not ok() else None
+
+
+def next_end(state: Any, gd: Any) -> int:
+    """The ticks from ``state`` to the end of the next round (at least :data:`HOLD_TICKS`)."""
+    from bloonsim.economy.ledger import round_ticks
+
+    rnd, into = P.clock(state)
+    return max(HOLD_TICKS, round_ticks(gd, max(1, rnd)) - into * (rnd > 0) + round_ticks(gd, max(1, rnd) + 1))
+
+
+def licensed(state: Any, me: int, gd: Any, acts: Sequence[Any], steps: P.Plan, sold: Any,
+             issued: Sequence[tuple[Any, int]] = (), zero: bool = False, hush: int = -1) -> bool:
+    """Whether the fork of ``state`` with the economy step's ``acts`` bought now holds (``plan.past``; ``zero``: loses
+    no lives) to the end of the next round (:func:`far`), with the plan's defence followed and no economy step played
+    (``run``'s ``money`` False), on while a bloon he sent is on our side."""
+    for x in acts:
+        steps = P.claim(steps, state, me, x, sold)[0]
+    lost = run(state, me, gd, ours=acts, steps=steps, sold=sold, ticks=next_end(state, gd), issued=issued, money=False,
+               sent=True, hush=hush)[0]
+    lives = int(state.players[int(me)].lives)
+    return lost == 0 if zero else P.past(lost, lives, int(gd.rules.start_lives)) == 0
 
 
 def owed(issued: Sequence[tuple[Any, int]], ms: Any, me: int, gd: Any, now: int | None = None) -> float:
@@ -216,7 +240,10 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
             if not play and nx is not None and now >= st["wait"] and P.cost(nx[1], ms, who, gd) <= spare:
                 hold = money_step(thought or towers is None,
                                   lambda: st["short"] or bool(st["late"]) or P.clock(ms)[0] == st["hush"],
-                                  lambda: ponder(ms, now)) if econ else None
+                                  lambda: ponder(ms, now),
+                                  None if towers is None else lambda: licensed(
+                                      ms, who, gd, tuple(nx[1]), st["steps"], st["sold"], zero=zero,
+                                      hush=st["hush"])) if econ else None
                 play = list(nx[1]) if hold is None else hold
             for a in play:
                 r.submit(who, a, now + delay(a))
@@ -627,9 +654,9 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     nx = None if held or P.clock(state)[0] == hush else P.next(steps, state, me, gd, set(sold))
     if nx is not None and nx[0] < len(steps.economy) and P.cost(nx[1], state, me, gd) <= free + 1e-6:
         a = Answer("economy step " + P.words(steps, nx[0]), tuple(nx[1]), P.cost(nx[1], state, me, gd), group=5)
-        f = fork(a.actions)  # the leak taken with the economy bought now
+        f = fork(a.actions, next_end(state, gd))  # the leak taken with the economy bought now, to the next round's end
         row("answer", a.label, f, "refused by the engine in the fork" if f[4] else None, cost=a.cost)
-        if not f[4] and f[1] > best[0]:
+        if not f[4] and holds(f[2]) and f[1] > best[0]:  # a step whose fork does not hold there waits
             best = (f[1], a, f[2])
     # a power that does not hold: only when the best line without it ends below half and the power's ends at or
     # above half, or loses fewer lives
@@ -637,8 +664,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         best = bestp
     pick = held[0] if held else best[1]
     if len(held) > 1:
-        rnd, into = P.clock(state)
-        far = max(HOLD_TICKS, round_ticks(gd, max(1, rnd)) - into * (rnd > 0) + round_ticks(gd, max(1, rnd) + 1))
+        rnd, far = P.clock(state)[0], next_end(state, gd)
         todo = P.open_steps(steps, state, me, sold)
         goal = todo[:GOAL_N][-1] if todo else None
         ends = []
