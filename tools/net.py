@@ -642,12 +642,12 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> dict:
 
 
 def rounds(name: str, frm: str, stores: list[str], n: int, games: int, workers: int, minutes: float, start: int,
-           epochs: int, cut_s: float = 600.0, game_s: float = 300.0) -> None:
+           epochs: int, cut_s: float = 600.0, game_s: float = 300.0, bot_every: int = 0) -> None:
     """Correction rounds back to back: round r collects ``games`` games (numbers ``start + (r-1) x games`` on) with
     the current weights into store ``<name>_<r>`` (:func:`collect`, the bot shadowing), trains ``epochs`` epochs from
     scratch on ``stores`` and every round's store so far into ``<name>_<r>.npz`` (:func:`train`), then prints one line
-    with the self-play checks' games against the round's start weights (``ppo.checks``) and, every 2nd round, the
-    bot check (``ppo.botcheck``). A round whose weights exist is skipped; a store partly collected is continued; no
+    with the self-play checks' games against the round's start weights (``ppo.checks``), then, every ``bot_every``-th
+    round (0: never), a line of the bot check (``ppo.botcheck``). A round whose weights exist is skipped; a store partly collected is continued; no
     game starts after ``minutes``."""
     import multiprocessing as mp
 
@@ -678,10 +678,11 @@ def rounds(name: str, frm: str, stores: list[str], n: int, games: int, workers: 
         tt = time.time() - t0
         with mp.get_context("spawn").Pool(workers) as pool:
             line, _nums = checks(pool, str(OUT / out), w, pools(), gm[::2])
-            bot = f" | {botcheck(pool, str(OUT / out), gm)}" if r % 2 == 0 else ""
-        print(f"ROUND {r}: collect {tc:.0f} s ({got} of {games} games), train {tt:.0f} s, {tr['rows']} rows, held-out "
-              f"accuracy on action rows {100 * tr['acc_act']:.1f}%, label masked {100 * tr['masked']:.2f}% | {line}{bot}",
-              flush=True)
+            print(f"ROUND {r}: collect {tc:.0f} s ({got} of {games} games), train {tt:.0f} s, {tr['rows']} rows, "
+                  f"held-out accuracy on action rows {100 * tr['acc_act']:.1f}%, label masked {100 * tr['masked']:.2f}% "
+                  f"| {line}", flush=True)
+            if bot_every and r % bot_every == 0:
+                print(f"ROUND {r} bot check: {botcheck(pool, str(OUT / out), gm)}", flush=True)
         w = str(OUT / out)
 
 
@@ -1130,6 +1131,7 @@ def main(argv: list[str]) -> int:
                                     "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths", "botlive", "rounds"))
     ap.add_argument("--cut-seconds", type=float, default=600.0,
                     help="collect / rounds: a game still running this long after it started is killed (nothing stored)")
+    ap.add_argument("--bot-every", type=int, default=0, help="rounds: the bot check every N-th round (0: never)")
     ap.add_argument("--game-seconds", type=float, default=300.0,
                     help="collect / rounds: past this a game stops at its next decision and is stored (cut)")
     ap.add_argument("--name", default=None, help="rounds: the stores and weights <name>_<r>")
@@ -1217,7 +1219,8 @@ def main(argv: list[str]) -> int:
             if not (a.name and a.frm):
                 raise SystemExit("rounds: --name N and --from W.npz are needed")
             rounds(a.name, a.frm, [s for s in a.stores.split(",") if s], a.rounds, a.games or 400, a.workers,
-                   a.minutes, a.start or 1200, 60 if a.epochs is None else a.epochs, a.cut_seconds, a.game_seconds)
+                   a.minutes, a.start or 1200, 60 if a.epochs is None else a.epochs, a.cut_seconds, a.game_seconds,
+                   a.bot_every)
         elif a.cmd == "botlive":
             if not (a.run or a.weights):
                 raise SystemExit("botlive: --run NAME or --weights W.npz is needed")
