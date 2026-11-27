@@ -11,6 +11,16 @@ are the final judge. Goal: more than half of real matches won.
 A stage ends by passing its gate or, after twice its planned time, by its fallback. The next stage starts only then.
 A and B run together; 2 and 3 run together; nothing else overlaps.
 
+## Nothing is redone (the owner, 2026-11-26)
+- A long run (collecting games, training the copy, self-play) starts only from a FREEZE: a record of the hash of
+  everything it depends on (the simulator, the hand-written bot, what the network sees and does, the opponents, the
+  powers). The tools refuse to start without a freeze, and refuse when the code no longer matches it.
+- A freeze is made only when every row of `docs/league/SELFPLAY_PRECHECK_2026-11-26.md` above the run is closed and
+  no agent is changing a file the run depends on.
+- After a freeze, a fault found in a real match is fixed, the freeze is remade, and only the runs downstream of the
+  changed file are redone; the fix is listed with what it invalidated.
+- No task is started on a part while another task is still changing what it depends on.
+
 ## Running unattended (the owner, 2026-11-26: "I leave you by yourself until you finish the whole thing")
 - Nobody is asked anything. Gates and fallbacks decide; nothing waits for the owner.
 - Commands: only the shapes the rules file lists as auto-accepted (file tools inside the repository; single plain
@@ -109,11 +119,12 @@ on to stage 5.
 
 **5. Play.** The network's move is played, except: an all-in is sent only when the existing kill check says he
 dies, and when the existing defence check says we die within the round and has an answer, that answer is played.
-Measure: 30 real matches per candidate. It becomes the live bot if it wins more than 9; the goal is 16 or more.
-Every real loss is replayed and added to the training opponents.
-After a candidate's 30 matches, stage 4 resumes with those losses and produces the next candidate. The work ends
-when a candidate wins 16 or more of 30, or after three candidates. The live bot is then whichever of today's bot
-and the candidates won the most real matches, and a report is written in the status file.
+Real matches are used only to find and fix bugs and wrong behaviour, never to measure a win rate (the owner,
+2026-11-26). A candidate that passes stage 4's gate becomes the live bot and plays a real match; its record is
+read, every fault and wrong decision is fixed (in the code, or by adding that opponent to training), and the next
+match is played only when there is a fix to check. Every real loss is replayed and added to the training opponents.
+The work ends when three candidates in a row pass stage 4's gate with no fault left open from their real matches;
+the last one stays the live bot and a report is written in the status file.
 
 ## If something goes wrong
 | Problem | Shows as | What is done |
@@ -131,6 +142,5 @@ Whether self-play improves on the copy (about even odds first time), and whether
 beating live ones. Stage 4's gate and stage 5's 30 matches answer these.
 
 ## Time
-About 6 days to the first candidate: A and B day 1; 0 and 1 days 2-3; 2 and 3 days 3-4; 4 after. Then 3 days of
-real matches per candidate (30 at 10 a day). Each later candidate: 1 day of training, 3 of matches. At most about
-17 days in all. Today's bot stays live until a candidate wins more than 9 of 30.
+About 6 days to the first candidate; each later candidate about 1 day of training plus its real matches and fixes.
+Today's bot stays live until a candidate passes stage 4's gate.

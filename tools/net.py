@@ -6,7 +6,8 @@
                                                          one under the HUD (``Env.spot``, a script's ``place_action``),
                                                          by type; the Red Hot Spikes drop point (None / under the HUD)
     tools/net.py speed [--games N] [--rounds R] [--map M]  random NetPlayer against random NetPlayer (net_lib.play),
-                                                         one core: games a second, rounds reached, the time split
+                                                         one core: games a second, rounds reached, the time split;
+                                                         --check: main's env beside today's on the same states
     tools/net.py tracecheck [TRACE]                      a recorded live trace through the live importer: the
                                                          observation's cash, lives, round and tower counts against
                                                          the trace's own at 20 sampled ticks (default: the newest
@@ -171,20 +172,75 @@ def maps_table() -> None:
         print(f"    {w}")
 
 
-def speed(games: int, rounds: int, map_name: str) -> None:
+def _pair_env(ref: str) -> dict[str, int]:
+    """``speed --check``: ``net_lib.env.Env`` becomes a pair of today's env and git ``ref``'s
+    (``tools/net_lib/env.py`` there), both fed every call on the same states; today's answers are played. Returns
+    the counts it fills: calls, and the obs (bytes), masks and actions that differ."""
+    import types
+
+    from bloonsim.league import version as V
+
+    import net_lib.env as E
+
+    rc, src = V._git(ROOT, "show", f"{ref}:tools/net_lib/env.py")
+    if rc != 0:
+        raise SystemExit(f"git show {ref}:tools/net_lib/env.py failed: {src}")
+    old = types.ModuleType("net_lib.env_ref")
+    exec(compile(src, f"{ref}:tools/net_lib/env.py", "exec"), old.__dict__)  # noqa: S102 - the repo's own file
+    new, n = E.Env, {"calls": 0, "obs": 0, "mask": 0, "act": 0}
+
+    class Pair:
+        def __init__(self, gd: object) -> None:
+            self.a, self.b = new(gd), old.Env(gd)
+
+        def __getattr__(self, k: str) -> object:
+            return getattr(self.a, k)
+
+        def __setattr__(self, k: str, v: object) -> None:  # Env.bloons: today's env only
+            object.__setattr__(self if k in ("a", "b") else self.a, k, v)
+
+        def reset(self) -> None:
+            self.a.reset()
+            self.b.reset()
+
+        def note(self, *args: object) -> None:
+            self.a.note(*args)
+            self.b.note(*args)
+
+        def _two(self, k: str, *args: object) -> object:
+            x, y = getattr(self.a, k)(*args), getattr(self.b, k)(*args)
+            n["calls"] += 1
+            n[k] += (x.tobytes() != y.tobytes()) if k != "act" else (x != y)
+            return x
+
+        def obs(self, *args: object) -> object:
+            return self._two("obs", *args)
+
+        def mask(self, *args: object) -> object:
+            return self._two("mask", *args)
+
+        def act(self, *args: object) -> object:
+            return self._two("act", *args)
+
+    E.Env = Pair
+    return n
+
+
+def speed(games: int, rounds: int, map_name: str, check: bool = False) -> None:
     import numpy as np
 
     from ladder_lib.search import arena
 
     from net_lib.play import play
 
+    diffs = _pair_env("main") if check else None
     ar = arena()
     spec = {"kind": "net", "name": "random", "weights": None}
     tot: dict[str, float] = {}
     wall, rnds, dec, ticks = 0.0, [], 0, 0
     first, gaps, clicks, lost, places = [], [], 0, 0, {}
     for g in range(games):
-        out = play(spec, spec, map_name, g, rounds, ar)
+        out = play(spec, spec, map_name, g, rounds, ar, full=check)
         for s in out["stats"]:
             od = s["orders"]
             first += [land - t for k, (t, land) in enumerate(od) if k == 0 or od[k - 1][0] != t]
@@ -210,6 +266,8 @@ def speed(games: int, rounds: int, map_name: str) -> None:
     q = lambda v: [int(x) for x in np.percentile(v, (10, 50, 90, 99, 100))] if v else []  # noqa: E731
     print(f"orders: decision to first order (ticks) p10/50/90/99/max {q(first)} of {len(first)}; between orders "
           f"{q(gaps)} of {len(gaps)}; placements {places}, banana clicks {clicks}, pickups lost {lost}")
+    if diffs is not None:
+        print(f"check against main's env on the same states: {diffs}")
 
 
 def tracecheck(path: str | None) -> None:
@@ -347,10 +405,28 @@ def collect(games: range, workers: int, minutes: float, out: Path, weights: str 
     with mp.get_context("spawn").Pool(workers) as pool:
         for _ in pool.imap_unordered(run_one, [(g, str(out), weights, t0 + 60 * minutes, t0 + 830) for g in todo]):
             pass
+    from net_lib.env import ROUND_CAP
+
     x, _m, y, _g, metas = load([out], Env(arena()[0]).sig)
-    print(f"{out}: {len(metas)} games stored, {len(y)} rows; unmapped actions "
-          f"{sum(sum(m['unmapped'].values()) for m in metas)}, label masked {sum(m['masked'] for m in metas)}, "
-          f"points {sum(m['points'] for m in metas)}, wait {sum(m['wait'] for m in metas)}")
+    by: dict[str, int] = {}
+    for m in metas:
+        for k, v in m.get("masked_by", {}).items():
+            by[k] = by.get(k, 0) + v
+    late = float((x[:, 0] * ROUND_CAP >= 15 - 1e-3).mean()) if len(y) else 0.0
+    print(f"{out}: {len(metas)} games stored, {len(y)} rows ({100 * late:.1f}% in rounds 15+); unmapped actions "
+          f"{sum(sum(m['unmapped'].values()) for m in metas)}, label masked {sum(m['masked'] for m in metas)} of "
+          f"{sum(m['picks'] for m in metas)} picks, points {sum(m['points'] for m in metas)}, "
+          f"wait {sum(m['wait'] for m in metas)}; opponents " + ", ".join(
+              f"{k} {v}" for k, v in sorted(_count(m["opp"] for m in metas).items())))
+    for k, v in sorted(by.items(), key=lambda kv: -kv[1]):
+        print(f"  masked {v:5d} {k}")
+
+
+def _count(xs) -> dict:  # noqa: ANN001
+    out: dict = {}
+    for x in xs:
+        out[x] = out.get(x, 0) + 1
+    return out
 
 
 def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
@@ -372,6 +448,9 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
     shadow = np.array([metas[g].get("weights") is not None for g in gi], dtype=bool)
     passive = np.array([meta["opp"] == "passive30" for meta in metas], dtype=bool)[gi]
     print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out), wait weight {wait}")
+    if epochs and test.all():
+        raise SystemExit(f"train: no rows to train on: every game is held out (games g with g // {PASSIVE_EVERY} % 10 "
+                         f"== 0)")
     yi = y.astype(np.int64)
     if epochs == 0:  # only the numbers of the network in ``out``
         from net_lib.mlp import MLP
@@ -382,7 +461,9 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
                   log=lambda s: None)
     names = [env.name(j) for j in range(len(env.moves))]
     report(net, x[~test], m[~test], yi[~test], names, "train")
-    for sel, what in ((test & ~shadow, "held out, the bot's games"), (test & shadow, "held out, correction games"),
+    late = x[:, 0] * ROUND_CAP >= 15 - 1e-3
+    for sel, what in ((test, "held out, all"), (test & late, "held out, rounds 15+"),
+                      (test & ~shadow, "held out, the bot's games"), (test & shadow, "held out, correction games"),
                       (test & passive & (x[:, 0] <= 4 / ROUND_CAP + 1e-6), "held out, passive games, rounds 0-4")):
         report(net, x[sel], m[sel], yi[sel], names, what)
         if sel.any():
@@ -409,7 +490,9 @@ def gate_maps(other: bool) -> list[str]:
 
 #: the gate's folders: <GATE>_bot (today's bot), <GATE>_<weights name>; a new teacher gets a new prefix; each folder
 #: carries the env's signature (:func:`signed`)
-GATE = "gate4"
+GATE = "gate5"
+#: the real league's games in the gate: each of its scripts on the first REAL_MAPS gate maps x REAL_CELLS cells
+REAL_MAPS, REAL_CELLS = 2, 2
 
 
 def signed(d: Path, sig: str) -> None:
@@ -426,25 +509,64 @@ def signed(d: Path, sig: str) -> None:
 
 
 def gate_games() -> int:
-    """The number of gate games: 10 against the passive opponent, then 9 scripts x 10 maps x 4 cells."""
+    """The number of gate games: 10 against the passive opponent, the real league's (R scripts x
+    :data:`REAL_MAPS` x :data:`REAL_CELLS`), then 9 scripts x 10 maps x 4 cells."""
     from net_lib.data import scripts
 
-    return GATE_MAPS + GATE_MAPS * len(scripts()) * 4
+    return GATE_MAPS + len(scripts("real_league.json")) * REAL_MAPS * REAL_CELLS + GATE_MAPS * len(scripts()) * 4
 
 
 def gate_game(g: int, weights: str | None, other: bool) -> dict:
     """Gate game ``g``: ``g < 10``: the passive opponent (``net_lib.data.PASSIVE``, the game to round 30) on map
-    ``g`` of :func:`gate_maps`, cell 0 (first: the longest games); else ``h = g - 10``: map ``h % 10``, script
-    ``(h // 10) % 9``, cell ``h // 90``; the arena's result."""
+    ``g`` of :func:`gate_maps`, cell 0 (first: the longest games); then ``j < R x REAL_MAPS x REAL_CELLS``: real
+    league script ``j % R`` on map ``(j // R) % REAL_MAPS``, cell ``j // (R x REAL_MAPS)``; then ``h``: map
+    ``h % 10``, script ``(h // 10) % 9``, cell ``h // 90``; the arena's result."""
     from league_lib import arena as A
 
     from net_lib.data import PASSIVE, scripts
 
-    sc, h = scripts(), g - GATE_MAPS
-    b, m, seed = (PASSIVE, gate_maps(other)[g], 0) if h < 0 else \
-        (sc[(h // GATE_MAPS) % len(sc)], gate_maps(other)[h % GATE_MAPS], h // (GATE_MAPS * len(sc)))
+    sc, real, gm = scripts(), scripts("real_league.json"), gate_maps(other)
+    j = g - GATE_MAPS
+    h = j - len(real) * REAL_MAPS * REAL_CELLS
+    if j < 0:
+        b, m, seed = PASSIVE, gm[g], 0
+    elif h < 0:
+        b, m, seed = real[j % len(real)], gm[(j // len(real)) % REAL_MAPS], j // (len(real) * REAL_MAPS)
+    else:
+        b, m, seed = sc[(h // GATE_MAPS) % len(sc)], gm[h % GATE_MAPS], h // (GATE_MAPS * len(sc))
     a = dict(A.BOT) if weights is None else {"kind": "net", "name": "net", "weights": weights}
-    return {"g": g, "map": m, "opp": b["name"], "seed": seed, **A.play(a, b, m, seed, int(b.get("max_round") or 30))}
+    seen: dict[str, list[int]] = {"leak": [], "send": [], "answer": []}
+    seat_act = A._Seat.act
+
+    def act(self, obs):  # noqa: ANN001 - a's lives at each call, a's placements / upgrades, b's sends (ticks)
+        out = seat_act(self, obs)
+        t, kinds = int(obs.tick), {type(x).__name__ for x in out or ()}
+        if self.who == "a":
+            lv = int(self.player.view.state.players[self.i].lives)
+            if seen.get("lives", lv) > lv and not seen["leak"]:
+                seen["leak"].append(t)
+            seen["lives"] = lv
+            if kinds & {"PlaceTower", "UpgradeTower"}:
+                seen["answer"].append(t)
+        elif "SendBloons" in kinds:
+            seen["send"].append(t)
+        return out
+
+    A._Seat.act = act
+    try:
+        res = A.play(a, b, m, seed, int(b.get("max_round") or 30))
+    finally:
+        A._Seat.act = seat_act
+    lead = None  # (first leak, his first send in the LEAD_WINDOW before it, our first placement / upgrade from then)
+    if seen["leak"]:
+        L = seen["leak"][0]
+        s = next((t for t in seen["send"] if L - LEAD_WINDOW <= t <= L), None)
+        lead = [L, s, None if s is None else next((t for t in seen["answer"] if s <= t <= L), None)]
+    return {"g": g, "map": m, "opp": b["name"], "seed": seed, "lead": lead, **res}
+
+
+#: :func:`gate_game`'s lead: his sends within this many ticks before our first leak are the rush
+LEAD_WINDOW = 1200
 
 
 def _gate_one(args: tuple) -> None:
@@ -457,7 +579,7 @@ def _gate_one(args: tuple) -> None:
     res = gate_game(g, weights, other)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({k: res.get(k) for k in ("g", "map", "opp", "seed", "winner", "why", "round", "lives",
-                                                     "errors", "rounds")}))
+                                                     "errors", "rounds", "lead")}))
 
 
 def gate(weights: str | None, workers: int, minutes: float, other: bool = False) -> None:
@@ -468,13 +590,16 @@ def gate(weights: str | None, workers: int, minutes: float, other: bool = False)
 
     from net_lib.env import Env
 
-    sfx = "_other" if other else ""
+    from net_lib import freeze as F
+
+    sfx = ("_other" if other else "") + ("_check" if F.tag() == F.UNUSABLE else "")  # a check run: its own folders
     runs = [(None, f"{GATE}_bot{sfx}")] + ([(weights, f"{GATE}_{Path(str(weights)).stem}{sfx}")] if weights else [])
     sig = Env(arena()[0]).sig
     for _w, tag in runs:
         signed(OUT / tag, sig)
     end = time.time() + 60 * minutes
-    jobs = sorted(((g, w, tag, end, other) for w, tag in runs for g in range(gate_games())), key=lambda j: j[0] >= GATE_MAPS)
+    jobs = sorted(((g, w, tag, end, other) for w, tag in runs for g in range(gate_games())),
+                  key=lambda j: (j[0] >= GATE_MAPS, j[0]))  # the passive games first; each game for both players
     with mp.get_context("spawn").Pool(workers) as pool:
         for _ in pool.imap_unordered(_gate_one, jobs):
             pass
@@ -503,8 +628,23 @@ def gate(weights: str | None, workers: int, minutes: float, other: bool = False)
 def lives_table(dirs: list[Path]) -> None:
     """Per script, the mean lives each player of ``dirs`` (the bot's gate games, the network's) has at the end; per
     round, the mean lives lost in it (from the games' round-start lives; a player's games without them are left out)."""
+    from net_lib.data import scripts
+
     rs = [[json.loads(f.read_text()) for f in sorted(d.glob("g*.json"))] for d in dirs]
     names = [d.name for d in dirs]
+    real = {p["name"] for p in scripts("real_league.json")}
+    grp = lambda r: "passive" if r["opp"] == "passive30" else "real" if r["opp"] in real else "seed"  # noqa: E731
+    for nm, x in zip(names, rs):  # gate_game's lead: first leak after his sends, our first answer from his send
+        ld = [r["lead"] for r in x if r.get("lead") and r["lead"][1] is not None]
+        gap = sorted(L - a for L, _s, a in ld if a is not None)
+        print(f"rush leaks ({nm}): {sum(bool(r.get('lead')) for r in x)} games leak, {len(ld)} after his sends; "
+              f"answered before the leak {len(gap)}, ticks from the answer to the leak p25/50/75 "
+              f"{[gap[int(q * (len(gap) - 1))] for q in (0.25, 0.5, 0.75)] if gap else []}")
+    for gname in ("seed", "real", "passive"):
+        print(f"{gname}: " + "; ".join(
+            f"{nm} {len(x)} games, deaths {sum(r['why'] == 'death' and r['winner'] == 1 for r in x)}, "
+            f"mean lives {sum(int(r['lives'][0]) for r in x) / max(1, len(x)):.1f}"
+            for nm, x in zip(names, ([r for r in y if grp(r) == gname] for y in rs))))
     print("lives left by script: " + "; ".join(
         f"{s} " + " / ".join(f"{sum(int(r['lives'][0]) for r in x if r['opp'] == s) / max(1, sum(r['opp'] == s for r in x)):.0f}"
                              for x in rs) for s in dict.fromkeys(r["opp"] for r in rs[0])) + f" ({' / '.join(names)})")
@@ -574,6 +714,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--part", type=int, default=0)
     ap.add_argument("--of", type=int, default=1)
     ap.add_argument("--sum", action="store_true")
+    ap.add_argument("--check", action="store_true", help="speed: main's env beside today's on the same states, "
+                                                         "the obs / masks / actions that differ counted")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--minutes", type=float, default=12.5)
     ap.add_argument("--dir", default="bot", help="collect: the store under game_data/net/")
@@ -606,7 +748,7 @@ def main(argv: list[str]) -> int:
     elif a.cmd == "train":
         train(a.dirs.split(","), a.epochs, a.out, a.wait_weight)
     elif a.cmd == "speed":
-        speed(a.games or 10, a.rounds, a.map)
+        speed(a.games or 10, a.rounds, a.map, a.check)
     elif a.cmd == "tracecheck":
         tracecheck(a.trace)
     elif a.sum:

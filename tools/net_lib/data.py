@@ -14,7 +14,9 @@ seat's actions on their way (``Env.note``); each action the seat issues until th
 and each that maps onto a move (``Env.move_of``) is one row: the observation and mask before it, its move; then the
 observation after it is the next row's. The decision ends with a "wait" row (none after :data:`~net_lib.env.
 MAX_PICKS` moves; more are counted, not kept); a point whose actions are all unmapped is dropped (counted); a move
-the mask refuses is unmasked in its row (counted). ``a`` is today's bot (``arena.BOT``), or with ``weights`` the
+issued at a later tick than its row's observation and refused by that row's mask takes the observation and mask of
+its own tick (the row before: a wait when it is the decision's first pick); a move the mask still refuses is unmasked
+in its row (counted by move and why: ``masked_by``). ``a`` is today's bot (``arena.BOT``), or with ``weights`` the
 network (spec kind ``net``) while the bot thinks on the network's position (with the network's actions on their way)
 at each point before the network acts, without acting (:class:`Shadow`): the rows' moves are what the bot returns
 there. A game is stored as ``<dir>/g<g>.npz`` (``x`` float32, ``m`` bool, ``y`` int16, ``meta`` json, ``sig`` the
@@ -66,8 +68,9 @@ PASSIVE = {"name": "passive30", "kind": "script", "loadout": ["BananaFarm", "Blo
                      {"round": 22, "upgrade": 5, "path": 0}, {"round": 23, "upgrade": 5, "path": 0}]}
 
 
-#: one game in this many is against :data:`PASSIVE` (such a game takes about 13 times a scripted one's time)
-PASSIVE_EVERY = 12
+#: one game in this many is against :data:`PASSIVE` (such a game takes 95-550 s on 8 processes, a scripted one 6-80 s;
+#: its about 880 rows are half in rounds 15+)
+PASSIVE_EVERY = 48
 #: one game in this many (not a passive one) is against a script of ``real_league.json`` instead
 REAL_EVERY = 3
 
@@ -120,7 +123,7 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
     b, m, seed = schedule(g, plan_maps(gd), scripts(), scripts("real_league.json"))
     a = dict(A.BOT) if weights is None else {"kind": "net", "name": "net", "weights": weights}
     rows: list[tuple[np.ndarray, np.ndarray, int]] = []
-    cnt = {"points": 0, "wait": 0, "unmapped": {}, "masked": 0, "rows": 0, "over": 0, "picks": 0}
+    cnt = {"points": 0, "wait": 0, "unmapped": {}, "masked": 0, "masked_by": {}, "rows": 0, "over": 0, "picks": 0}
     cur: dict[str, Any] = {"next": 0, "x": None}
     shadow = Shadow(gd, seed) if weights is not None else None
 
@@ -143,7 +146,15 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
             elif cur["n"] >= MAX_PICKS:
                 cnt["over"] += 1
             else:
-                cnt["masked"] += not cur["m"][k]
+                if not cur["m"][k] and t != cur["t"]:  # refused where the row was seen: the bot waited until now
+                    if not cur["n"]:
+                        rows.append((cur["x"], cur["m"], 0))
+                    cur["x"], cur["m"], cur["t"] = env.obs(st, me), env.mask(st, me), t
+                if not cur["m"][k]:
+                    cnt["masked"] += 1
+                    c = env._mbase[1][k][0]
+                    why = "no price" if c is None else "cash" if c > env._free(st, me)[0] else "other"
+                    cnt["masked_by"][f"{env.name(k)} {why}"] = cnt["masked_by"].get(f"{env.name(k)} {why}", 0) + 1
                 mm = cur["m"].copy()
                 mm[k] = True
                 rows.append((cur["x"], mm, k))
@@ -151,7 +162,7 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
                 cnt["picks"] += 1
             env.note(st, me, t + delay(x), [x])  # on its way: the next pick sees it
             if not isinstance(k, str):
-                cur["x"], cur["m"] = env.obs(st, me), env.mask(st, me)
+                cur["x"], cur["m"], cur["t"] = env.obs(st, me), env.mask(st, me), t
 
     seat_act, seat_bind = A._Seat.act, A._Seat.bind_match
 
@@ -169,7 +180,7 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
             close()
             if shadow is not None:  # the network's actions on their way and its all-in count in the point
                 env.flight, env.rush = list(self.player.env.flight), self.player.env.rush
-            cur.update(next=t - t % DECIDE_TICKS + DECIDE_TICKS, x=env.obs(st, me), m=env.mask(st, me), n=0, bad=0)
+            cur.update(next=t - t % DECIDE_TICKS + DECIDE_TICKS, x=env.obs(st, me), m=env.mask(st, me), n=0, bad=0, t=t)
             cnt["points"] += 1
             if shadow is not None:  # the bot's answer on the position the network decides on
                 add(shadow.act(obs, self.player, st, me), st, me, t)
@@ -199,8 +210,9 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
     return meta
 
 
-#: a passive game is not started with less than this many seconds left before the run's end (it takes up to ~10 min)
-PASSIVE_SECONDS = 660
+#: a passive game is not started with less than this many seconds left before the run's end (95-380 s on 8
+#: processes; one cut by the run's end is played again by the next run)
+PASSIVE_SECONDS = 400
 _ENV: list[Any] = []
 
 
