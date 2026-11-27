@@ -17,6 +17,7 @@ Every live match, one line per session folder under `game_data/live_sessions/` t
 <!-- ledger:begin -->
 | session | date | core | map | result | round | loss label |
 |---|---|---|---|---|---|---|
+| `arena_20261127_p1m1` | 2026-11-27 | plan bot, main 26656d1f (goldenPlan Phase 1 match 1) | shipwreck | win (lives 150 to 0; orders 167, 167 ok; Bloon Boost + 1 BFB at round 22; no farm placed: `map_spots` gave no farm spot on this side) | 23 | - (earliest fault: strategy, empty plan) |
 | `arena_20261127_net8` | 2026-11-27 | net corrR_6 (kill check, defence answer, no own farm sale, both kill fixes) | leaky_pipes | loss (lives 0 to 89; orders 379, 373 ok) | 28 | actuation |
 | `arena_20261127_net7` | 2026-11-27 | net corrR_6 (kill check, defence answer, no own farm sale, both kill fixes) | temple | win (lives 116 to 0; orders 116, 116 ok) | 14 | - |
 | `arena_20261127_net6` | 2026-11-27 | net corrR_6 (kill check, defence answer, no own farm sale, both kill fixes) | marsh | win (lives 128 to 0; orders 107, 106 ok) | 13 | - |
