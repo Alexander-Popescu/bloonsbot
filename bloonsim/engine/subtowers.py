@@ -88,7 +88,7 @@ def _process_flying(side: "SideState", gd: "GameData", ctx: "StepContext", a: "T
     from bloonsim.engine import aircraft as air
     from bloonsim.engine.modifiers import recombine_if_dirty
     from bloonsim.engine.towers import remove_tower, run_weapon_slots
-    from bloonsim.engine.weapons import process_weapon
+    from bloonsim.engine.weapons import draw_weapon_sprites, process_weapon
 
     st = air.state(a)
     assert st is not None
@@ -109,6 +109,7 @@ def _process_flying(side: "SideState", gd: "GameData", ctx: "StepContext", a: "T
                      if ws is not None and w is not None and functional else False)
             return bool(fired) if a.id in side.towers else None
 
+        draw_weapon_sprites(side, gd, ctx, a, spec.weapons)
         run_weapon_slots(gd, a, spec, run)
         if a.id not in side.towers:
             return
@@ -133,7 +134,7 @@ def process_aircraft(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> No
     from bloonsim.engine import aircraft as air
     from bloonsim.engine.modifiers import recombine_if_dirty
     from bloonsim.engine.towers import remove_tower
-    from bloonsim.engine.weapons import process_weapon
+    from bloonsim.engine.weapons import draw_weapon_sprites, process_weapon
 
     for a in aircraft:
         if a.id not in side.towers:
@@ -152,6 +153,7 @@ def process_aircraft(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> No
             continue
         if a.enabled:
             recombine_if_dirty(side, gd, ctx, a)
+            draw_weapon_sprites(side, gd, ctx, a, spec.weapons)
             for ws in a.weapons:
                 if ws is None or ws.slot >= len(spec.weapons):
                     continue

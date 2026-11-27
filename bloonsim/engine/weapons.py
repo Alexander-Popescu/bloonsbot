@@ -459,6 +459,24 @@ def weapon_sprite_draw(side: "SideState", gd: "GameData", tower: "TowerState", w
         ws.private["sprite_rot"] = f32(float(tower.flags.get("rot_game", 0.0)))
 
 
+def draw_weapon_sprites(side: "SideState", gd: "GameData", ctx: "StepContext", tower: "TowerState",
+                        weapons: Any) -> None:
+    """[tv-super] The draw after the previous tick, before the tower's weapon loop: ``CWeapon::Draw`` runs for every
+    weapon of the tower, also for a FiresWeaponsInSequence slot the tick does not process (``CBaseTower::Process``
+    @0x1002b2658 gives such a slot only ``CWeapon::UpdateAnimation``). ``weapons``: the resolved specs by slot. [draw]
+    None when this tick ran in the previous tick's render frame (``ctx.same_frame``): ``CWeapon::GetLaunchPosition``
+    @0x10036da86 then reads the sprite angle (+0xbc) of the draw before the previous tick (e10_match5 220549 t8808:
+    the Sub's second gun launches at angle 294.64, the tower angle before t8807's rotation)."""
+    if ctx.same_frame:
+        return
+    for ws in tower.weapons:
+        if ws is None or ws.slot >= len(weapons):
+            continue
+        w = weapons[ws.slot]
+        if w is not None and w.params.get("DefaultSprite"):
+            weapon_sprite_draw(side, gd, tower, ws, w)
+
+
 def enter_cooldown(ws: "WeaponState") -> None:
     """``CWeapon::EnterCooldown``."""
     ws.phase = WeaponPhase.COOLDOWN
@@ -491,8 +509,6 @@ def _process_weapon(side: "SideState", gd: "GameData", ctx: "StepContext", tower
     # by the round-start event (_fire_on_round_start, Fire + EnterCooldown): IDLE never begins firing (0x10036d0ab)
     # and a cooldown end goes IDLE even after a successful BeginFiring (0x10036d1d7)
     round_start_only = bool(p.get("FiresOnRoundEnd"))
-    if p.get("DefaultSprite"):
-        weapon_sprite_draw(side, gd, tower, ws, spec)  # [tv-super] the draw after the previous tick
     ws.target = find_weapon_target(side, gd, ctx, tower, spec, global_range=global_range, ws=ws)
     if ws.target is not None:
         _update_aim(side, tower, ws)

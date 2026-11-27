@@ -181,6 +181,16 @@ FS_SPLIT static void weapon_sprite_draw(Side& side, Tower& t, WeaponSt& ws, cons
         if (pv[j].k == K2::sprite_rot) { ws.sr_idx = (int)j; break; }
 }
 
+// engine.weapons.draw_weapon_sprites: CWeapon::Draw for every weapon of the tower before its weapon loop (also a
+// FiresWeaponsInSequence slot this tick does not process)
+void draw_weapon_sprites(Side& side, Tower& t, const TowerSpec& ts) {
+    for (size_t s = 0; s < t.weapons.size(); s++) {
+        WeaponSt& ws = t.weapons[s];
+        const WeaponSpec* w = ts.weapon((i64)s);
+        if (ws.present && w) weapon_sprite_draw(side, t, ws, *w);
+    }
+}
+
 bool begin_firing(Side& side, Tower& t, WeaponSt& ws, const WeaponSpec& w) {
     // [fix-manual] CWeapon::BeginFiring @0x10036d284-0x10036d2de
     bool ok = ws.has_target || !w.requires_target || (w.can_fire_no_target_round && round_active(side));
@@ -548,7 +558,6 @@ FS_SPLIT static bool process_weapon_inner(Ctx& c, Side& side, Tower& t, WeaponSt
     // [fix-weapons2] FiresOnRoundEnd (+0x160) weapons run the same machine but are begun only by the round-start
     // event: IDLE never begins firing (0x10036d0ab), a cooldown end goes IDLE even after BeginFiring (0x10036d1d7)
     bool round_start_only = w.fires_on_round_end;
-    weapon_sprite_draw(side, t, ws, w);  // [tv-super] the draw after the previous tick
     // CBaseTower::ProcessWeapon @0x1002b2d96: FindTarget for every slot. [tv2-engineer] CWeapon::Process
     // @0x10036cfd8 reads the slot enable (+0x48) only before BeginFiring: a disabled slot runs its timers
     i64 tgt;

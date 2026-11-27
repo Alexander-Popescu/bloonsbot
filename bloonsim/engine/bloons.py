@@ -1093,6 +1093,8 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
     p_gap = _move_gap(b, r, row) if r.underground else False  # [ug-hold]
     child_fp = bool(b.freeplay[row]) and ctx.unknowns.freeplay_status_inherited
     ring = b.hit_ring.get(pid)
+    if ring:
+        from bloonsim.engine.projectiles import ring_child
     anc = list(b.moab_ancestors.get(pid, ()))
     if t.is_moab[ti]:
         anc = _ring(anc + [pid], MOAB_ANCESTOR_RING)
@@ -1122,7 +1124,7 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
             regrow_timer=float(b.regrow_timer[row]) if (rg and i == 0) else 0.0, sent=bool(b.sent[row]),
             natural=False, underground=ug, spawn_round=rnd, freeplay=child_fp))
         if ring:
-            b.hit_ring[cid] = list(ring)
+            b.hit_ring[cid] = ring_child(ring)
         if anc:
             b.moab_ancestors[cid] = list(anc)
         if rg and phist is not None:

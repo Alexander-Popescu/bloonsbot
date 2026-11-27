@@ -34,8 +34,8 @@ import numpy as np
 
 from bloonsim import constants as C
 from bloonsim.engine.aircraft import _atan2, _rad_to_deg, _wrap_0_2pi
-from bloonsim.engine.projectiles import (fire_direction, process_projectile, spawn_projectile, tower_rng_next,
-                                         vector_from_angle)
+from bloonsim.engine.projectiles import (fire_direction, process_projectile, ring_add, spawn_projectile,
+                                         tower_rng_next, vector_from_angle)
 from bloonsim.engine.tasks import (TaskContext, add_live_task, lookup_task, register, register_live, run_task,
                                    snap_flag, snap_value)
 from bloonsim.f32 import f32
@@ -691,10 +691,7 @@ def _chain_path(st: ChainState, task: "TaskSpec", tctx: TaskContext, row: int, n
         from bloonsim.engine.targeting import bloon_static
 
         if not bool(bloon_static(tctx.gd).is_moab[int(b.type_idx[row])]):
-            ring = b.hit_ring.setdefault(bid, [])
-            ring.append(st.chain_id)
-            if len(ring) > C.HIT_MEMORY_RING:
-                del ring[0]
+            ring_add(side, bid, st.chain_id)
         st.lit.append(bid)
     jumps = node["jumps"] if node is not None else int(task.params.get("NumJumps", 0))
     if jumps < 0:
@@ -1139,7 +1136,12 @@ def _random_fire_sub_tasks(task: "TaskSpec", tctx: TaskContext, rf: dict[str, An
             off = _random_point(rf, max_r, p)
             ok = _placement_ok(tctx, float(F32(off[0] + ox)), float(F32(off[1] + oy)), place_type)
             tries += 1
-    px, py = float(F32(ox + off[0])), float(F32(oy + off[1]))
+    # the point is origin + offset on the WORLD float32 grid (the game's positions are world coordinates)
+    from bloonsim.engine.targeting import field_origin
+    from bloonsim.engine.weapons import _world_add
+
+    wo = field_origin(tctx.side)
+    px, py = float(_world_add(ox, off[0], wo[0])), float(_world_add(oy, off[1], wo[1]))
     dis = _disabled(task)
     idx = tuple(i for i in range(len(task.children)) if i not in dis)
     tb = rf.get("target_bloon")

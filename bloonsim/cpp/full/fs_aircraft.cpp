@@ -768,6 +768,7 @@ static void process_flying(Ctx& c, Side& side, Tower& a) {
             i64 id;
             bool functional;
         } arg{c, side, a, ts, id, functional};
+        draw_weapon_sprites(side, a, ts);
         run_weapon_slots(a, ts, *slots_s, [](void* p, i64 slot) -> int {
             Arg& g = *(Arg*)p;
             int fired = 0;

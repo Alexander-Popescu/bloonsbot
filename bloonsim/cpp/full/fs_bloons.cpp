@@ -736,6 +736,8 @@ static bool pop_one(Ctx& c, Side& side, i64 row, std::vector<NewRow>& pending, b
             // [C9-6] the copy at ring_add's final capacity: the child's later hits do not regrow it (the same values)
             nr.ring.reserve((size_t)HIT_MEMORY_RING + 1);
             nr.ring.assign(ring.begin(), ring.end());
+            // engine.projectiles.ring_child: a full parent's child has the same slots and write index 0
+            if ((i64)nr.ring.size() > HIT_MEMORY_RING) nr.ring[HIT_MEMORY_RING] = -1;
         }
         if (!anc.empty()) { nr.st_anc = stamp(); nr.anc = anc; }
         if (rg && has_hist) {

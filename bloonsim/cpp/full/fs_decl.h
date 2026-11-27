@@ -262,6 +262,7 @@ void runnable_slots_into(Tower& t, const TowerSpec& ts, std::vector<i64>& out); 
 // towers.run_weapon_slots (also the AIRCRAFT phase): run_fn(arg, slot) = one ProcessWeapon, 1 fired / 0 / -1 stop;
 // `buf` a caller's scratch vector
 void run_weapon_slots(Tower& t, const TowerSpec& ts, std::vector<i64>& buf, int (*run_fn)(void*, i64), void* arg);
+void draw_weapon_sprites(Side& side, Tower& t, const TowerSpec& ts);
 
 // ------------------------------------------------------------------------------------------------------------
 // fs_aircraft.cpp (engine.aircraft, engine.subtowers aircraft phase; entry points in fs_aircraft.h) -- package 6

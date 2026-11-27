@@ -631,11 +631,27 @@ def record_hit(side: "SideState", gd: "GameData", p: ProjectileState, row: int) 
 
 
 def ring_add(side: "SideState", bid: int, proj_hit_id: int) -> None:
-    """A non-MOAB bloon's 20-entry ring of projectile hit ids (oldest overwritten)."""
+    """A non-MOAB bloon's ring of projectile hit ids, as ``CBloonManager::HandleCollision`` @0x10010c8e4 writes it:
+    20 slots (+0x224), count (+0x274), write index (+0x278): slot[index] = id, index = (index + 1) % 20, count =
+    min(count + 1, 20). The list holds the slots in slot order; once all 20 are used, a 21st entry ``-1 - index``
+    (hit ids are >= 0, so membership tests are unchanged)."""
     ring = side.bloons.hit_ring.setdefault(bid, [])
-    ring.append(int(proj_hit_id))
-    if len(ring) > C.HIT_MEMORY_RING:
-        del ring[0]
+    n = C.HIT_MEMORY_RING
+    if len(ring) < n:
+        ring.append(int(proj_hit_id))
+        if len(ring) == n:
+            ring.append(-1)
+        return
+    i = -1 - ring[n]
+    ring[i] = int(proj_hit_id)
+    ring[n] = -1 - (i + 1) % n
+
+
+def ring_child(ring: list[int]) -> list[int]:
+    """A child's ring (``CBloonManager::PopBloon`` @0x10010b13c, 0x10010b4b0): the parent's slots 0..count-1 written
+    in slot order from the new bloon's index 0, so a full parent's child has the same slots and index 0."""
+    n = C.HIT_MEMORY_RING
+    return ring[:n] + [-1] if len(ring) > n else list(ring)
 
 
 def _segment_hits(px: np.ndarray, py: np.ndarray, ax: float, ay: float, bx: float, by: float,

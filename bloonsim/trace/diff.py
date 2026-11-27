@@ -341,26 +341,47 @@ class _LateActions:
     def __call__(self, ms: Any, gd: Any, ctx: Any) -> None:
         from bloonsim.match.actions import StampedAction
         from bloonsim.match.match import apply_action, check_match_end
-        from bloonsim.match.powers import activate_power
 
         self._late_rng(ms, ctx.tick)
-        pressed = {id(ta): action for ta, action in self.rr.to_fire}
         self.rr.to_fire.clear()
         while self.i < len(self.queue) and self.queue[self.i].tick <= ctx.tick:
             ta = self.queue[self.i]
             self.i += 1
-            if id(ta) in pressed:  # [s-late] the press was applied at tick start: FirePowerTasks now
-                action = pressed[id(ta)]
-                activate_power(ms, gd, ctx, ta.player, action, self.seq, stage="fire")
-                self.seq += 1
-                continue
             if any(x is ta for x in self.rr.late_uses):
-                continue  # its press was rejected at tick start: nothing to fire
+                continue  # a local press: its tasks were fired after the field's towers (_TowersThenPowers)
             action = self.rr.resolve(ta, ta.action)
             sa = StampedAction(tick=ctx.tick, player=ta.player, seq=self.seq, action=action)
             self.seq += 1
             ms.action_results.append(apply_action(ms, gd, ctx, sa))
         check_match_end(ms, gd, ctx)
+
+
+class _TowersThenPowers:
+    """[s-late] TOWERS override: the field's towers, then the tasks of this tick's local Track power presses
+    (``stage="fire"``). The press places the InstantUse power tower before ``CGame::Process``; the tower is the newest
+    in ``CTowerManager::Process``, so its weapon fires after every other tower and before the aircraft, and its tasks
+    first move in the next tick. e10_match5 220549 t9879: the Monkey Glue (owner the power tower 624) is task 2424,
+    the Ace's eight darts of the same frame 2426-2433."""
+
+    def __init__(self, rr: _RefResolver) -> None:
+        from bloonsim.engine import phases as P
+
+        self.rr = rr
+        impl = P.PHASE_IMPL[P.Phase.TOWERS]
+        self.towers = P.resolve(impl) if isinstance(impl, str) else impl
+
+    def __call__(self, ms: Any, gd: Any, ctx: Any) -> None:
+        from bloonsim.match.powers import activate_power
+
+        self.towers(ms, gd, ctx)
+        keep = []
+        for ta, action in self.rr.to_fire:
+            if int(ta.player) != ctx.slot:
+                keep.append((ta, action))
+                continue
+            activate_power(ms, gd, ctx, ta.player, action, self.rr.seq, stage="fire")
+            self.rr.seq += 1
+        self.rr.to_fire[:] = keep
 
 
 def _resolved_tower_id(rr: _RefResolver, ta: I.TimedAction) -> int:
@@ -414,6 +435,8 @@ def _new_match(config: "MatchConfig", gd: "GameData", tower_ref: str,
     overrides: dict[Any, Any] = {Phase.APPLY_ACTIONS: rr, Phase.CLEAN_TARGETS: DeadTaskRecorder()}
     if late or rng_after:
         overrides[Phase.END_CHECK] = _LateActions(rr, late, rng_after)
+    if rr.late_uses:
+        overrides[Phase.TOWERS] = _TowersThenPowers(rr)
     return Match.new(config, gd, phase_overrides=overrides), rr
 
 
