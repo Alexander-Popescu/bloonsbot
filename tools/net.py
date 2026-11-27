@@ -1053,6 +1053,18 @@ def _botlive_game(job: tuple) -> dict:
             a = next((i for i, s in enumerate(self.slots) if getattr(s.player, "who", None) == "a"), 0)
             if ok:
                 rec["last"] = (int(target), [int(self.r.r.lives(a)), int(self.r.r.lives(1 - a))])
+            if ok and target == (opp or {}).get("push_round"):  # the push opponent: its build ends, the push's cash given
+                from bloonsim.decision_core import plan as P
+                from bloonsim.match.actions import SendBloons
+
+                ms, sp = self.r.r.state, self.slots[1 - a].player.player
+                sp.i = len(sp.spec["build"])
+                rec["grant"] = sum(int(it.get("n", 1)) * P.cost([SendBloons(str(it["send"]), camo=bool(it.get("camo")),
+                                                                            regrow=bool(it.get("regrow")))], ms, 1 - a,
+                                                                    getattr(self.r.r, "gd", None) or arena()[0])
+                                   for it in opp["opp"]["sends"])
+                ms.players[1 - a].cash = float(ms.players[1 - a].cash) + rec["grant"]
+                self.r.r.invalidate()
             if ok and target in TEST_ROUNDS:
                 gd = getattr(self.r.r, "gd", None) or rec.setdefault("gd", arena()[0])
                 rec["at"][target] = _test_row(LG.snapshot(self.r.r.state, a, gd))
@@ -1113,7 +1125,7 @@ def _botlive_game(job: tuple) -> dict:
     return {"id": f"{'bot' if opp is None else opp['kind']}|{who}|{map_name}|{seed}", "at": rec["at"],
             "kind": None if opp is None else opp["kind"], "map": map_name, "seed": seed, "winner": res.get("winner"), "why": res.get("why"), "round": res.get("round"),
             "lives": res.get("lives"), "seconds": res.get("seconds"), "errors": (res.get("errors") or [])[:1],
-            "no_kill": sum(v for k, v in vet.items() if k.endswith(": no kill")),
+            "no_kill": sum(v for k, v in vet.items() if k.endswith(": no kill")), "push": _push_of(res, opp, rec.get("grant")),
             "kills": getattr(p, "kills", None), "farm_steps": getattr(p, "farm_steps", 0), "answers": rec["answers"], "vetoed": vet}
 
 
@@ -1164,6 +1176,28 @@ def botlive(run: str | None, weights: str | None, games: int, workers: int, hold
 
 #: botlive: a game still running this long is cut (a draw)
 BOTLIVE_CUT_S = 300
+
+
+def _push_of(res: dict, opp: dict | None, grant: float | None) -> dict | None:
+    """A push game's (``opp`` with ``push_round``) ``lost``: the tested seat's lives at the push round's start less
+    its lives at the end (None: that round not reached, or the game cut); ``sent``: the script's sends out and
+    scheduled (``ScriptPlayer.stats``); ``grant``: the cash given at the push round's start. None for any other game."""
+    pr = (opp or {}).get("push_round")
+    if pr is None:
+        return None
+    row = next((x for x in res.get("rounds") or () if x[0] == pr), None)
+    st = (res.get("stats") or [None, None])[1] or {}
+    return {"lost": None if row is None or not res.get("lives") else int(row[2]) - int(res["lives"][0]),
+            "sent": [st.get("sends_sent"), st.get("sends_scheduled")], "grant": grant}
+
+
+def push_specs() -> tuple[list[dict], list[str]]:
+    """``league_lib/push_league.json``'s players (``net_lib.data.PASSIVE`` with each push's name, ``push_round`` and
+    sends, ``max_round`` the push round + 3) and its maps."""
+    from net_lib.data import PASSIVE
+
+    d = json.loads((ROOT / "tools" / "league_lib" / "push_league.json").read_text(encoding="utf-8"))
+    return [{**PASSIVE, **p, "max_round": int(p["push_round"]) + 3} for p in d["pushes"]], list(d["maps"])
 
 
 def _check_jobs(weights: str, maps5: list[str]) -> list[dict]:
@@ -1225,14 +1259,15 @@ def _groups(rs: list[dict]) -> dict:
     return out
 
 
-def test(name: str, player: str, weights: str | None, workers: int, groups: str = "a,b,c,d") -> None:
+def test(name: str, player: str, weights: str | None, workers: int, groups: str = "a,b,c,d,e") -> None:
     """The fixed test, its ``groups``: (a) ``net_lib.ppo.checks``' 77 games (:func:`_check_jobs`) with ``player``
     (``bot``: ``arena.BOT``; ``net``: ``NetLivePlayer`` with ``weights``) in the tested seat; (b) for ``net`` the 16
     games against today's bot (:func:`botlive`'s, map i % 10, cell i // 10); (c) ``long``: ``net_lib.data.PASSIVE``
     to its round 30 on the first 8 plan maps x cells 0 and 1, cut after :data:`LONG_CUT_S`; (d) ``humans_train``:
-    ``ppo.pools``' training human seats once each, as (a)'s seats. Other games are cut after :data:`BOTLIVE_CUT_S`.
-    Per game its id, result, round, lives, seconds and :func:`_test_row` at :data:`TEST_ROUNDS`, to
-    ``game_data/test/<name>.json``."""
+    ``ppo.pools``' training human seats once each, as (a)'s seats; (e) ``push``: each :func:`push_specs` player on
+    each of its maps, cell 0, cut after :data:`LONG_CUT_S`, with :func:`_push_of` stored. Other games are cut after
+    :data:`BOTLIVE_CUT_S`. Per game its id, result, round, lives, seconds and :func:`_test_row` at
+    :data:`TEST_ROUNDS`, to ``game_data/test/<name>.json``."""
     import multiprocessing as mp
 
     from league_lib.arena import BOT
@@ -1249,6 +1284,9 @@ def test(name: str, player: str, weights: str | None, workers: int, groups: str 
     opps += [{"kind": "long", "how": "arena", "opp": dict(PASSIVE), "map": m, "seed": c, "cut_s": LONG_CUT_S}
              for m in pl[0][:8] for c in (0, 1)] if "c" in gs else []
     opps += [{"kind": "humans_train", "how": "seat", "opp": e, "seed": 0} for e in pl[1]] if "d" in gs else []
+    ps, pm = push_specs()
+    opps += [{"kind": "push", "how": "arena", "opp": p, "map": m, "seed": 0, "cut_s": LONG_CUT_S,
+              "push_round": p["push_round"]} for p in ps for m in pm] if "e" in gs else []
     jobs = [(weights, None, 0, True, False, j, tested) for j in opps]
     jobs += [] if player == "bot" or "b" not in gs else [(weights, gm[i % len(gm)], i // len(gm), True, False, None,
                                                           None) for i in range(16)]
@@ -1259,7 +1297,8 @@ def test(name: str, player: str, weights: str | None, workers: int, groups: str 
     with mp.get_context("spawn").Pool(workers) as pool:
         for r in pool.imap_unordered(_botlive_game, jobs):
             r = {"id": r["id"], "result": _result(r), "why": r["why"], "round": r["round"], "lives": r["lives"],
-                 "seconds": r["seconds"], "errors": r["errors"], "at": {str(k): v for k, v in r["at"].items()}}
+                 "seconds": r["seconds"], "errors": r["errors"], "at": {str(k): v for k, v in r["at"].items()},
+                 **({"push": r["push"]} if r.get("push") else {})}
             rs.append(r)
             print(f"{r['id']}: {r['result']} ({r['why']}), round {r['round']}, lives {r['lives']}, {r['seconds']} s"
                   + (f" | errors {str(r['errors'])[:160]}" if r["errors"] else ""), flush=True)
@@ -1275,6 +1314,15 @@ def test(name: str, player: str, weights: str | None, workers: int, groups: str 
             g_ = [r for r in rs if r["id"].startswith("long|")]
             print(f"  long: mean round {sum(int(r['round'] or 0) for r in g_) / len(g_):.1f}, reached r20 / r25 / r28: "
                   + " / ".join(str(sum(str(m) in r["at"] for r in g_)) for m in (20, 25, 28)))
+    for p in (ps if "e" in gs else ()):  # push: per push, per map the lives lost (result, its sends out / scheduled)
+        g_ = [r for r in rs if r["id"].startswith(f"push|{p['name']}|")]
+        print(f"  {p['name']} (round {p['push_round']}): " + "; ".join(
+            f"{r['id'].split('|')[2]} lost {r['push']['lost']} ({r['result']}, sent {r['push']['sent'][0]}/"
+            f"{r['push']['sent'][1]})" if r.get("push") else f"{r['id'].split('|')[2]} - ({r['result']})" for r in g_)
+            + f" | deaths {sum(r['result'] == 'loss' for r in g_)} of {len(g_)}, lives lost "
+              f"{sum(int((r.get('push') or {}).get('lost') or 0) for r in g_)}")
+    if "e" in gs:
+        print("  push deaths by map: " + ", ".join(f"{m} {sum(r['result'] == 'loss' for r in rs if r['id'].startswith('push|') and r['id'].split('|')[2] == m)}" for m in pm))
     for m, (n, inc, fa, tv) in _means(rs).items():
         print(f"  r{m} ({n} games): income {inc:.0f}, farms {fa:.2f}, tower value {tv:.0f}")
     for k in sorted({r["id"].split("|")[0] for r in rs}):
@@ -1337,8 +1385,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
                                     "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths", "botlive", "rounds", "test"))
     ap.add_argument("--player", choices=("bot", "net"), default="net", help="test: the player in the tested seat")
-    ap.add_argument("--groups", default="a,b,c,d", help="test: the groups played (a others, b the bot, c long, "
-                                                         "d humans_train)")
+    ap.add_argument("--groups", default="a,b,c,d,e", help="test: the groups played (a others, b the bot, c long, "
+                                                           "d humans_train, e push)")
     ap.add_argument("--compare", nargs=2, default=None, metavar=("A", "B"), help="test: two stored tests game for game")
     ap.add_argument("--cut-seconds", type=float, default=600.0,
                     help="collect / rounds: a game still running this long after it started is killed (nothing stored)")

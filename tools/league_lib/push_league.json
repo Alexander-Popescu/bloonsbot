@@ -1,0 +1,15 @@
+{
+ "about": "tools/net.py test group e (push), a defence test: each push against the tested seat on each of maps, cell 0. A player is net_lib.data.PASSIVE (100,000 lives more: it cannot be killed) with the push's name and sends, max_round push_round + 3 (net.py push_specs); at the start of push_round its build ends and it is given the cash the push costs (net.py _botlive_game). The sends items have no at: each push goes out from its round's start as the queue takes it (bloonsim/league/script.py).",
+ "maps": ["shallow_river", "baggage_claim", "sprinkler", "in_ruins", "game", "cards", "mountain_pass", "interchange"],
+ "pushes": [
+  {"name": "P1", "push_round": 13, "sends": [{"round": 13, "send": "RainbowGroup1", "n": 12, "regrow": true}]},
+  {"name": "P2", "push_round": 13, "sends": [{"round": 13, "send": "RainbowGroup1", "n": 20, "regrow": true}]},
+  {"name": "P3", "push_round": 13, "sends": [{"round": 13, "send": "RainbowGroup1", "n": 8, "camo": true, "regrow": true},
+                                             {"round": 13, "send": "ZebraGroup1", "n": 5, "camo": true}]},
+  {"name": "P4", "push_round": 18, "sends": [{"round": 18, "send": "CeramicSpaced1", "n": 30, "camo": true, "regrow": true}]},
+  {"name": "P5", "push_round": 20, "sends": [{"round": 20, "send": "BFBSpaced1", "n": 1}]},
+  {"name": "P6", "push_round": 22, "sends": [{"round": 22, "send": "BFBGroup1", "n": 3}]},
+  {"name": "P7", "push_round": 24, "sends": [{"round": 24, "send": "ZOMGSpaced1", "n": 1}]},
+  {"name": "P8", "push_round": 11, "sends": [{"round": 11, "send": "WhiteGroup1", "n": 24, "regrow": true}]}
+ ]
+}
