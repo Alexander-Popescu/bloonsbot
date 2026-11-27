@@ -10,11 +10,14 @@ import time
 from typing import Any
 
 
-def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 20, arena: Any = None) -> dict:
+def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 20, arena: Any = None,
+         full: bool = False) -> dict:
     """One game of spec ``a`` against spec ``b`` (both ``kind: net``). ``{"winner": 0 (a) | 1 (b) | None, "round",
     "tick", "lives": [a, b], "seconds", "time": {"step", "export", "obs", "mask", "forward", "act"}, "stats": [a, b]
     (``NetPlayer.stats``)}``. ``arena``:
-    ``ladder_lib.search.arena()``'s (gd, mode, ruleset), read once by the caller."""
+    ``ladder_lib.search.arena()``'s (gd, mode, ruleset), read once by the caller. The state is exported without its
+    bloons (``Rollout.light_state``; the players read theirs with ``Rollout.alive_bloons``); ``full``: with them
+    (``tools/net.py speed --check``)."""
     from bloonsim.fast import Rollout
     from bloonsim.fast.rollout import StopWhen
     from bloonsim.league import game as G
@@ -42,12 +45,13 @@ def play(a: dict, b: dict, map_name: str, seed: int, max_round: int = 20, arena:
     for i, p in enumerate(players):
         p.bind_match(None, i)
         p.reset(None)
+        p.env.bloons = r.alive_bloons
     stop = StopWhen(round_reached=int(max_round) + 1)
     t_step = t_export = 0.0
     while not r.over and int(r.round) <= int(max_round):
         t = int(r.tick)
         q = time.perf_counter()
-        st = r.state
+        st = r.state if full else r.light_state
         t_export += time.perf_counter() - q
         todo = [(i, lag, x) for i, p in enumerate(players) for lag, x in p.decide(st, t)]
         for i, lag, x in todo:

@@ -196,6 +196,9 @@ def _pair_env(ref: str) -> dict[str, int]:
         def __getattr__(self, k: str) -> object:
             return getattr(self.a, k)
 
+        def __setattr__(self, k: str, v: object) -> None:  # Env.bloons: today's env only
+            object.__setattr__(self if k in ("a", "b") else self.a, k, v)
+
         def reset(self) -> None:
             self.a.reset()
             self.b.reset()
@@ -237,7 +240,7 @@ def speed(games: int, rounds: int, map_name: str, check: bool = False) -> None:
     wall, rnds, dec, ticks = 0.0, [], 0, 0
     first, gaps, clicks, lost, places = [], [], 0, 0, {}
     for g in range(games):
-        out = play(spec, spec, map_name, g, rounds, ar)
+        out = play(spec, spec, map_name, g, rounds, ar, full=check)
         for s in out["stats"]:
             od = s["orders"]
             first += [land - t for k, (t, land) in enumerate(od) if k == 0 or od[k - 1][0] != t]

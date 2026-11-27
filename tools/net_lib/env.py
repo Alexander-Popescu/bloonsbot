@@ -116,6 +116,9 @@ class Env:
         self.sig = json.dumps({"env": ENV_VERSION, "moves": [self.name(j) for j in range(len(self.moves))],
                                "layout": [name for _a, _b, name in self.layout], "towers": list(BOT_TOWERS),
                                "powers": list(BOT_POWERS), "freeze": tag()}, sort_keys=True)
+        #: None: the bloons are read from the state; else ``bloons(me)`` gives our alive bloons' (type_idx, route,
+        #: distance, camo, regrow) (``net_lib.play``: ``Rollout.alive_bloons`` beside a state exported without them)
+        self.bloons: Any = None
         self._maps: dict[tuple, tuple] = {}  # (map, side) -> (track length, sample points, route lengths)
         self._cov: dict[tuple, float] = {}
         self.reset()
@@ -280,18 +283,20 @@ class Env:
             x[k:k + 4 * n_t] = v.ravel()
             k += 4 * n_t
         length, _pts, rl = self._map(st, me)
-        b = st.sides[me].bloons
-        n = int(b.n)
-        if n:
+        if self.bloons is None:
+            b = st.sides[me].bloons
+            n = int(b.n)
             al = b.alive[:n]
-            ti = b.type_idx[:n][al]
-            if len(ti):
-                ln = rl[np.clip(b.route[:n][al], 0, len(rl) - 1)]
-                fr = np.where(ln > 0, b.distance[:n][al] / np.maximum(ln, 1e-9), 0.0)
-                bins = np.clip((fr * STRETCHES).astype(np.int64), 0, STRETCHES - 1)
-                x[k:k + STRETCHES] = np.log1p(np.bincount(bins, self.rbe[ti], STRETCHES)) / 10.0
-                x[k + STRETCHES:k + STRETCHES + 4] = (b.camo[:n][al].any(), self.lead[ti].any(),
-                                                      b.regrow[:n][al].any(), self.moab[ti].any())
+            ti, route, dist, camo, regrow = (getattr(b, c)[:n][al] for c in
+                                             ("type_idx", "route", "distance", "camo", "regrow"))
+        else:
+            ti, route, dist, camo, regrow = self.bloons(me)
+        if len(ti):
+            ln = rl[np.clip(route, 0, len(rl) - 1)]
+            fr = np.where(ln > 0, dist / np.maximum(ln, 1e-9), 0.0)
+            bins = np.clip((fr * STRETCHES).astype(np.int64), 0, STRETCHES - 1)
+            x[k:k + STRETCHES] = np.log1p(np.bincount(bins, self.rbe[ti], STRETCHES)) / 10.0
+            x[k + STRETCHES:k + STRETCHES + 4] = (camo.any(), self.lead[ti].any(), regrow.any(), self.moab[ti].any())
         k += STRETCHES + 4
         x[k] = P._room(st, me) / float(SEND_QUEUE_SIZE)
         k += 1
