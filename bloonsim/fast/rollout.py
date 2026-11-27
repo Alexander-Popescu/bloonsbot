@@ -48,6 +48,8 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+import numpy as np
+
 from bloonsim.fast import FALLBACK_TICKS, FallbackReason, NativeRequired, Unsupported, available, bridge
 from bloonsim.fast import extension_problem, strict_default
 
@@ -574,6 +576,18 @@ class Rollout:
         if self._sim is not None:
             return int(self._sim.sent_leaked(side))
         return int(self._ms.sides[side].stats.get("leaked_sent_rbe", 0))
+
+    def alive_bloons(self, side: int) -> tuple:
+        """(type_idx, route, distance, camo, regrow) arrays of ``side``'s alive bloons in row order: from the Sim
+        while native (no export), else from the state."""
+        sim = self._sim
+        if sim is not None:
+            return tuple(np.frombuffer(c, dtype=d) for c, d in
+                         zip(sim.alive_bloons(int(side)), (np.int64, np.int64, np.float32, np.bool_, np.bool_)))
+        b = self._ms.sides[int(side)].bloons
+        n = int(b.n)
+        al = b.alive[:n]
+        return tuple(getattr(b, k)[:n][al] for k in ("type_idx", "route", "distance", "camo", "regrow"))
 
     def results_since(self, index: int) -> list["ActionResult"]:
         """Action results from position ``index`` of ``state.action_results`` on (exports while native)."""

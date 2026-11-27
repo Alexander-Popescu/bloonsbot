@@ -6,7 +6,8 @@
                                                          one under the HUD (``Env.spot``, a script's ``place_action``),
                                                          by type; the Red Hot Spikes drop point (None / under the HUD)
     tools/net.py speed [--games N] [--rounds R] [--map M]  random NetPlayer against random NetPlayer (net_lib.play),
-                                                         one core: games a second, rounds reached, the time split
+                                                         one core: games a second, rounds reached, the time split;
+                                                         --check: main's env beside today's on the same states
     tools/net.py tracecheck [TRACE]                      a recorded live trace through the live importer: the
                                                          observation's cash, lives, round and tower counts against
                                                          the trace's own at 20 sampled ticks (default: the newest
@@ -171,20 +172,75 @@ def maps_table() -> None:
         print(f"    {w}")
 
 
-def speed(games: int, rounds: int, map_name: str) -> None:
+def _pair_env(ref: str) -> dict[str, int]:
+    """``speed --check``: ``net_lib.env.Env`` becomes a pair of today's env and git ``ref``'s
+    (``tools/net_lib/env.py`` there), both fed every call on the same states; today's answers are played. Returns
+    the counts it fills: calls, and the obs (bytes), masks and actions that differ."""
+    import types
+
+    from bloonsim.league import version as V
+
+    import net_lib.env as E
+
+    rc, src = V._git(ROOT, "show", f"{ref}:tools/net_lib/env.py")
+    if rc != 0:
+        raise SystemExit(f"git show {ref}:tools/net_lib/env.py failed: {src}")
+    old = types.ModuleType("net_lib.env_ref")
+    exec(compile(src, f"{ref}:tools/net_lib/env.py", "exec"), old.__dict__)  # noqa: S102 - the repo's own file
+    new, n = E.Env, {"calls": 0, "obs": 0, "mask": 0, "act": 0}
+
+    class Pair:
+        def __init__(self, gd: object) -> None:
+            self.a, self.b = new(gd), old.Env(gd)
+
+        def __getattr__(self, k: str) -> object:
+            return getattr(self.a, k)
+
+        def __setattr__(self, k: str, v: object) -> None:  # Env.bloons: today's env only
+            object.__setattr__(self if k in ("a", "b") else self.a, k, v)
+
+        def reset(self) -> None:
+            self.a.reset()
+            self.b.reset()
+
+        def note(self, *args: object) -> None:
+            self.a.note(*args)
+            self.b.note(*args)
+
+        def _two(self, k: str, *args: object) -> object:
+            x, y = getattr(self.a, k)(*args), getattr(self.b, k)(*args)
+            n["calls"] += 1
+            n[k] += (x.tobytes() != y.tobytes()) if k != "act" else (x != y)
+            return x
+
+        def obs(self, *args: object) -> object:
+            return self._two("obs", *args)
+
+        def mask(self, *args: object) -> object:
+            return self._two("mask", *args)
+
+        def act(self, *args: object) -> object:
+            return self._two("act", *args)
+
+    E.Env = Pair
+    return n
+
+
+def speed(games: int, rounds: int, map_name: str, check: bool = False) -> None:
     import numpy as np
 
     from ladder_lib.search import arena
 
     from net_lib.play import play
 
+    diffs = _pair_env("main") if check else None
     ar = arena()
     spec = {"kind": "net", "name": "random", "weights": None}
     tot: dict[str, float] = {}
     wall, rnds, dec, ticks = 0.0, [], 0, 0
     first, gaps, clicks, lost, places = [], [], 0, 0, {}
     for g in range(games):
-        out = play(spec, spec, map_name, g, rounds, ar)
+        out = play(spec, spec, map_name, g, rounds, ar, full=check)
         for s in out["stats"]:
             od = s["orders"]
             first += [land - t for k, (t, land) in enumerate(od) if k == 0 or od[k - 1][0] != t]
@@ -210,6 +266,8 @@ def speed(games: int, rounds: int, map_name: str) -> None:
     q = lambda v: [int(x) for x in np.percentile(v, (10, 50, 90, 99, 100))] if v else []  # noqa: E731
     print(f"orders: decision to first order (ticks) p10/50/90/99/max {q(first)} of {len(first)}; between orders "
           f"{q(gaps)} of {len(gaps)}; placements {places}, banana clicks {clicks}, pickups lost {lost}")
+    if diffs is not None:
+        print(f"check against main's env on the same states: {diffs}")
 
 
 def tracecheck(path: str | None) -> None:
@@ -656,6 +714,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--part", type=int, default=0)
     ap.add_argument("--of", type=int, default=1)
     ap.add_argument("--sum", action="store_true")
+    ap.add_argument("--check", action="store_true", help="speed: main's env beside today's on the same states, "
+                                                         "the obs / masks / actions that differ counted")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--minutes", type=float, default=12.5)
     ap.add_argument("--dir", default="bot", help="collect: the store under game_data/net/")
@@ -688,7 +748,7 @@ def main(argv: list[str]) -> int:
     elif a.cmd == "train":
         train(a.dirs.split(","), a.epochs, a.out, a.wait_weight)
     elif a.cmd == "speed":
-        speed(a.games or 10, a.rounds, a.map)
+        speed(a.games or 10, a.rounds, a.map, a.check)
     elif a.cmd == "tracecheck":
         tracecheck(a.trace)
     elif a.sum:

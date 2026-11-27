@@ -633,6 +633,27 @@ static PyObject* sim_bloon_rows(PySim* self, PyObject* a) {
     const Bloons& b = self->s->sides[PyLong_AsLong(a) & 1].bloons;
     return Py_BuildValue("(LL)", b.n, b.n_purged);
 }
+// (type_idx, route, distance, camo, regrow) bytes of a side's alive bloons, the rows in the export's order
+// (bloons_to): Rollout.alive_bloons, without an export
+static PyObject* sim_alive_bloons(PySim* self, PyObject* a) {
+    SIM_GUARD(self, nullptr);
+    const Bloons& b = self->s->sides[PyLong_AsLong(a) & 1].bloons;
+    std::vector<i64> rows;
+    if (b.n_purged > 0) {
+        for (i64 r : b.live)
+            if (b.alive[(size_t)r]) rows.push_back(r);
+    } else {
+        for (i64 r = 0; r < b.n; r++)
+            if (b.alive[(size_t)r]) rows.push_back(r);
+    }
+    auto g = [&](const auto& v) {
+        using T = typename std::decay<decltype(v[0])>::type;
+        std::vector<T> out(rows.size());
+        for (size_t k = 0; k < rows.size(); k++) out[k] = v[(size_t)rows[k]];
+        return to_bytes(out, (i64)rows.size());
+    };
+    return Py_BuildValue("(NNNNN)", g(b.type_idx), g(b.route), g(b.distance), g(b.camo), g(b.regrow));
+}
 static PyObject* sim_result(PySim* self, PyObject*) {
     SIM_GUARD(self, nullptr);
     const ResultRec& r = self->s->result;
@@ -1300,6 +1321,7 @@ static PyMethodDef SIM_METHODS[] = {
     {"sent_leaked", (PyCFunction)sim_sent_leaked, METH_O, "the lives a side lost to sent bloons (stats leaked_sent_rbe)"},
     {"n_bloons", (PyCFunction)sim_n_bloons, METH_O, ""},
     {"bloon_rows", (PyCFunction)sim_bloon_rows, METH_O, "[C9-1] (rows in the columns, purged rows) of a side (tests)"},
+    {"alive_bloons", (PyCFunction)sim_alive_bloons, METH_O, "(type_idx, route, distance, camo, regrow) bytes of a side's alive bloons"},
     {"result", (PyCFunction)sim_result, METH_NOARGS, ""},
     {"results_since", (PyCFunction)sim_results_since, METH_O, ""},
     {"apply_status", (PyCFunction)sim_apply_status, METH_VARARGS, "engine.status.apply_status (tests)."},
