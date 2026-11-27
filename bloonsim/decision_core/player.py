@@ -379,8 +379,10 @@ class PlanPlayer:
         if fresh:
             acts = self._think(st, me, tick)
         if not self._pending:  # a kill under way: no plan step is played with its cash
-            acts = acts or self._send(st, me) or ([] if self._stream else self._plan(st, me, tick, thought, nx)) \
-                or ([] if self._stream or nx is not None or not self._past_plan(st, me)
+            late = None if acts or self._stream else self._late(st, me, nx)
+            acts = acts or self._send(st, me) or ([] if self._stream else list(late) if late is not None
+                                                  else self._plan(st, me, tick, thought, nx)) \
+                or ([] if self._stream or nx is not None or late is not None or not self._past_plan(st, me)
                     else self._more(st, me, tick, thought))
         self._issue(st, me, tick, acts)
         if fresh:
@@ -617,6 +619,35 @@ class PlanPlayer:
     def _past_plan(self, st: Any, me: int) -> bool:
         """Every economy step of the plan is done (the plan has economy steps)."""
         return bool(self.steps.economy) and not P.open_steps(self.steps, st, me, self.dropped)
+
+    def _late(self, st: Any, me: int, nx: tuple | None) -> tuple | None:
+        """The late defence (``Params.LATE_SET``), before farm tiers above 2, eco steps and :meth:`_more` (no defence
+        step due, the first open economy step an eco step or a farm tier above 2, or none): for the first entry whose
+        round is at most 3 rounds ahead and whose towers do not stand, the next purchase toward it, the upgrade of the
+        tower of its type nearest both tiers that the engine prices (its path first, then the other), else a new
+        tower at the defence's spot (``react._spots``); () while the cash does not cover it; None: no entry open."""
+        from bloonsim.match.actions import PlaceTower, UpgradeTower
+
+        eco = self.steps.economy
+        op = P.open_steps(self.steps, st, me, self.dropped)
+        if (nx is not None and nx[0] >= len(eco)) or (op and not (eco[op[0]].kind == "eco" or P.high_farm(eco[op[0]]))):
+            return None
+        rnd, cash, inf = P.clock(st)[0], float(st.players[me].cash) + 1e-6, float("inf")
+        for r, typ, path, tier, n, other in self.pr.LATE_SET:
+            tw = [t for t in st.sides[me].towers.values() if getattr(t, "kind", "tower") == "tower" and t.type_name == typ]
+            c = lambda t, p: tuple(t.upgrade_seq).count(p)  # noqa: E731
+            gap = lambda t: max(0, tier - c(t, path)) + max(0, other - c(t, 1 - path))  # noqa: E731
+            if rnd < r - 3 or sum(gap(t) == 0 for t in tw) >= n:
+                continue
+            xs = [(UpgradeTower(int(t.id), path if c(t, path) < tier else 1 - path),)
+                  for t in sorted((t for t in tw if gap(t)), key=gap)]
+            xs += [(PlaceTower(typ, float(q[0]), float(q[1])),)
+                   for q in R._spots(st, me, self.gd, self.cfg.towers, typ, pr=self.pr)[:1]]
+            for a in xs:
+                k = P.cost(a, st, me, self.gd)
+                if k < inf:
+                    return a if k <= cash else ()
+        return None
 
     def _low(self, st: Any, me: int, nx: tuple | None) -> bool:
         """Fewer than ``FARMS_AT_2`` farms stand at 2/0 or above on path 1, no defence step is due (``nx``), and the
