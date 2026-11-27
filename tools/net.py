@@ -1079,7 +1079,9 @@ def _botlive_game(job: tuple) -> dict:
 
     cut_s = int((opp or {}).get("cut_s") or BOTLIVE_CUT_S)
 
-    def cut(*_a):  # noqa: ANN002, ANN202
+    def cut(*_a):  # noqa: ANN002, ANN202 - raised again every second until it ends the game (a caller may catch it)
+        rec["cut"] = True
+        signal.alarm(1)
         raise TimeoutError(f"cut after {cut_s} s")
 
     keep, G.make_player = G.make_player, make_player
@@ -1099,7 +1101,7 @@ def _botlive_game(job: tuple) -> dict:
     finally:
         signal.alarm(0)
         G.make_player, LG.Driver = keep, keep_drv
-    if any("cut after" in str(e) for e in res.get("errors") or []):  # the arena took the cut for a player's error
+    if rec.get("cut") or any("cut after" in str(e) for e in res.get("errors") or []):  # also taken for an error
         res = {**res, "winner": None, "why": "cut", "errors": []}
     if res["why"] == "cut" and "last" in rec:  # the round and lives (a, b) at the last round start reached
         res = {**res, "round": rec["last"][0], "lives": rec["last"][1]}
