@@ -90,7 +90,12 @@ Gate: on the recorded real matches the numbers match the recording's own cash, l
 95% of today's bot's actions in 200 games map onto one of the moves.
 Fallback: a number that does not match is taken out; a kind of action that does not map gets a move.
 
-**2. Copy today's bot (1 day).** Today's bot plays 5,000 games, first against the scripted rushers, then also
+**2. Copy today's bot: DROPPED 2026-11-26 evening** (decision of the coordinator after the owner's "what is all
+this before training"): the morning's self-play learner beat its copy start 197-3 after 10,000 games, and the copy
+would have cost hours. Self-play starts from a random network with the early lives bonus (stage 4). The text below
+is kept for the record; the copy's code stays (`tools/net.py collect / train / shadow / gate`).
+
+**2 (as first written). Copy today's bot (1 day).** Today's bot plays 5,000 games, first against the scripted rushers, then also
 against the human opponents of stage 3 as they become ready; a network of two layers of 256 learns its moves;
 twice, the network plays and is corrected on the positions it reaches.
 Gate: against the scripted rushers it dies no more often than today's bot and keeps within 5 lives of it on
