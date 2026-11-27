@@ -655,7 +655,7 @@ class PlanPlayer:
         (:meth:`_more` with ``low``)."""
         from bloonsim.economy.sells import ECO_TOWERS
 
-        if nx is not None and nx[0] >= len(self.steps.economy):
+        if (nx is not None and nx[0] >= len(self.steps.economy)) or P.clock(st)[0] >= self.pr.FARMS_MODE_LAST_ROUND:
             return False
         n = sum(t.type_name in ECO_TOWERS and int(t.p1) >= 2 for t in st.sides[me].towers.values()
                 if getattr(t, "kind", "tower") == "tower")
@@ -674,7 +674,7 @@ class PlanPlayer:
             return self._step(st, me, tick, thought, nx)
         if nx is not None and self.steps.all[nx[0]].kind == "eco" and pick is not None:
             per = P.cost(nx[1][:1], st, me, self.gd)
-            k = int((float(st.players[me].cash) - pick[1]) // per) if 0 < per < float("inf") else 0
+            k = int((float(st.players[me].cash) - self.pr.ECO_HOLD * pick[1]) // per) if 0 < per < float("inf") else 0
             if k >= 1:
                 return self._step(st, me, tick, thought, (nx[0], tuple(nx[1][:k])))
         return self._more(st, me, tick, thought, low=True)

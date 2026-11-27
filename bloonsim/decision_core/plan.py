@@ -58,6 +58,10 @@ class Params:
     #: (round, income) points of the least income an eco step sends to (:func:`eco_target`): linear between points,
     #: flat after the last, none before the first
     ECO_BY_ROUND: tuple = ((6, 300), (8, 350), (10, 400), (12, 550), (15, 800), (20, 900), (25, 1300))
+    #: the share of the farms-first mode's cheapest candidate price an eco send leaves in the cash (``PlanPlayer._plan``)
+    ECO_HOLD: float = 1.0
+    #: the farms-first mode ends at the start of this round (``PlanPlayer._low``)
+    FARMS_MODE_LAST_ROUND: int = 99
     #: the late defence (``PlanPlayer._late``): (round, tower type, path index, tier on that path, towers, tier on the
     #: other path): from 3 rounds before the round on, until that many towers of the type have both tiers
     LATE_SET: tuple = ((17, "MonkeyApprentice", 1, 3, 2, 0), (21, "MonkeyApprentice", 1, 3, 4, 0),
