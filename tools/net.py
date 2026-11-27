@@ -514,14 +514,16 @@ def collect(games: range, workers: int, minutes: float, out: Path, weights: str 
 
     from ladder_lib.search import arena
 
-    from net_lib.data import MIX, SECONDS, kind_of, load
+    from net_lib.data import MIX, NET_MIX, SECONDS, kind_of, load
     from net_lib.env import Env
 
     t0 = time.time()
+    net = weights is not None
+    MIX = NET_MIX if net else MIX  # noqa: N806 - the schedule's kinds of this collect
     rank = {k: i for i, (k, _n) in enumerate(MIX)}
     todo = sorted((g for g in games if not (out / f"g{g:05d}.npz").exists()
-                   and (kind_of(g)[0] == "passive" or not passive)), key=lambda g: (rank[kind_of(g)[0]], g))
-    n = _count(kind_of(g)[0] for g in todo)
+                   and (kind_of(g, net)[0] == "passive" or not passive)), key=lambda g: (rank[kind_of(g, net)[0]], g))
+    n = _count(kind_of(g, net)[0] for g in todo)
     est = sum(SECONDS[k] * v for k, v in n.items())
     print(f"to play: {len(todo)} games: " + ", ".join(f"{k} {n.get(k, 0)}" for k, _s in MIX)
           + f"; estimate {est / 3600:.1f} process-hours, {est / 3600 / workers:.1f} h on {workers} processes", flush=True)

@@ -15,7 +15,8 @@ decision whose orders hold the defence answer cancels the running transaction (`
 3. up to :data:`~net_lib.env.MAX_PICKS` picks of the network on ``Env.obs`` / ``Env.mask`` (the greedy move;
    weights None: a move drawn uniformly from the unmasked ones), each move's actions ``Env.act``'s, counted as on
    their way before the next pick, until "wait". A pick is dropped and the next one taken (the move masked for this
-   decision) when it is an all-in and the kill check did not pass at this decision (``checks``), a placement on a
+   decision) when it is an all-in and the kill check did not pass at this decision (``checks``), a farm sale, a
+   placement on a
    plan buy step dropped (refused :data:`~.player.PLACE_TRIES` times) or with no legal spot clear of its refused spots,
    or an action refused twice in a row less than ``RETRY_TICKS`` ago (``PlanPlayer._wait``).
 
@@ -183,6 +184,8 @@ class NetLivePlayer(PlanPlayer):
             why = None
             if mv[0] == "all_in" and self.checks and not kill:
                 why = "no kill"
+            if mv[0] == "sell_farm":  # the network's own farm sale is never played (the kill's and answers' are)
+                why = "own farm sale"
             place = self._placement(st, me, tick, mv[1]) if mv[0] == "place" else None
             if mv[0] == "place" and place is None:
                 why = "placement"

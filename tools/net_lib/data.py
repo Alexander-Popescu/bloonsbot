@@ -3,7 +3,8 @@
 
 **Schedule** (:func:`schedule`): in each block of 10 games, by ``g % 10`` (:data:`MIX`), 1 against today's bot
 (``arena.BOT``; a seed script when the bot itself plays), 3 against the rushers of ``league_lib/real_league.json``, 6
-against the scripts of ``league_lib/seed_league.json``; within a kind the opponents, then the M maps with
+against the scripts of ``league_lib/seed_league.json``; a correction game's (``weights`` given) in each block of 20,
+by ``g % 20`` (:data:`NET_MIX`): 1 :data:`PASSIVE`, 2 today's bot, 5 rushers, 12 seed scripts; within a kind the opponents, then the M maps with
 a plan file (sorted), then the arena seed (slot, side) rotate. The played seat is spec ``a``.
 
 **Record** (:func:`record`): one arena game (``league_lib.arena.play``). At the seat's first call at or after each
@@ -24,6 +25,7 @@ env's signature, ``Env.sig``, checked by :func:`load`): a file there is never pl
 from __future__ import annotations
 
 import json
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -70,6 +72,9 @@ PASSIVE = {"name": "passive30", "kind": "script", "loadout": ["BananaFarm", "Blo
 #: plays: no bot-against-bot game), the real league's rushers (``rush_*``) 3, the seed scripts 6 (no passive and no
 #: economy-script games)
 MIX = (("bot", 1), ("rush", 3), ("seed", 6))
+#: the correction games' kinds (the network plays: ``weights`` given) in each block of 20 (``g % 20``): :data:`PASSIVE`
+#: 1 (to its round 30), today's bot 2, the rushers 5, the seed scripts 12
+NET_MIX = (("passive", 1), ("bot", 2), ("rush", 5), ("seed", 12))
 #: seconds a game of each kind takes on one process (measured 2026-11-26 on 2-5 processes); a game is not started with
 #: less than 1.1 times its kind's left before the run's end
 SECONDS = {"passive": 700, "eco": 520, "bot": 105, "rush": 140, "seed": 46}
@@ -77,12 +82,15 @@ SECONDS = {"passive": 700, "eco": 520, "bot": 105, "rush": 140, "seed": 46}
 BOT_GAME_LAST_ROUND = 20
 
 
-def kind_of(g: int) -> tuple[str, int]:
-    """(kind, j): game ``g``'s kind (:data:`MIX`) and its number among the games of that kind."""
-    r, lo = g % 10, 0
-    for k, n in MIX:
+def kind_of(g: int, net: bool = False) -> tuple[str, int]:
+    """(kind, j): game ``g``'s kind (:data:`MIX`; ``net``, a correction game: :data:`NET_MIX`) and its number among
+    the games of that kind."""
+    mix = NET_MIX if net else MIX
+    size = sum(n for _k, n in mix)
+    r, lo = g % size, 0
+    for k, n in mix:
         if r < lo + n:
-            return k, g // 10 * n + r - lo
+            return k, g // size * n + r - lo
         lo += n
     raise AssertionError(g)
 
@@ -99,7 +107,7 @@ def schedule(g: int, maps: list[str], sc: list[dict], real: list[dict] = (), net
     map ``(j // P) % M``, arena seed ``j // PM`` (the arena's cell: slot ``seed % 2``, side ``(seed // 2) % 2``)."""
     from league_lib.arena import BOT
 
-    k, j = kind_of(g)
+    k, j = kind_of(g, net)
     pool = {"passive": [PASSIVE], "seed": list(sc), "eco": [p for p in real if p["name"].startswith("eco_")],
             "rush": [p for p in real if not p["name"].startswith("eco_")],
             "bot": [{**BOT, "max_round": BOT_GAME_LAST_ROUND}] if net else list(sc)}[k]
@@ -248,7 +256,8 @@ def run_one(args: tuple) -> None:
     g, out_dir, weights, end, hard = args[:5]
     game_s = args[5] if len(args) > 5 else None
     out_dir = Path(out_dir)
-    if (out_dir / f"g{g:05d}.npz").exists() or time.time() > min(end, hard - 1.1 * SECONDS[kind_of(g)[0]]):
+    need = min(SECONDS[kind_of(g, weights is not None)[0]], game_s or math.inf)  # the soft limit stops it there
+    if (out_dir / f"g{g:05d}.npz").exists() or time.time() > min(end, hard - 1.1 * need):
         return
     if not _ENV:
         from ladder_lib.search import arena
