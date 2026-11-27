@@ -1509,6 +1509,7 @@ class PracticeGame:
         self.quit_grace_s = quit_grace_s
         self.quit_how: str | None = None
         self.loadout: list[str] | None = None
+        self.loadout_ok: bool | None = None  # check_loadout: the picks all in the match's loadout (None: not read)
         self._fresh = True
 
     @property
@@ -1658,7 +1659,7 @@ class PracticeGame:
                 break
             self.world.sleep(1.0)
         ok = None if got is None else set(wanted) <= set(got)
-        self.loadout = got
+        self.loadout, self.loadout_ok = got, ok
         self.log.row("loadout_check", wanted=list(wanted), got=got, ok=ok)
         if ok is False:
             self.nav.say(f"  the match's loadout {got} does not hold the picks {list(wanted)} (playing it anyway)")

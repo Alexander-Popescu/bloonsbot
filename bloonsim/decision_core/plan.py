@@ -99,6 +99,9 @@ class Params:
     #: his answer to a kill in the forks (``react._answer``): one order every this many ticks after his first (a
     #: player's order: about 0.85 s, live act.jsonl)
     ANSWER_PACE_TICKS: int = 51
+    #: his answer to a kill sells, with his first order, farms whose sale pays up to this share of what all his farms'
+    #: sales pay (``react._answer``)
+    KILL_FARM_SHARE: float = 0.7
     #: a fork is stepped in chunks of this many ticks
     CHUNK_TICKS: int = 30
     #: the measured spots a new tower of a type is offered at (``react._spots``)

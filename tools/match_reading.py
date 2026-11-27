@@ -45,9 +45,9 @@ The reading (markdown, plain words), in order:
    threat rows over the fatal moment (the bot's fork against what happened).
 6. **Classification**: the first of enactment ([overhaul v2] a loss with an action the loop's enactor guard refused
    for want of a plan token, lat.jsonl ``guard_refused``, or a chosen plan an invariant refused), perception (a decision row's own lives / cash / board / round differ from the
-   trace at that tick, or a rush against us without a rush event in the log), actuation (an action not ok, or
-   verified more than ``LATE_VERIFY_S`` after its first input, in the fatal window; or a quarter of all actions
-   failing), verdict (a threat / event think with forks in the fatal window that judged the position safe while the
+   trace at that tick; no decision row matched to the trace: not checked), actuation (an action not ok in the fatal
+   window, pickups and orders disarmed by the match's end left out, with those verified more than ``LATE_VERIFY_S``
+   after their first input beside it; or a quarter of all actions failing), verdict (a threat / event think with forks in the fatal window that judged the position safe while the
    match lost at least ``VERDICT_MIN_LOST`` lives there, or a clean predict row that under-predicted the loss by that
    much), strategy (otherwise: what was bought, held, earned against the opponent), with the evidence lines and the one
    fix to make first. A match whose result is not a loss is still read (the moment that cost most lives).
@@ -799,19 +799,19 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
                 ev["perception"].append(f"t{b['frame']} ({clock(b['frame'])}): " + "; ".join(b["diffs"]))
             ev["perception"].append(f"{len(pc['mismatch'])} of {pc['rows']} decision rows read a state the trace "
                                     "does not have")
-        for m in R["missed_rushes"]:
-            if lo <= m["tick"] <= hi:
-                ev["perception"].append(f"the opponent's rush at t{m['tick']} ({clock(m['tick'])}, "
-                                        f"{counts_text(Counter(m['composition'] or {}))}) opened no rush event in "
-                                        "the decision log")
-        checked["perception"] = (f"{len(pc['mismatch'])} of {pc['rows']} decision rows differ from the trace "
-                                 f"(lives / cash / board / round); {len(R['missed_rushes'])} rush(es) without an event")
+        checked["perception"] = ((f"{len(pc['mismatch'])} of {pc['rows']} decision rows differ from the trace "
+                                  "(lives / cash / board / round)" if pc["rows"] else
+                                  "not checked: no decision row matched the trace")
+                                 + f"; {len(R['missed_rushes'])} rush(es) without an event")
     if has_logs:
-        act = R["session"]["actuation"]
+        # a pickup and an order disarmed by the match's end are no actuation evidence
+        act = [a for a in R["session"]["actuation"] if a.get("kind") != "CollectAt"
+               and not str(a.get("reason") or "").startswith("disarmed: match ended")]
         dry = R["actions"]["dry_run"]
         win_act = sorted((a for a in act if a.get("tick") is not None and lo <= int(a["tick"]) + off - 1 <= hi),
                          key=lambda a: int(a["tick"]))
         bad_lines: dict[str, list[int]] = {}
+        late: list[str] = []  # evidence only beside a not-ok row
         for a in win_act:
             st = act_status(a)
             if a.get("kind") == "SendBloons" and st == "plan error":
@@ -820,9 +820,9 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
                 bad_lines.setdefault(f"{a.get('kind')} {st}: {str(a.get('reason'))[:100]}", []).append(int(a["tick"]))
             elif (a.get("verify_source_t") is not None and a.get("t_first_input") is not None
                   and float(a["verify_source_t"]) - float(a["t_first_input"]) > LATE_VERIFY_S):
-                ev["actuation"].append(f"t{a['tick']} {a.get('kind')} verified "
-                                       f"{float(a['verify_source_t']) - float(a['t_first_input']):.1f} s after its "
-                                       "first input (late)")
+                late.append(f"t{a['tick']} {a.get('kind')} verified "
+                            f"{float(a['verify_source_t']) - float(a['t_first_input']):.1f} s after its first input "
+                            "(late)")
         ours = [int(x["tick"]) for x in R["record"]["actions"] if int(x["p"]) == slot and x["type"] == "PlaceTower"]
         for line, ts in sorted(bad_lines.items(), key=lambda kv: kv[1][0]):  # one line per (kind, reason)
             landed = ""
@@ -832,9 +832,10 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
                 hit = sum(1 for t in ts if any(t + off - 1 <= p <= t + off - 1 + 600 for p in ours))
                 landed = (f"; the trace shows a placement of ours within 10 s after {hit} of them" if hit else
                           "; the trace shows no placement of ours within 10 s after any (the click never landed)")
-            ev["actuation"].insert(len([x for x in ev["actuation"] if not x.endswith("(late)")]),
-                                   f"t{ts[0]} {line}" + (f" ({len(ts)} times, t{ts[0]}-t{ts[-1]})" if len(ts) > 1
+            ev["actuation"].append(f"t{ts[0]} {line}" + (f" ({len(ts)} times, t{ts[0]}-t{ts[-1]})" if len(ts) > 1
                                                          else "") + landed)
+        if bad_lines:
+            ev["actuation"] += late
         planned = [a for a in win_act if act_status(a) == "ok"]
         if dry and planned:
             ev["actuation"].append(f"dry run: {len(planned)} action(s) planned in the fatal window "
