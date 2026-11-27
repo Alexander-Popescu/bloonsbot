@@ -12,7 +12,8 @@ second layer, the policy untouched). :func:`toy` is the known-answer check.
 (:data:`MIX`'s shares; both players' steps are learned from), a past snapshot (one kept every :data:`SNAP_EVERY`
 updates; the first is the start), a human opponent (``league_lib/humans.json``, neither dropped nor held out:
 ``arena.seat_game``, to the recording's last round), a script of the real league (``league_lib/real_league.json``)
-or of the seed league (``league_lib/seed_league.json``; both ``arena.play`` to its ``max_round``) or the passive
+or of the seed league (``league_lib/seed_league.json``; both ``arena.play`` to its ``max_round``), today's bot
+(``arena.BOT``, ``arena.play`` to round 30, as in :func:`botcheck`) or the passive
 opponent (``data.PASSIVE``, to round ``env.ROUND_CAP``); a game against a network
 ends at the start of round ``env.ROUND_CAP + 1`` (alive then: 0); maps: the plan maps; the seed draws slot and
 side. All networks sample. Reward: +1 when the
@@ -49,7 +50,7 @@ RUNS = ROOT / "game_data" / "net" / "runs"
 OUT = RUNS / "unnamed"  # set by :func:`run`
 CLIP, LAM, GAMMA, ENT, VF, LR, EPOCHS, MINIBATCH, MAX_NORM = 0.2, 0.95, 1.0, 0.02, 0.5, 1e-4, 4, 4096, 0.5
 #: the check's games against the run's first snapshot; the check against today's bot runs at every BOT_EVERY-th check
-START_GAMES, BOT_EVERY = 16, 6
+START_GAMES, BOT_EVERY = 16, 2
 BATCH_GAMES, SNAP_EVERY, CHECK_MINUTES, SEED = 64, 10, 20.0, 2026112604
 #: a ``--no-freeze`` check run updates every CHECK_BATCH games
 CHECK_BATCH = 2
@@ -61,7 +62,8 @@ SHAPING_FULL, SHAPING_END = 50_000, 100_000
 def shaping(games: int) -> float:
     return min(1.0, max(0.0, (SHAPING_END - games) / (SHAPING_END - SHAPING_FULL)))
 #: real-loadout opponents (the humans and the real league's scripts) are 45 % of the games
-MIX = (("self", 0.3), ("past", 0.15), ("human", 0.2), ("real", 0.25), ("script", 0.05), ("passive", 0.05))
+MIX = (("self", 0.27), ("bot", 0.03), ("past", 0.15), ("human", 0.2), ("real", 0.25), ("script", 0.05),
+       ("passive", 0.05))
 
 
 # ---- the network's training math ----
@@ -317,6 +319,10 @@ def draw(g: int, st: dict, pl: tuple) -> dict:
         job.update(how="net", opp=opp, both=kind == "self")
     elif kind == "human":
         job.update(how="seat", opp=hum[int(r.integers(len(hum)))])
+    elif kind == "bot":
+        from league_lib.arena import BOT
+
+        job.update(how="arena", opp=dict(BOT))
     elif kind == "passive":
         from net_lib.data import PASSIVE
         from net_lib.env import ROUND_CAP
@@ -380,7 +386,16 @@ def botcheck(pool: Any, w: str, maps10: list[str]) -> str:
             for m in maps10[:8] for c in range(2)]
     rs = pool.map(game, jobs, chunksize=1)
     k, d = sum(r["z"] > 0 for r in rs), sum(r["z"] < 0 for r in rs)
-    return f"against today's bot: {_kdl(rs)}; wins per 100 decided {100 * k / max(1, k + d):.0f}"
+    return (f"against today's bot: {_kdl(rs)}; wins per 100 decided {100 * k / max(1, k + d):.0f}; "
+            f"{_bot_tail(rs)}")
+
+
+def _bot_tail(rs: list[dict]) -> str:
+    """Of games against the bot: the mean round the learner died in, the bot's mean lives left, seconds a game."""
+    dr = [int(r["round"] or 0) for r in rs if r["z"] < 0]
+    bl = sum(int((r["lives"] or [0, 0])[1]) for r in rs) / max(1, len(rs))
+    return (f"mean round of death {sum(dr) / max(1, len(dr)):.1f}, bot's mean lives left {bl:.1f}, "
+            f"{sum(r['seconds'] for r in rs) / max(1, len(rs)):.1f} s a game")
 
 
 # ---- the run ----
@@ -563,11 +578,13 @@ def run(name: str, start: str | None, minutes: float, workers: int, maps5: list[
             _save(st)
             if st["updates"] % 10 == 0:
                 n, ends = len(last), _count(_end(r) for r in last)
+                bg = [r for r in last if r["kind"] == "bot"]
                 print(f"u{st['updates']} games {st['games']}, {n / (time.time() - t10):.2f} g/s, entropy "
                       f"{info.get('entropy', 0):.3f}, value loss {info.get('value', info.get('warm_mse', 0)):.4f}, ends "
                       + ", ".join(f"{k} {100 * ends.get(k, 0) / n:.0f}%" for k in ("kill", "death", "cap"))
                       + f", mean round {sum(int(r['round'] or 0) for r in last) / n:.1f}, lives bonus "
-                      f"{shaping(st['games']):.2f}", flush=True)
+                      f"{shaping(st['games']):.2f}; bot games {len(bg)}: wins {sum(r['z'] > 0 for r in bg)}, "
+                      f"deaths {sum(r['z'] < 0 for r in bg)}, {_bot_tail(bg)}", flush=True)
                 every += last
                 last, t10 = [], time.time()
         every += last
