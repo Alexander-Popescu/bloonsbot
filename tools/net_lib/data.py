@@ -1,12 +1,10 @@
 """Games of today's bot recorded as (observation, mask, move) at every :data:`~net_lib.env.DECIDE_TICKS` point
 (``docs/PLAN_2026-11-26_GENERATE.md`` stage 2).
 
-**Schedule** (:func:`schedule`): game ``g`` is map ``g % M`` of the M maps with a plan file (sorted), script
-``(g // M) % 9`` of ``league_lib/seed_league.json``, cell ``(g // 9M) % 4`` (the arena's seed rule: slot
-``seed % 2``, side ``(seed // 2) % 2``), repeat ``k = g // 36M``; arena seed ``4 k + cell``; one game in
-:data:`PASSIVE_EVERY` is against :data:`PASSIVE` instead (to round 30); of the others, one in :data:`REAL_EVERY`
-(``g % 3 == 2``, ``j = g // 3``) is against script ``j % R`` of the R in ``league_lib/real_league.json``, map
-``(j // R) % M``, seed ``(j // RM) % 4``. The played seat is spec ``a``.
+**Schedule** (:func:`schedule`): in each block of 100 games, by ``g % 100`` (:data:`MIX`), 3 against
+:data:`PASSIVE` (to round 30), 4 against the economy scripts of ``league_lib/real_league.json``, 18 against its
+rushers, 75 against the scripts of ``league_lib/seed_league.json``; within a kind the opponents, then the M maps with
+a plan file (sorted), then the arena seed (slot, side) rotate. The played seat is spec ``a``.
 
 **Record** (:func:`record`): one arena game (``league_lib.arena.play``). At the seat's first call at or after each
 decision point a decision starts: the observation and mask (``Env.obs`` / ``Env.mask``) of the state with the
@@ -68,21 +66,38 @@ PASSIVE = {"name": "passive30", "kind": "script", "loadout": ["BananaFarm", "Blo
                      {"round": 22, "upgrade": 5, "path": 0}, {"round": 23, "upgrade": 5, "path": 0}]}
 
 
-#: one game in this many is against :data:`PASSIVE` (such a game takes 95-550 s on 8 processes, a scripted one 6-80 s;
-#: its about 880 rows are half in rounds 15+)
-PASSIVE_EVERY = 48
-#: one game in this many (not a passive one) is against a script of ``real_league.json`` instead
-REAL_EVERY = 3
+#: the kinds of game in each block of 100 (``g % 100``), longest first: passive 3, the real league's economy scripts
+#: (``eco_*``) 4, its rushers (``rush_*``) 18, the seed scripts 75
+MIX = (("passive", 3), ("eco", 4), ("rush", 18), ("seed", 75))
+#: seconds a game of each kind takes on one process (measured 2026-11-26 on 2 processes; passive: not measured, the
+#: upper end of 95-550 s on 8); a game is not started with less than 1.3 times its kind's left before the run's end
+SECONDS = {"passive": 600, "eco": 520, "rush": 140, "seed": 46}
+
+
+def kind_of(g: int) -> tuple[str, int]:
+    """(kind, j): game ``g``'s kind (:data:`MIX`) and its number among the games of that kind."""
+    r, lo = g % 100, 0
+    for k, n in MIX:
+        if r < lo + n:
+            return k, g // 100 * n + r - lo
+        lo += n
+    raise AssertionError(g)
+
+
+def held_out(g: int) -> bool:
+    """Game ``g`` is held out of training: every tenth game of each kind."""
+    return kind_of(g)[1] % 10 == 0
 
 
 def schedule(g: int, maps: list[str], sc: list[dict], real: list[dict] = ()) -> tuple[dict, str, int]:
-    """(script spec, map, arena seed) of game ``g`` (module docstring)."""
-    nm, ns = len(maps), len(sc)
-    cell, k = (g // (nm * ns)) % 4, g // (4 * nm * ns)
-    if real and g % REAL_EVERY == REAL_EVERY - 1 and not is_passive(g):
-        j = g // REAL_EVERY
-        return real[j % len(real)], maps[(j // len(real)) % nm], (j // (len(real) * nm)) % 4
-    return PASSIVE if is_passive(g) else sc[(g // nm) % ns], maps[g % nm], 4 * k + cell
+    """(script spec, map, arena seed) of game ``g``: the ``j``-th of its kind (:func:`kind_of`) of a pool of P
+    opponents (one for passive): opponent ``j % P``, map ``(j // P) % M``, arena seed ``j // PM`` (the arena's cell:
+    slot ``seed % 2``, side ``(seed // 2) % 2``)."""
+    k, j = kind_of(g)
+    pool = {"passive": [PASSIVE], "seed": list(sc), "eco": [p for p in real if p["name"].startswith("eco_")],
+            "rush": [p for p in real if not p["name"].startswith("eco_")]}[k]
+    n, nm = len(pool), len(maps)
+    return pool[j % n], maps[(j // n) % nm], j // (n * nm)
 
 
 class Shadow:
@@ -210,22 +225,16 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
     return meta
 
 
-#: a passive game is not started with less than this many seconds left before the run's end (95-380 s on 8
-#: processes; one cut by the run's end is played again by the next run)
-PASSIVE_SECONDS = 400
 _ENV: list[Any] = []
 
 
-def is_passive(g: int) -> bool:
-    return g % PASSIVE_EVERY == PASSIVE_EVERY - 1
-
-
 def run_one(args: tuple) -> None:
-    """Game ``g`` into ``out_dir`` unless stored, past ``end`` (epoch seconds; a passive game: ``end`` less
-    :data:`PASSIVE_SECONDS`, the run's hard limit); the process keeps one Env."""
+    """Game ``g`` into ``out_dir`` unless stored, past ``end`` (epoch seconds) or with less than 1.3 times its
+    kind's :data:`SECONDS` left before ``hard`` (the run's limit; a game cut there is played again by the next run);
+    the process keeps one Env."""
     g, out_dir, weights, end, hard = args
     out_dir = Path(out_dir)
-    if (out_dir / f"g{g:05d}.npz").exists() or time.time() > (hard - PASSIVE_SECONDS if is_passive(g) else end):
+    if (out_dir / f"g{g:05d}.npz").exists() or time.time() > min(end, hard - 1.3 * SECONDS[kind_of(g)[0]]):
         return
     if not _ENV:
         from ladder_lib.search import arena
@@ -264,4 +273,4 @@ def load(dirs: list[Path], sig: str) -> tuple[np.ndarray, np.ndarray, np.ndarray
     return np.concatenate(xs), np.concatenate(ms), np.concatenate(ys), np.concatenate(gs), metas
 
 
-__all__ = ["COPY", "Shadow", "is_passive", "load", "plan_maps", "record", "run_one", "schedule", "scripts"]
+__all__ = ["COPY", "Shadow", "held_out", "kind_of", "load", "plan_maps", "record", "run_one", "schedule", "scripts"]

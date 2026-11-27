@@ -388,20 +388,108 @@ def mapcheck(part: int, of: int, games: int) -> None:
     (OUT / f"mapcheck_{part}.json").write_text(json.dumps({"games": res, "counts": counts}, indent=1))
 
 
+def shadowcheck(g: int, weights: str | None, every: bool = False) -> None:
+    """The shadow (``data.Shadow``) checked. With ``weights``: correction game ``g`` (``data.record``), per point the
+    shadow's thinks, forks run and actions. Without: game ``g`` of today's bot with a shadow bound to the same view,
+    called at each decision point before the bot, its pending actions the bot's: the shadow's first label at the
+    point against the bot's first label in the point's window (a wait when none)."""
+    from bloonsim.decision_core import react as R
+    from league_lib import arena as A
+
+    from ladder_lib.search import arena
+
+    from net_lib import data as D
+    from net_lib.env import DECIDE_TICKS, Env
+
+    kinds = lambda out: [type(x).__name__ for x in out if type(x).__name__ != "CollectAt"]  # noqa: E731
+    if weights:
+        orig = D.Shadow.act
+
+        def sact(self, obs, net, st, me):  # noqa: ANN001
+            f0, n0 = R.FORKS[0], self.bot.n_thinks
+            out = orig(self, obs, net, st, me)
+            print(f"t{int(obs.tick)} thinks {self.bot.n_thinks} (+{self.bot.n_thinks - n0}) forks +{R.FORKS[0] - f0} "
+                  f"pending {len(self.bot._pending)} acts {kinds(out)}", flush=True)
+            return out
+
+        D.Shadow.act = sact
+        meta = D.record(g, OUT / "shadowcheck", weights)
+        print({k: meta[k] for k in ("opp", "map", "round", "points", "picks", "wait", "masked", "seconds")})
+        return
+    gd = arena()[0]
+    env = Env(gd)
+    b, m, seed = D.schedule(g, D.plan_maps(gd), D.scripts(), D.scripts("real_league.json"))
+    sh = D.Shadow(gd, seed)
+    pts: list[dict] = []
+    seat_act, seat_bind = A._Seat.act, A._Seat.bind_match
+
+    def bind(self, view, index):  # noqa: ANN001
+        if self.who == "a":
+            sh.bind(view, index, None)
+        return seat_bind(self, view, index)
+
+    def act(self, obs):  # noqa: ANN001
+        if self.who != "a":
+            return seat_act(self, obs)
+        st, me, t = self.player.view.state, self.i, int(obs.tick)
+        point = not pts or t >= pts[-1]["next"]
+        if point or every:
+            sh.bot._pending = [(a, t0, None, sh.bot._mark(st, me, a)) for a, t0, _s, _m in self.player._pending]
+            f0 = R.FORKS[0]
+            so = list(sh.bot.act(obs) or ())
+            lab = [k for k in (env.move_of(st, me, x) for x in so) if isinstance(k, int)]
+        if point:
+            pts.append({"t": t, "next": t - t % DECIDE_TICKS + DECIDE_TICKS, "shadow": lab[:1] or [0],
+                        "forks": R.FORKS[0] - f0, "bot": []})
+        out = seat_act(self, obs)
+        lab = [k for k in (env.move_of(st, me, x) for x in out or ()) if isinstance(k, int)]
+        pts[-1]["bot"] += lab
+        if t == pts[-1]["t"]:
+            pts[-1]["at"] = lab[:1] or [0]
+        return out
+
+    A._Seat.act, A._Seat.bind_match = act, bind
+    try:
+        res = A.play(dict(A.BOT), b, m, seed, int(b.get("max_round") or 30))
+    finally:
+        A._Seat.act, A._Seat.bind_match = seat_act, seat_bind
+    for p in pts:
+        p["bot"] = p["bot"][:1] or [0]
+    acted = [p for p in pts if p["bot"] != [0] or p["shadow"] != [0]]
+    same = lambda ps: sum(p["bot"] == p["shadow"] for p in ps)  # noqa: E731
+    print(f"game {g}: {b['name']} on {m} seed {seed}, round {res.get('round')}, winner {res.get('winner')}; "
+          f"{len(pts)} points, shadow thinks {sh.bot.n_thinks}, forks {sum(p['forks'] for p in pts)}")
+    print(f"first label equal (the bot's in the point's window): {same(pts)} of {len(pts)} points; of the "
+          f"{len(acted)} where either acts {same(acted)}; of the first 30 of those {same(acted[:30])} of {len(acted[:30])}")
+    at = [p for p in pts if p["at"] != [0] or p["shadow"] != [0]]
+    eq = sum(p["at"] == p["shadow"] for p in at)
+    print(f"the bot's label at the point's own call: equal on {eq} of the {len(at)} points where either acts; "
+          f"of the first 30 {sum(p['at'] == p['shadow'] for p in at[:30])} of {len(at[:30])}")
+    for p in acted[:30]:
+        print(f"  t{p['t']}: bot {env.name(p['bot'][0])} (at the point {env.name(p['at'][0])}) "
+              f"shadow {env.name(p['shadow'][0])} forks {p['forks']}")
+
+
 def collect(games: range, workers: int, minutes: float, out: Path, weights: str | None, passive: bool) -> None:
     """``net_lib.data.run_one`` for the games not stored yet (``passive``: only the passive ones) on ``workers``
-    processes, one shared queue, the passive games first; no game started after ``minutes``, no passive game within
-    ``PASSIVE_SECONDS`` of the 14 minutes of a ``bg.py`` run; then the store's totals."""
+    processes, one shared queue, the longest kinds first (``data.MIX``); no game started after ``minutes`` or with
+    less than 1.3 times its kind's seconds left of the 14 minutes of a ``bg.py`` run; the planned games by kind and
+    their estimate (``data.SECONDS``); then the store's totals."""
     import multiprocessing as mp
 
     from ladder_lib.search import arena
 
-    from net_lib.data import is_passive, load, run_one
+    from net_lib.data import MIX, SECONDS, kind_of, load, run_one
     from net_lib.env import Env
 
     t0 = time.time()
-    todo = sorted((g for g in games if not (out / f"g{g:05d}.npz").exists() and (is_passive(g) or not passive)),
-                  key=lambda g: (not is_passive(g), g))  # the long games first
+    rank = {k: i for i, (k, _n) in enumerate(MIX)}
+    todo = sorted((g for g in games if not (out / f"g{g:05d}.npz").exists()
+                   and (kind_of(g)[0] == "passive" or not passive)), key=lambda g: (rank[kind_of(g)[0]], g))
+    n = _count(kind_of(g)[0] for g in todo)
+    est = sum(SECONDS[k] * v for k, v in n.items())
+    print(f"to play: {len(todo)} games: " + ", ".join(f"{k} {n.get(k, 0)}" for k, _s in MIX)
+          + f"; estimate {est / 3600:.1f} process-hours, {est / 3600 / workers:.1f} h on {workers} processes", flush=True)
     with mp.get_context("spawn").Pool(workers) as pool:
         for _ in pool.imap_unordered(run_one, [(g, str(out), weights, t0 + 60 * minutes, t0 + 830) for g in todo]):
             pass
@@ -437,20 +525,18 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
 
     from ladder_lib.search import arena
 
-    from net_lib.data import PASSIVE_EVERY, load
+    from net_lib.data import held_out, load
     from net_lib.env import ROUND_CAP, Env
     from net_lib.train import fit, missed, report, weights_of
 
     env = Env(arena()[0])
     x, m, y, gi, metas = load([OUT / d for d in dirs], env.sig)
-    # by schedule number (stable): every tenth block of PASSIVE_EVERY games (each block holds one passive game)
-    test = np.array([int(meta["g"]) // PASSIVE_EVERY % 10 == 0 for meta in metas], dtype=bool)[gi]
+    test = np.array([held_out(int(meta["g"])) for meta in metas], dtype=bool)[gi]  # by schedule number (stable)
     shadow = np.array([metas[g].get("weights") is not None for g in gi], dtype=bool)
     passive = np.array([meta["opp"] == "passive30" for meta in metas], dtype=bool)[gi]
     print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out), wait weight {wait}")
     if epochs and test.all():
-        raise SystemExit(f"train: no rows to train on: every game is held out (games g with g // {PASSIVE_EVERY} % 10 "
-                         f"== 0)")
+        raise SystemExit("train: no rows to train on: every game is held out (data.held_out)")
     yi = y.astype(np.int64)
     if epochs == 0:  # only the numbers of the network in ``out``
         from net_lib.mlp import MLP
@@ -490,9 +576,10 @@ def gate_maps(other: bool) -> list[str]:
 
 #: the gate's folders: <GATE>_bot (today's bot), <GATE>_<weights name>; a new teacher gets a new prefix; each folder
 #: carries the env's signature (:func:`signed`)
-GATE = "gate5"
-#: the real league's games in the gate: each of its scripts on the first REAL_MAPS gate maps x REAL_CELLS cells
-REAL_MAPS, REAL_CELLS = 2, 2
+GATE = "gate6"
+#: the gate's games: GATE_PASSIVE passive; each real league script on the first REAL_MAPS gate maps x REAL_CELLS
+#: cells; each seed script on every second gate map (SEED_MAPS) x SEED_CELLS cells
+GATE_PASSIVE, REAL_MAPS, REAL_CELLS, SEED_MAPS, SEED_CELLS = 4, 2, 1, 5, 2
 
 
 def signed(d: Path, sig: str) -> None:
@@ -509,31 +596,32 @@ def signed(d: Path, sig: str) -> None:
 
 
 def gate_games() -> int:
-    """The number of gate games: 10 against the passive opponent, the real league's (R scripts x
-    :data:`REAL_MAPS` x :data:`REAL_CELLS`), then 9 scripts x 10 maps x 4 cells."""
+    """The number of gate games: :data:`GATE_PASSIVE` against the passive opponent, the real league's (R scripts x
+    :data:`REAL_MAPS` x :data:`REAL_CELLS`), then 9 scripts x :data:`SEED_MAPS` maps x :data:`SEED_CELLS` cells."""
     from net_lib.data import scripts
 
-    return GATE_MAPS + len(scripts("real_league.json")) * REAL_MAPS * REAL_CELLS + GATE_MAPS * len(scripts()) * 4
+    return GATE_PASSIVE + len(scripts("real_league.json")) * REAL_MAPS * REAL_CELLS + SEED_MAPS * len(scripts()) * SEED_CELLS
 
 
 def gate_game(g: int, weights: str | None, other: bool) -> dict:
-    """Gate game ``g``: ``g < 10``: the passive opponent (``net_lib.data.PASSIVE``, the game to round 30) on map
-    ``g`` of :func:`gate_maps`, cell 0 (first: the longest games); then ``j < R x REAL_MAPS x REAL_CELLS``: real
-    league script ``j % R`` on map ``(j // R) % REAL_MAPS``, cell ``j // (R x REAL_MAPS)``; then ``h``: map
-    ``h % 10``, script ``(h // 10) % 9``, cell ``h // 90``; the arena's result."""
+    """Gate game ``g``: ``g < GATE_PASSIVE``: the passive opponent (``net_lib.data.PASSIVE``, the game to round 30)
+    on map ``g`` of :func:`gate_maps`, cell 0 (first: the longest games); then ``j < R x REAL_MAPS x REAL_CELLS``:
+    real league script ``j % R`` on map ``(j // R) % REAL_MAPS``, cell ``j // (R x REAL_MAPS)``; then ``h``: map
+    ``2 (h % 5)``, script ``(h // 5) % 9``, cell ``h // 45``; the arena's result."""
     from league_lib import arena as A
 
     from net_lib.data import PASSIVE, scripts
 
     sc, real, gm = scripts(), scripts("real_league.json"), gate_maps(other)
-    j = g - GATE_MAPS
+    j = g - GATE_PASSIVE
     h = j - len(real) * REAL_MAPS * REAL_CELLS
     if j < 0:
         b, m, seed = PASSIVE, gm[g], 0
     elif h < 0:
         b, m, seed = real[j % len(real)], gm[(j // len(real)) % REAL_MAPS], j // (len(real) * REAL_MAPS)
     else:
-        b, m, seed = sc[(h // GATE_MAPS) % len(sc)], gm[h % GATE_MAPS], h // (GATE_MAPS * len(sc))
+        sm = gm[::2][:SEED_MAPS]
+        b, m, seed = sc[(h // SEED_MAPS) % len(sc)], sm[h % SEED_MAPS], h // (SEED_MAPS * len(sc))
     a = dict(A.BOT) if weights is None else {"kind": "net", "name": "net", "weights": weights}
     seen: dict[str, list[int]] = {"leak": [], "send": [], "answer": []}
     seat_act = A._Seat.act
@@ -599,7 +687,7 @@ def gate(weights: str | None, workers: int, minutes: float, other: bool = False)
         signed(OUT / tag, sig)
     end = time.time() + 60 * minutes
     jobs = sorted(((g, w, tag, end, other) for w, tag in runs for g in range(gate_games())),
-                  key=lambda j: (j[0] >= GATE_MAPS, j[0]))  # the passive games first; each game for both players
+                  key=lambda j: j[0])  # passive, real, seed (the longest first); each game for both players
     with mp.get_context("spawn").Pool(workers) as pool:
         for _ in pool.imap_unordered(_gate_one, jobs):
             pass
@@ -697,7 +785,7 @@ def mapsum() -> None:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/net.py")
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
-                                    "deaths", "ppotoy", "selfplay", "freeze"))
+                                    "deaths", "ppotoy", "selfplay", "freeze", "shadow"))
     ap.add_argument("--allow-open", default="", help="freeze: the precheck rows left open on purpose, e.g. \"7,8\"")
     ap.add_argument("--no-freeze", action="store_true", help="collect / train / gate / selfplay: a check run (at most "
                                                              "20 games, 2 minutes), its output unusable for training")
@@ -714,6 +802,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--part", type=int, default=0)
     ap.add_argument("--of", type=int, default=1)
     ap.add_argument("--sum", action="store_true")
+    ap.add_argument("--every", action="store_true", help="shadow: the shadow called at every call of the bot")
     ap.add_argument("--check", action="store_true", help="speed: main's env beside today's on the same states, "
                                                          "the obs / masks / actions that differ counted")
     ap.add_argument("--workers", type=int, default=8)
@@ -733,7 +822,7 @@ def main(argv: list[str]) -> int:
     if a.cmd == "freeze":
         F.make(a.allow_open)
         return 0
-    if a.cmd in ("collect", "train", "gate", "selfplay"):
+    if a.cmd in ("collect", "train", "gate", "selfplay", "shadow"):
         F.require(a.no_freeze, a.minutes, len(range(a.start, a.games or 5000)) if a.cmd == "collect" else None)
     if a.cmd == "layout":
         maps_table() if a.maps else layout(a.weights)
@@ -766,6 +855,8 @@ def main(argv: list[str]) -> int:
             gate(a.weights, a.workers, a.minutes, a.other)
         elif a.cmd == "deaths":
             deaths(a.weights)
+        elif a.cmd == "shadow":
+            shadowcheck(a.start, a.weights, a.every)
         elif a.cmd == "selfplay":
             from net_lib.ppo import run
 
