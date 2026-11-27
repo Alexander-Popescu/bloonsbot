@@ -2,14 +2,15 @@
 
 :func:`spots` gives, for a side's board:
 
-* ``defence[type]``: :data:`DEFENCE_N` spots per defence type of :data:`PARAMS`, best first, chosen round-robin
-  over the types: each the legal centre of best track coverage (``SpotField.score`` with the type's base range and
-  its ``ScoreParams``: bends weighted; the Chipper's sums weight the track's entrance more, the Apprentice's the
-  track closest to it);
-* ``farms``: Banana Farm centres packed greedily on what is left, each the legal centre of best farm score
-  (``maps_ai.layout``'s rule: distance to the track up to ``FARM_CLEARANCE_PX``, minus ``FARM_PREMIUM_PENALTY``
-  x the defence coverage scaled to 0..1, minus ``FARM_CLUSTER_WEIGHT`` x the distance to the farms' centroid),
-  until no legal centre is left: its length is the side's farm capacity with the defence spots kept.
+* ``farms``: Banana Farm centres, each the legal centre of best farm score (``maps_ai.layout``'s rule: distance
+  to the track up to ``FARM_CLEARANCE_PX``, minus ``FARM_PREMIUM_PENALTY`` x the defence coverage scaled to 0..1,
+  minus ``FARM_CLUSTER_WEIGHT`` x the distance to the farms' centroid): the first chosen before the defence spots
+  (a side with any legal farm centre has a farm spot), the rest packed greedily on what the defence spots leave,
+  until no legal centre is left: its length is the side's farm capacity with the defence spots kept;
+* ``defence[type]``: up to :data:`DEFENCE_N` spots per defence type of :data:`PARAMS`, best first, chosen
+  round-robin over the types: each the legal centre of best track coverage (``SpotField.score`` with the type's
+  base range and its ``ScoreParams``: bends weighted; the Chipper's sums weight the track's entrance more, the
+  Apprentice's the track closest to it).
 
 Legal: ``maps_ai.placement.legal`` on the board (mask, field bounds, HUD, the towers standing) and no overlap with
 a spot already chosen (``data.mask.footprints_overlap``); the candidates tried are the grid centres the side's
@@ -82,22 +83,27 @@ def spots(gd: Any, sd: Any) -> Spots:
         return None
 
     scores = {t: f.score(tower_range(gd, t), pr) for t, pr in PARAMS.items()}
+    prem = np.max(np.stack(list(scores.values())), axis=0)
+    base = np.minimum(f.path_distance(), FARM_CLEARANCE_PX) - FARM_PREMIUM_PENALTY * prem / max(prem.max(), 1e-9)
+    farms: list[Point] = []
+
+    def farm() -> Point | None:
+        s = base if not farms else base - FARM_CLUSTER_WEIGHT * np.hypot(
+            X - np.mean([q[0] for q in farms]), Y - np.mean([q[1] for q in farms]))
+        p = pick(FARM, s)
+        if p is not None:
+            farms.append(p)
+        return p
+
+    farm()
     defence: dict[str, list[Point]] = {t: [] for t in scores}
     for _ in range(DEFENCE_N):
         for t, s in scores.items():
             p = pick(t, s)
             if p is not None:
                 defence[t].append(p)
-    prem = np.max(np.stack(list(scores.values())), axis=0)
-    base = np.minimum(f.path_distance(), FARM_CLEARANCE_PX) - FARM_PREMIUM_PENALTY * prem / max(prem.max(), 1e-9)
-    farms: list[Point] = []
-    while True:
-        s = base if not farms else base - FARM_CLUSTER_WEIGHT * np.hypot(
-            X - np.mean([q[0] for q in farms]), Y - np.mean([q[1] for q in farms]))
-        p = pick(FARM, s)
-        if p is None:
-            break
-        farms.append(p)
+    while farm() is not None:
+        pass
     f.save()
     out = _SPOTS[key] = Spots(tuple(farms), {t: tuple(v) for t, v in defence.items()})
     return out

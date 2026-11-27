@@ -2,7 +2,7 @@
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/smoke.py [--skip-game] [--skip-live]
 
-1. ``import bloonsim``; the bot's plan and the map spots of both sides of :data:`MAPS` (``step_maps``);
+1. ``import bloonsim``; the bot's plan and the map spots of both sides of every map (``step_maps``);
 2. one round-1 ladder game on the first ladder seat (``ladder.py one``, about 20 s, under
    ``game_data/league/smoke/ladder``); with ``--full`` instead one fast-tier league game (5 minutes) on the first fixture of the schedule with this working tree as the version, as its own
    process started as the runner starts games (``tools/league.py game``, ``PYTHONHASHSEED=0``), its row written to
@@ -33,8 +33,6 @@ if str(ROOT) not in sys.path:
 
 #: the live loop's replay runs this many engine ticks after its first frame
 LIVE_TICKS = 180
-#: the maps whose plan and spots the smoke check builds (``step_maps``)
-MAPS = ("marsh", "leaky_pipes", "temple", "interchange")
 
 
 def _fail(e: BaseException) -> str:
@@ -53,15 +51,15 @@ def step_import() -> tuple[bool, str]:
 
 
 def step_maps() -> tuple[bool, str]:
-    """The bot's plan (``plan.plan_for``) and the spots (``map_spots.spots``) of both sides of each of
-    :data:`MAPS`: every plan has steps, every side farm spots and spots of each defence type."""
+    """The bot's plan (``plan.plan_for``) and the spots (``map_spots.spots``) of both sides of every map of the
+    game data (``gd.map_list``): every plan has steps, every side farm spots and spots of each defence type."""
     from bloonsim.data.gamedata import load_game_data
     from bloonsim.decision_core import plan as P
     from bloonsim.decision_core.map_spots import spots
     from bloonsim.engine.state import SideState
 
     gd, bad, rows = load_game_data(), [], []
-    for m in MAPS:
+    for m in (r[0] for r in gd.map_list):
         for i, side in enumerate(("left", "right")):
             sd = SideState(index=i, map_name=m, map_side=side)
             s, pl = spots(gd, sd), P.plan_for(gd, sd)
