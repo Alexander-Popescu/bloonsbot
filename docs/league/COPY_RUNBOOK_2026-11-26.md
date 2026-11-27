@@ -14,10 +14,8 @@ Refused with uncommitted changes in the training files. After it, any change to 
 
 ## 1. Collect 1,500 games (today's bot)
 
-The schedule (`net_lib.data.MIX`), in every block of 100 games by `g % 100`: 3 passive (to round 30), 4 real-league
-economy scripts (`eco_*`, 6 of them), 18 real-league rushers (`rush_*`, 7), 75 seed scripts (9); within a kind the
-opponent, then the plan map, then the arena seed (slot, side) rotate. 1,500 games: passive 45, eco 60, rush 270,
-seed 1,125.
+The schedule (`net_lib.data.MIX`), in every block of 10 games by `g % 10`: 3 real-league rushers (`rush_*`), 7 seed
+scripts; no economy-script and no passive games. Within a kind the opponent, then the plan map, then the seed rotate.
 
 One `bg.py` run is at most 14 minutes; collect is resumable (a stored game is never played again), so the same
 command is started again until 1,500 are stored. Each chunk plays the longest kinds first (passive, eco, rush,

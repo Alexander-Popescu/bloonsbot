@@ -1,9 +1,8 @@
 """Games of today's bot recorded as (observation, mask, move) at every :data:`~net_lib.env.DECIDE_TICKS` point
 (``docs/PLAN_2026-11-26_GENERATE.md`` stage 2).
 
-**Schedule** (:func:`schedule`): in each block of 100 games, by ``g % 100`` (:data:`MIX`), 3 against
-:data:`PASSIVE` (to round 30), 4 against the economy scripts of ``league_lib/real_league.json``, 18 against its
-rushers, 75 against the scripts of ``league_lib/seed_league.json``; within a kind the opponents, then the M maps with
+**Schedule** (:func:`schedule`): in each block of 10 games, by ``g % 10`` (:data:`MIX`), 3 against the rushers
+of ``league_lib/real_league.json``, 7 against the scripts of ``league_lib/seed_league.json``; within a kind the opponents, then the M maps with
 a plan file (sorted), then the arena seed (slot, side) rotate. The played seat is spec ``a``.
 
 **Record** (:func:`record`): one arena game (``league_lib.arena.play``). At the seat's first call at or after each
@@ -66,9 +65,9 @@ PASSIVE = {"name": "passive30", "kind": "script", "loadout": ["BananaFarm", "Blo
                      {"round": 22, "upgrade": 5, "path": 0}, {"round": 23, "upgrade": 5, "path": 0}]}
 
 
-#: the kinds of game in each block of 100 (``g % 100``), longest first: passive 3, the real league's economy scripts
-#: (``eco_*``) 4, its rushers (``rush_*``) 18, the seed scripts 75
-MIX = (("passive", 3), ("eco", 4), ("rush", 18), ("seed", 75))
+#: the kinds of game in each block of 10 (``g % 10``), longest first: the real league's rushers (``rush_*``) 3, the
+#: seed scripts 7 (no passive and no economy-script games)
+MIX = (("rush", 3), ("seed", 7))
 #: seconds a game of each kind takes on one process (measured 2026-11-26 on 2-5 processes); a game is not started with
 #: less than 1.1 times its kind's left before the run's end
 SECONDS = {"passive": 700, "eco": 520, "rush": 140, "seed": 46}
@@ -76,10 +75,10 @@ SECONDS = {"passive": 700, "eco": 520, "rush": 140, "seed": 46}
 
 def kind_of(g: int) -> tuple[str, int]:
     """(kind, j): game ``g``'s kind (:data:`MIX`) and its number among the games of that kind."""
-    r, lo = g % 100, 0
+    r, lo = g % 10, 0
     for k, n in MIX:
         if r < lo + n:
-            return k, g // 100 * n + r - lo
+            return k, g // 10 * n + r - lo
         lo += n
     raise AssertionError(g)
 

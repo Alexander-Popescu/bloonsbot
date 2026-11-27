@@ -481,7 +481,8 @@ def shadowcheck(g: int, weights: str | None, every: bool = False) -> None:
 def collect(games: range, workers: int, minutes: float, out: Path, weights: str | None, passive: bool) -> None:
     """``net_lib.data.run_one`` for the games not stored yet (``passive``: only the passive ones) on ``workers``
     processes, one shared queue, the longest kinds first (``data.MIX``); no game started after ``minutes`` or with
-    less than 1.1 times its kind's seconds left of the 14 minutes of a ``bg.py`` run; the planned games by kind and
+    less than 1.1 times its kind's seconds left of ``minutes`` + 170 s (11 minutes: the 830 s of a 14-minute ``bg.py``
+    run); the planned games by kind and
     their estimate (``data.SECONDS``); then the store's totals."""
     import multiprocessing as mp
 
@@ -499,7 +500,8 @@ def collect(games: range, workers: int, minutes: float, out: Path, weights: str 
     print(f"to play: {len(todo)} games: " + ", ".join(f"{k} {n.get(k, 0)}" for k, _s in MIX)
           + f"; estimate {est / 3600:.1f} process-hours, {est / 3600 / workers:.1f} h on {workers} processes", flush=True)
     with mp.get_context("spawn").Pool(workers) as pool:
-        for _ in pool.imap_unordered(run_one, [(g, str(out), weights, t0 + 60 * minutes, t0 + 830) for g in todo]):
+        for _ in pool.imap_unordered(run_one, [(g, str(out), weights, t0 + 60 * minutes, t0 + 60 * minutes + 170)
+                                               for g in todo]):
             pass
     from net_lib.env import ROUND_CAP
 
