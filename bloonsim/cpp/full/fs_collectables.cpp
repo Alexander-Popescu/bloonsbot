@@ -548,7 +548,9 @@ static void random_fire_sub_tasks(Ctx& c, const TaskNode& n, TCtx& t, ColTask& s
     } else if (st.place_only) {
         sub_place_search(c, n, t, st, max_r, ox, oy, &offx, &offy);  // package 7 (fs_subtowers.cpp)
     }
-    double px = f32(ox + offx), py = f32(oy + offy);
+    float wox, woy;  // the point on the WORLD float32 grid (core._random_fire_sub_tasks)
+    field_origin(*t.side, &wox, &woy);
+    double px = world_add_w(ox, offx, wox), py = world_add_w(oy, offy, woy);
     bool has_tb = st.has_rf_target;
     i64 tb = st.rf_target;
     for (int i = 0; i < (int)n.children.size(); i++) {

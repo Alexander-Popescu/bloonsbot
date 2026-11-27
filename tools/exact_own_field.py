@@ -96,9 +96,18 @@ def gate(path: Path, max_ticks: int | None = None) -> dict[str, Any]:
                 d = {k: (cr.get(k, 0), cs.get(k, 0)) for k in sorted(set(cr) | set(cs)) if cr.get(k) != cs.get(k)}
                 st["bloon_first"][rnd] = {"tick": t, "diff": d}
 
-    rep = D.run_diff(frames(), lambda: Names.of_trace(tr), ctx.gd, DS.replay_config(ctx), acts,
+    cfg = DS.replay_config(ctx)
+    seed = None
+    if any("CobraMonkey" in lo.towers for lo in cfg.loadouts):
+        # [trace-seed] the round seed a Cobra's bloon adjustments read is not in a trace: solved from them
+        from bloonsim.trace.round_seed import solve_from_trace
+
+        seed, _note = solve_from_trace(cfg, ctx.gd, acts, tr.frames, offset=ctx.offset, tower_ref=I.REF_ORDINAL,
+                                       max_ticks=max_ticks)
+    rep = D.run_diff(frames(), lambda: Names.of_trace(tr), ctx.gd, cfg, acts,
                      offset=ctx.offset, tol=1e-5, ignore=ign, max_ticks=max_ticks, xform=None,
-                     sim_xform=D.rect_inverse_xform(tr.match) if ctx.xform else None, scan=True, observe=observe)
+                     sim_xform=D.rect_inverse_xform(tr.match) if ctx.xform else None, scan=True, observe=observe,
+                     round_seed=seed)
     over = st["over"]
     ours = sorted((e for e in rep.scan.values() if e.slot == slot and not e.first.generic.startswith(NOT_GAMEPLAY)
                    and (over is None or e.tick < over)), key=lambda e: e.tick)

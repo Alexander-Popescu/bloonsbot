@@ -1136,7 +1136,12 @@ def _random_fire_sub_tasks(task: "TaskSpec", tctx: TaskContext, rf: dict[str, An
             off = _random_point(rf, max_r, p)
             ok = _placement_ok(tctx, float(F32(off[0] + ox)), float(F32(off[1] + oy)), place_type)
             tries += 1
-    px, py = float(F32(ox + off[0])), float(F32(oy + off[1]))
+    # the point is origin + offset on the WORLD float32 grid (the game's positions are world coordinates)
+    from bloonsim.engine.targeting import field_origin
+    from bloonsim.engine.weapons import _world_add
+
+    wo = field_origin(tctx.side)
+    px, py = float(_world_add(ox, off[0], wo[0])), float(_world_add(oy, off[1], wo[1]))
     dis = _disabled(task)
     idx = tuple(i for i in range(len(task.children)) if i not in dis)
     tb = rf.get("target_bloon")
