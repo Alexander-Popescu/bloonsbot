@@ -1050,8 +1050,10 @@ def _botlive_game(job: tuple) -> dict:
     class D(LG.Driver):  # the tested seat ("a") at the round starts of TEST_ROUNDS (test)
         def to_round(self, target: int) -> bool:
             ok = super().to_round(target)
+            a = next((i for i, s in enumerate(self.slots) if getattr(s.player, "who", None) == "a"), 0)
+            if ok:
+                rec["last"] = (int(target), [int(self.r.r.lives(a)), int(self.r.r.lives(1 - a))])
             if ok and target in TEST_ROUNDS:
-                a = next(i for i, s in enumerate(self.slots) if getattr(s.player, "who", None) == "a")
                 gd = getattr(self.r.r, "gd", None) or rec.setdefault("gd", arena()[0])
                 rec["at"][target] = _test_row(LG.snapshot(self.r.r.state, a, gd))
             return ok
@@ -1075,14 +1077,16 @@ def _botlive_game(job: tuple) -> dict:
         rec["p"] = p
         return p
 
+    cut_s = int((opp or {}).get("cut_s") or BOTLIVE_CUT_S)
+
     def cut(*_a):  # noqa: ANN002, ANN202
-        raise TimeoutError(f"cut after {BOTLIVE_CUT_S} s")
+        raise TimeoutError(f"cut after {cut_s} s")
 
     keep, G.make_player = G.make_player, make_player
     keep_drv, LG.Driver = LG.Driver, D
     spec, t0 = tested or {"kind": "net", "name": "live", "weights": w}, time.time()
     signal.signal(signal.SIGALRM, cut)
-    signal.alarm(BOTLIVE_CUT_S)
+    signal.alarm(cut_s)
     try:
         if opp is None:
             res = A.play(spec, dict(A.BOT), map_name, seed, 30)
@@ -1097,6 +1101,8 @@ def _botlive_game(job: tuple) -> dict:
         G.make_player, LG.Driver = keep, keep_drv
     if any("cut after" in str(e) for e in res.get("errors") or []):  # the arena took the cut for a player's error
         res = {**res, "winner": None, "why": "cut", "errors": []}
+    if res["why"] == "cut" and "last" in rec:  # the round and lives (a, b) at the last round start reached
+        res = {**res, "round": rec["last"][0], "lives": rec["last"][1]}
     p = rec.get("p")
     vet = dict(getattr(p, "vetoed", {}) or {})
     who = "bot" if opp is None else str(opp["opp"].get("name", "?"))
@@ -1179,6 +1185,8 @@ def _check_jobs(weights: str, maps5: list[str]) -> list[dict]:
 #: test: the round starts at which the tested seat's state is kept
 TEST_ROUNDS = (5, 8, 10, 12, 15, 18, 20, 22, 25, 28)
 TEST_DIR = ROOT / "game_data" / "test"
+#: test: a game of the ``long`` group still running this long is cut (a draw)
+LONG_CUT_S = 600
 
 
 def _test_row(s: dict) -> dict:
@@ -1215,22 +1223,33 @@ def _groups(rs: list[dict]) -> dict:
     return out
 
 
-def test(name: str, player: str, weights: str | None, workers: int) -> None:
-    """The fixed test: ``net_lib.ppo.checks``' 77 games (:func:`_check_jobs`) with ``player`` (``bot``: ``arena.BOT``;
-    ``net``: ``NetLivePlayer`` with ``weights``) in the tested seat, and for ``net`` the 16 games against today's bot
-    (:func:`botlive`'s, map i % 10, cell i // 10); a game cut after :data:`BOTLIVE_CUT_S`. Per game its id, result,
-    round, lives, seconds and :func:`_test_row` at :data:`TEST_ROUNDS`, to ``game_data/test/<name>.json``."""
+def test(name: str, player: str, weights: str | None, workers: int, groups: str = "a,b,c,d") -> None:
+    """The fixed test, its ``groups``: (a) ``net_lib.ppo.checks``' 77 games (:func:`_check_jobs`) with ``player``
+    (``bot``: ``arena.BOT``; ``net``: ``NetLivePlayer`` with ``weights``) in the tested seat; (b) for ``net`` the 16
+    games against today's bot (:func:`botlive`'s, map i % 10, cell i // 10); (c) ``long``: ``net_lib.data.PASSIVE``
+    to its round 30 on the first 8 plan maps x cells 0 and 1, cut after :data:`LONG_CUT_S`; (d) ``humans_train``:
+    ``ppo.pools``' training human seats once each, as (a)'s seats. Other games are cut after :data:`BOTLIVE_CUT_S`.
+    Per game its id, result, round, lives, seconds and :func:`_test_row` at :data:`TEST_ROUNDS`, to
+    ``game_data/test/<name>.json``."""
     import multiprocessing as mp
 
     from league_lib.arena import BOT
+    from net_lib import ppo
+    from net_lib.data import PASSIVE
 
     if player == "net" and not (weights and Path(weights).is_file()):
         raise SystemExit(f"test: --player net needs --weights W.npz (got {weights})")
+    gs = set(groups.split(","))
     gm = gate_maps(False)
     tested = dict(BOT) if player == "bot" else None
-    jobs = [(weights, None, 0, True, False, j, tested) for j in _check_jobs(weights or "", gm[::2])]
-    jobs += [] if player == "bot" else [(weights, gm[i % len(gm)], i // len(gm), True, False, None, None)
-                                         for i in range(16)]
+    pl = ppo.pools() if gs & {"c", "d"} else None
+    opps = _check_jobs(weights or "", gm[::2]) if "a" in gs else []
+    opps += [{"kind": "long", "how": "arena", "opp": dict(PASSIVE), "map": m, "seed": c, "cut_s": LONG_CUT_S}
+             for m in pl[0][:8] for c in (0, 1)] if "c" in gs else []
+    opps += [{"kind": "humans_train", "how": "seat", "opp": e, "seed": 0} for e in pl[1]] if "d" in gs else []
+    jobs = [(weights, None, 0, True, False, j, tested) for j in opps]
+    jobs += [] if player == "bot" or "b" not in gs else [(weights, gm[i % len(gm)], i // len(gm), True, False, None,
+                                                          None) for i in range(16)]
     t0 = time.time()
     print(f"test {name}: player {player}{'' if player == 'bot' else ' ' + str(weights)}, {len(jobs)} games on "
           f"{workers} processes, cut after {BOTLIVE_CUT_S} s", flush=True)
@@ -1250,15 +1269,22 @@ def test(name: str, player: str, weights: str | None, workers: int) -> None:
     for k, g in _groups(rs).items():
         print(f"{k}: {g['games']} games, wins {g['win']}, losses {g['loss']}, draws {g['draw']}, mean lives left "
               f"{g['lives'] / g['games']:.1f}, {g['s'] / g['games']:.1f} s a game")
+        if k == "long":
+            g_ = [r for r in rs if r["id"].startswith("long|")]
+            print(f"  long: mean round {sum(int(r['round'] or 0) for r in g_) / len(g_):.1f}, reached r20 / r25 / r28: "
+                  + " / ".join(str(sum(str(m) in r["at"] for r in g_)) for m in (20, 25, 28)))
     for m, (n, inc, fa, tv) in _means(rs).items():
         print(f"  r{m} ({n} games): income {inc:.0f}, farms {fa:.2f}, tower value {tv:.0f}")
+    for k in sorted({r["id"].split("|")[0] for r in rs}):
+        print(f"  {k}: " + "; ".join(f"r{m} n {n} income {inc:.0f} farms {fa:.2f}" for m, (n, inc, fa, _tv) in
+                                     _means([r for r in rs if r["id"].startswith(k + "|")]).items()))
     print(f"wall {time.time() - t0:.0f} s; {TEST_DIR / (name + '.json')}", flush=True)
 
 
 def test_compare(a: str, b: str) -> None:
     """Game for game: the games ``b`` won and ``a`` did not, the reverse, per group the change, the by-round means."""
-    A_, B_ = ({r["id"]: r for r in json.loads((TEST_DIR / f"{x}.json").read_text(encoding="utf-8"))["games"]}
-              for x in (a, b))
+    path = lambda x: Path(x) if x.endswith(".json") else TEST_DIR / f"{x}.json"  # noqa: E731 - a name or a file
+    A_, B_ = ({r["id"]: r for r in json.loads(path(x).read_text(encoding="utf-8"))["games"]} for x in (a, b))
     both = sorted(set(A_) & set(B_))
     print(f"{a} vs {b}: {len(both)} games in both" + (f"; only in {a} {len(set(A_) - set(B_))}, only in {b} "
                                                        f"{len(set(B_) - set(A_))}" if set(A_) ^ set(B_) else ""))
@@ -1309,6 +1335,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
                                     "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths", "botlive", "rounds", "test"))
     ap.add_argument("--player", choices=("bot", "net"), default="net", help="test: the player in the tested seat")
+    ap.add_argument("--groups", default="a,b,c,d", help="test: the groups played (a others, b the bot, c long, "
+                                                         "d humans_train)")
     ap.add_argument("--compare", nargs=2, default=None, metavar=("A", "B"), help="test: two stored tests game for game")
     ap.add_argument("--cut-seconds", type=float, default=600.0,
                     help="collect / rounds: a game still running this long after it started is killed (nothing stored)")
@@ -1414,7 +1442,7 @@ def main(argv: list[str]) -> int:
             elif not a.name:
                 raise SystemExit("test: --name NAME or --compare A B is needed")
             else:
-                test(a.name, a.player, a.weights, a.workers)
+                test(a.name, a.player, a.weights, a.workers, a.groups)
         elif a.cmd == "botlive":
             if not (a.run or a.weights):
                 raise SystemExit("botlive: --run NAME or --weights W.npz is needed")
