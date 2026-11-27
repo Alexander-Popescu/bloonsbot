@@ -48,6 +48,8 @@ RUNS = ROOT / "game_data" / "net" / "runs"
 OUT = RUNS / "unnamed"  # set by :func:`run`
 CLIP, LAM, GAMMA, ENT, VF, LR, EPOCHS, MINIBATCH, MAX_NORM = 0.2, 0.95, 1.0, 0.01, 0.5, 1e-4, 4, 4096, 0.5
 BATCH_GAMES, SNAP_EVERY, CHECK_MINUTES, SEED = 64, 10, 20.0, 2026112604
+#: a ``--no-freeze`` check run updates every CHECK_BATCH games and plays one check game of each kind
+CHECK_BATCH = 2
 PLANNED_GAMES = 100_000
 SHAPING_GAMES = PLANNED_GAMES // 4
 #: real-loadout opponents (the humans and the real league's scripts) are 45 % of the games
@@ -326,10 +328,10 @@ def _kdl(rs: list[dict]) -> str:
     return f"{n} games: kills {k}, deaths {d}, mean lives {lv:.1f}" + (f", errors {e}" if e else "")
 
 
-def checks(pool: Any, w: str, start: str, pl: tuple, maps5: list[str]) -> tuple[str, dict]:
+def checks(pool: Any, w: str, start: str, pl: tuple, maps5: list[str], few: bool = False) -> tuple[str, dict]:
     """(a) the held-out humans, (b) the nine scripts on ``maps5`` x 4 cells, (b') the real league's scripts on the
     first 2 of ``maps5`` x 2 cells, (c) 200 games against the start (``net_lib.play``, map ``i % M``, seed ``i``); the
-    network plays its most probable move. Their line and numbers."""
+    network plays its most probable move; ``few``: the first game of each. Their line and numbers."""
     maps, _hum, held, sc, real = pl
     base = {"w": w, "sample": False}
     jobs = ([{**base, "kind": "held", "how": "seat", "opp": e, "seed": 0} for e in held]
@@ -339,6 +341,8 @@ def checks(pool: Any, w: str, start: str, pl: tuple, maps5: list[str]) -> tuple[
                for m in maps5[:2] for s in real for c in range(2)]
             + [{**base, "kind": "copy", "how": "net", "opp": start, "map": maps[i % len(maps)], "seed": i}
                for i in range(200)])
+    if few:  # a check run: the first game of each kind
+        jobs = [next(j for j in jobs if j["kind"] == k) for k in dict.fromkeys(j["kind"] for j in jobs)]
     rs = pool.map(game, jobs, chunksize=1)
     by = {k: [r for r in rs if r["kind"] == k] for k in ("held", "scripts", "real", "copy")}
     c = by["copy"]
@@ -450,6 +454,10 @@ def run(name: str, start: str | None, minutes: float, workers: int, maps5: list[
     :func:`_state`); ``bot``: only the 40 games against today's bot with the current weights (module docstring)."""
     import multiprocessing as mp
 
+    from net_lib import freeze as F
+
+    few = os.environ.get(F.VAR) == F.UNUSABLE  # a --no-freeze check run: CHECK_BATCH games an update, few checks
+    batch = CHECK_BATCH if few else BATCH_GAMES
     t0 = time.time()
     end = t0 + 60 * minutes
     st = _state(name, start)
@@ -475,10 +483,10 @@ def run(name: str, start: str | None, minutes: float, workers: int, maps5: list[
         per_update = None
         while True:
             if st["last_check_s"] is None or st["train_s"] - st["last_check_s"] >= 60 * CHECK_MINUTES:
-                if time.time() + 1.5 * st.get("check_s", 300.0) > end:
+                if time.time() + 1.5 * st.get("check_s", 0.0 if few else 300.0) > end:
                     break
                 q = time.time()
-                line, _nums = checks(pool, st["cur"], st["start"], pl, maps5)
+                line, _nums = checks(pool, st["cur"], st["start"], pl, maps5, few)
                 check_s = st["check_s"] = time.time() - q
                 st["checks"] += 1
                 _log(f"CHECK {st['checks']} at update {st['updates']}, games {st['games']}, "
@@ -490,13 +498,13 @@ def run(name: str, start: str | None, minutes: float, workers: int, maps5: list[
             if per_update is not None and time.time() + 1.2 * per_update > end:
                 break
             q = time.time()
-            while len(done) < BATCH_GAMES:
+            while len(done) < batch:
                 while sent[0] - back_n[0] < 2 * workers:
                     sent[0] += 1
                     pool.apply_async(game, (draw(st["next_g"], st, pl),), callback=back, error_callback=fail)
                     st["next_g"] += 1
                 time.sleep(0.05)
-            rs, done[:] = done[:BATCH_GAMES], done[BATCH_GAMES:]
+            rs, done[:] = done[:batch], done[batch:]
             eps = [e for r in rs for e in episodes(r, st["games"] < SHAPING_GAMES)]
             b = {k: np.concatenate([e[k] for e in eps]) for k in ("x", "m", "a", "lp", "r", "done")}
             q2 = time.time()

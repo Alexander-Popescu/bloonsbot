@@ -390,6 +390,9 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
     shadow = np.array([metas[g].get("weights") is not None for g in gi], dtype=bool)
     passive = np.array([meta["opp"] == "passive30" for meta in metas], dtype=bool)[gi]
     print(f"{len(metas)} games, {len(y)} rows ({int(test.sum())} held out), wait weight {wait}")
+    if epochs and test.all():
+        raise SystemExit(f"train: no rows to train on: every game is held out (games g with g // {PASSIVE_EVERY} % 10 "
+                         f"== 0)")
     yi = y.astype(np.int64)
     if epochs == 0:  # only the numbers of the network in ``out``
         from net_lib.mlp import MLP
@@ -529,13 +532,16 @@ def gate(weights: str | None, workers: int, minutes: float, other: bool = False)
 
     from net_lib.env import Env
 
-    sfx = "_other" if other else ""
+    from net_lib import freeze as F
+
+    sfx = ("_other" if other else "") + ("_check" if F.tag() == F.UNUSABLE else "")  # a check run: its own folders
     runs = [(None, f"{GATE}_bot{sfx}")] + ([(weights, f"{GATE}_{Path(str(weights)).stem}{sfx}")] if weights else [])
     sig = Env(arena()[0]).sig
     for _w, tag in runs:
         signed(OUT / tag, sig)
     end = time.time() + 60 * minutes
-    jobs = sorted(((g, w, tag, end, other) for w, tag in runs for g in range(gate_games())), key=lambda j: j[0] >= GATE_MAPS)
+    jobs = sorted(((g, w, tag, end, other) for w, tag in runs for g in range(gate_games())),
+                  key=lambda j: (j[0] >= GATE_MAPS, j[0]))  # the passive games first; each game for both players
     with mp.get_context("spawn").Pool(workers) as pool:
         for _ in pool.imap_unordered(_gate_one, jobs):
             pass
