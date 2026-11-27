@@ -793,6 +793,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--maps", action="store_true", help="layout: spots and the track power's point on every plan map")
     ap.add_argument("--run", default=None, help="selfplay: the run's name (game_data/net/runs/NAME)")
     ap.add_argument("--bot", action="store_true", help="selfplay: only the 40 games against today's bot")
+    ap.add_argument("--init", choices=("random",), default=None, help="selfplay: a new run from a random network")
     ap.add_argument("--passive", action="store_true", help="collect: only the passive games of the range")
     ap.add_argument("--start", type=int, default=0, help="collect: the first game of the schedule")
     ap.add_argument("trace", nargs="?", default=None)
@@ -863,7 +864,7 @@ def main(argv: list[str]) -> int:
             if not a.run:
                 raise SystemExit("selfplay: --run NAME is needed")
             gm = gate_maps(False)
-            run(a.run, a.weights, a.minutes, a.workers, gm[::2], gm, a.bot)
+            run(a.run, "random" if a.init == "random" else a.weights, a.minutes, a.workers, gm[::2], gm, a.bot)
         else:
             mapcheck(a.part, a.of, a.games or 40)
     return 0

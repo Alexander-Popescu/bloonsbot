@@ -16,14 +16,15 @@ or of the seed league (``league_lib/seed_league.json``; both ``arena.play`` to i
 opponent (``data.PASSIVE``, to round ``env.ROUND_CAP``); a game against a network
 ends at the start of round ``env.ROUND_CAP + 1`` (alive then: 0); maps: the plan maps; the seed draws slot and
 side. All networks sample. Reward: +1 when the
-opponent dies, -1 when we die, 0 otherwise; while fewer than :data:`SHAPING_GAMES` games are learned from, also
-(lives taken - lives lost) / 150 between decisions.
+opponent dies, -1 when we die, 0 otherwise; plus (lives taken - lives lost) / 150 between decisions times
+:func:`shaping` of the games learned from (1 to :data:`SHAPING_FULL`, linearly to 0 at :data:`SHAPING_END`). The
+real league's scripts play with ``defend`` off (:func:`pools`).
 
 **Run** (:func:`run`): ``workers`` processes play games (at most two per process waiting), the main process updates
 every :data:`BATCH_GAMES` finished games and saves everything (``state.pkl``: weights, Adam, counters, snapshots,
 the sums since the last check, the env's signature ``Env.sig``) under ``game_data/net/runs/<name>/``; a run started
 again goes on from there (the games still playing when a run stops are not used), and is refused when its
-signature is not this env's; a new run starts from the weights given. Every :data:`CHECK_MINUTES` of training (and at the start) the checks
+signature is not this env's; a new run starts from the weights given or a random network (:func:`_new`). Every :data:`CHECK_MINUTES` of training (and at the start) the checks
 (:func:`checks`) run with the network playing its most probable move; their line is printed and appended to
 ``log.txt``.
 """
@@ -46,12 +47,19 @@ ROOT = Path(__file__).resolve().parents[2]
 #: the runs: game_data/net/runs/<name> (the old game_data/net/selfplay is never read)
 RUNS = ROOT / "game_data" / "net" / "runs"
 OUT = RUNS / "unnamed"  # set by :func:`run`
-CLIP, LAM, GAMMA, ENT, VF, LR, EPOCHS, MINIBATCH, MAX_NORM = 0.2, 0.95, 1.0, 0.01, 0.5, 1e-4, 4, 4096, 0.5
+CLIP, LAM, GAMMA, ENT, VF, LR, EPOCHS, MINIBATCH, MAX_NORM = 0.2, 0.95, 1.0, 0.02, 0.5, 1e-4, 4, 4096, 0.5
+#: the check's games against the run's first snapshot; the check against today's bot runs at every BOT_EVERY-th check
+START_GAMES, BOT_EVERY = 16, 6
 BATCH_GAMES, SNAP_EVERY, CHECK_MINUTES, SEED = 64, 10, 20.0, 2026112604
-#: a ``--no-freeze`` check run updates every CHECK_BATCH games and plays one check game of each kind
+#: a ``--no-freeze`` check run updates every CHECK_BATCH games
 CHECK_BATCH = 2
 PLANNED_GAMES = 100_000
-SHAPING_GAMES = PLANNED_GAMES // 4
+#: the lives bonus at full weight for the first SHAPING_FULL games, then falling linearly to 0 at SHAPING_END
+SHAPING_FULL, SHAPING_END = 50_000, 100_000
+
+
+def shaping(games: int) -> float:
+    return min(1.0, max(0.0, (SHAPING_END - games) / (SHAPING_END - SHAPING_FULL)))
 #: real-loadout opponents (the humans and the real league's scripts) are 45 % of the games
 MIX = (("self", 0.3), ("past", 0.15), ("human", 0.2), ("real", 0.25), ("script", 0.05), ("passive", 0.05))
 
@@ -261,7 +269,7 @@ def game(job: dict) -> dict:
             "steps": [(st[i] or {}).get("steps") for i in keep]}
 
 
-def episodes(res: dict, shaping: bool) -> list[dict]:
+def episodes(res: dict, bonus: float) -> list[dict]:
     """The episodes of a finished game: per kept player the steps with their rewards and ``done`` on the last."""
     out = []
     for i, s in enumerate(res["steps"]):
@@ -271,7 +279,7 @@ def episodes(res: dict, shaping: bool) -> list[dict]:
         fin = np.minimum(np.maximum(np.array(res["lives"] or [0, 0], np.float64), 0), 150)
         fin = fin if i == 0 else fin[::-1]
         nxt = np.vstack([lv[1:], fin[None]])
-        r = ((lv[:, 1] - nxt[:, 1]) - (lv[:, 0] - nxt[:, 0])) / 150.0 if shaping else np.zeros(len(lv))
+        r = bonus * ((lv[:, 1] - nxt[:, 1]) - (lv[:, 0] - nxt[:, 0])) / 150.0
         r[-1] += res["z"] if i == 0 else -res["z"]
         done = np.zeros(len(r), bool)
         done[-1] = True
@@ -287,8 +295,9 @@ def pools() -> tuple[list[str], list[dict], list[dict], list[dict], list[dict]]:
 
     hs = json.loads((ROOT / "tools" / "league_lib" / "humans.json").read_text(encoding="utf-8"))["players"]
     use = [e for e in hs if not e["dropped"]]
+    real = [{**s, "defend": False} for s in scripts("real_league.json")]  # no forking reaction: seconds, not minutes
     return (plan_maps(arena()[0]), [e for e in use if not e["held_out"]], [e for e in use if e["held_out"]], scripts(),
-            scripts("real_league.json"))
+            real)
 
 
 def draw(g: int, st: dict, pl: tuple) -> dict:
@@ -319,6 +328,17 @@ def draw(g: int, st: dict, pl: tuple) -> dict:
     return job
 
 
+def _end(r: dict) -> str:
+    return "kill" if r["z"] > 0 else "death" if r["z"] < 0 else "cap"
+
+
+def _count(xs: Any) -> dict:
+    out: dict = {}
+    for x in xs:
+        out[x] = out.get(x, 0) + 1
+    return out
+
+
 # ---- checks ----
 def _kdl(rs: list[dict]) -> str:
     n = len(rs)
@@ -328,21 +348,19 @@ def _kdl(rs: list[dict]) -> str:
     return f"{n} games: kills {k}, deaths {d}, mean lives {lv:.1f}" + (f", errors {e}" if e else "")
 
 
-def checks(pool: Any, w: str, start: str, pl: tuple, maps5: list[str], few: bool = False) -> tuple[str, dict]:
-    """(a) the held-out humans, (b) the nine scripts on ``maps5`` x 4 cells, (b') the real league's scripts on the
-    first 2 of ``maps5`` x 2 cells, (c) 200 games against the start (``net_lib.play``, map ``i % M``, seed ``i``); the
-    network plays its most probable move; ``few``: the first game of each. Their line and numbers."""
+def checks(pool: Any, w: str, start: str, pl: tuple, maps5: list[str]) -> tuple[str, dict]:
+    """(a) the held-out humans, (b) the nine scripts on the first 2 of ``maps5`` x 2 cells, (b') each real league
+    script (defend off) once on ``maps5[0]``, (c) :data:`START_GAMES` games against the run's first snapshot
+    (``net_lib.play``, map ``i % M``, seed ``i``); the network plays its most probable move. Their line
+    and numbers."""
     maps, _hum, held, sc, real = pl
     base = {"w": w, "sample": False}
     jobs = ([{**base, "kind": "held", "how": "seat", "opp": e, "seed": 0} for e in held]
             + [{**base, "kind": "scripts", "how": "arena", "opp": s, "map": m, "seed": c}
-               for m in maps5 for s in sc for c in range(4)]
-            + [{**base, "kind": "real", "how": "arena", "opp": s, "map": m, "seed": c}
-               for m in maps5[:2] for s in real for c in range(2)]
+               for m in maps5[:2] for s in sc for c in range(2)]
+            + [{**base, "kind": "real", "how": "arena", "opp": s, "map": maps5[0], "seed": 0} for s in real]
             + [{**base, "kind": "copy", "how": "net", "opp": start, "map": maps[i % len(maps)], "seed": i}
-               for i in range(200)])
-    if few:  # a check run: the first game of each kind
-        jobs = [next(j for j in jobs if j["kind"] == k) for k in dict.fromkeys(j["kind"] for j in jobs)]
+               for i in range(START_GAMES)])
     rs = pool.map(game, jobs, chunksize=1)
     by = {k: [r for r in rs if r["kind"] == k] for k in ("held", "scripts", "real", "copy")}
     c = by["copy"]
@@ -355,11 +373,11 @@ def checks(pool: Any, w: str, start: str, pl: tuple, maps5: list[str], few: bool
 
 
 def botcheck(pool: Any, w: str, maps10: list[str]) -> str:
-    """40 games against today's bot (``arena.BOT``): ``maps10`` x 4 cells."""
+    """16 games against today's bot (``arena.BOT``): the first 8 of ``maps10`` x 2 cells."""
     from league_lib.arena import BOT
 
     jobs = [{"w": w, "sample": False, "kind": "bot", "how": "arena", "opp": dict(BOT), "map": m, "seed": c}
-            for m in maps10 for c in range(4)]
+            for m in maps10[:8] for c in range(2)]
     rs = pool.map(game, jobs, chunksize=1)
     k, d = sum(r["z"] > 0 for r in rs), sum(r["z"] < 0 for r in rs)
     return f"against today's bot: {_kdl(rs)}; wins per 100 decided {100 * k / max(1, k + d):.0f}"
@@ -384,10 +402,23 @@ def _log(s: str) -> None:
         fh.write(s + "\n")
 
 
-def _new(start: str, sig: str) -> dict:
-    w = MLP.load(start, sig).w
-    return {"w": w, "opt": Adam(w), "rng": np.random.default_rng(SEED), "start": str(start), "games": 0,
-            "next_g": 0, "updates": 0, "train_s": 0.0, "last_check_s": None, "snaps": [str(start)],
+def _new(start: str | None, sig: str) -> dict:
+    """A new run's state from the weights ``start``, or (None) a random network (``MLP.random`` seeded with
+    :data:`SEED`: small policy weights, the first policy near uniform over the unmasked moves; the value head zero);
+    the start is the run's first snapshot (``snaps/s000000.npz``), the one the checks compare with."""
+    if start is None:
+        from net_lib.env import Env
+
+        from ladder_lib.search import arena
+
+        env = Env(arena()[0])
+        w = MLP.random(env.n_obs, len(env.moves), SEED).w
+        w["wv"], w["bv"] = np.zeros_like(w["wv"]), np.zeros_like(w["bv"])
+    else:
+        w = MLP.load(start, sig).w
+    s0 = _weights(w, OUT / "snaps" / "s000000.npz", sig)
+    return {"w": w, "opt": Adam(w), "rng": np.random.default_rng(SEED), "start": s0, "games": 0,
+            "next_g": 0, "updates": 0, "train_s": 0.0, "last_check_s": None, "snaps": [s0],
             "cur": _weights(w, OUT / "w" / "u000000.npz", sig), "acc": {}, "checks": 0, "sig": sig}
 
 
@@ -410,8 +441,8 @@ def _state(name: str, start: str | None) -> dict:
             print(f"run {name} exists: --weights {start} not used, the run goes on from its state", flush=True)
         return st
     if not start:
-        raise ValueError(f"run {name} is new: --weights is needed")
-    st = _new(start, sig)  # makes the folder
+        raise ValueError(f"run {name} is new: --weights or --init random is needed")
+    st = _new(None if start == "random" else start, sig)  # makes the folder
     _save(st)
     return st
 
@@ -456,7 +487,7 @@ def run(name: str, start: str | None, minutes: float, workers: int, maps5: list[
 
     from net_lib import freeze as F
 
-    few = os.environ.get(F.VAR) == F.UNUSABLE  # a --no-freeze check run: CHECK_BATCH games an update, few checks
+    few = os.environ.get(F.VAR) == F.UNUSABLE  # a --no-freeze check run: CHECK_BATCH games an update
     batch = CHECK_BATCH if few else BATCH_GAMES
     t0 = time.time()
     end = t0 + 60 * minutes
@@ -468,7 +499,10 @@ def run(name: str, start: str | None, minutes: float, workers: int, maps5: list[
             _log(f"update {st['updates']}, games {st['games']}: {botcheck(pool, st['cur'], maps10)}")
             return
         _log(f"run {name} ({OUT}): from update {st['updates']}, games {st['games']}, {st['train_s'] / 3600:.2f} h trained, "
-             f"{minutes} min, {workers} workers; {len(pl[1])} training humans, {len(pl[2])} held out")
+             f"{minutes} min, {workers} workers; {len(pl[1])} training humans, {len(pl[2])} held out; entropy "
+             f"coefficient {ENT}; lives bonus weight 1 to {SHAPING_FULL} games, falling linearly to 0 at {SHAPING_END} "
+             f"(now {shaping(st['games']):.2f}); real league scripts defend off")
+        last, every, t10 = [], [], time.time()  # the games since the last progress line, those of this run
         done: list[dict] = []
         sent, back_n = [0], [0]  # games submitted (main thread), games returned (the pool's result thread)
 
@@ -486,11 +520,15 @@ def run(name: str, start: str | None, minutes: float, workers: int, maps5: list[
                 if time.time() + 1.5 * st.get("check_s", 0.0 if few else 300.0) > end:
                     break
                 q = time.time()
-                line, _nums = checks(pool, st["cur"], st["start"], pl, maps5, few)
+                line, _nums = checks(pool, st["cur"], st["start"], pl, maps5)
                 check_s = st["check_s"] = time.time() - q
                 st["checks"] += 1
                 _log(f"CHECK {st['checks']} at update {st['updates']}, games {st['games']}, "
-                     f"{st['train_s'] / 3600:.2f} h trained ({check_s:.0f} s): {line}")
+                     f"{st['train_s'] / 3600:.2f} h trained ({check_s:.0f} s wall): {line}")
+                if (st["checks"] - 1) % BOT_EVERY == 0:  # the slow one: every BOT_EVERY-th check, the first too
+                    q = time.time()
+                    bl = botcheck(pool, st["cur"], maps10)
+                    _log(f"  BOT CHECK ({time.time() - q:.0f} s wall): {bl}")
                 if st["acc"]:
                     _log("  " + _acc_line(st))
                 st["acc"], st["last_check_s"] = {}, st["train_s"]
@@ -505,7 +543,8 @@ def run(name: str, start: str | None, minutes: float, workers: int, maps5: list[
                     st["next_g"] += 1
                 time.sleep(0.05)
             rs, done[:] = done[:batch], done[batch:]
-            eps = [e for r in rs for e in episodes(r, st["games"] < SHAPING_GAMES)]
+            eps = [e for r in rs for e in episodes(r, shaping(st["games"]))]
+            last += rs
             b = {k: np.concatenate([e[k] for e in eps]) for k in ("x", "m", "a", "lp", "r", "done")}
             q2 = time.time()
             info = update(st["w"], st["opt"], b, st["rng"], warm=st["updates"] == 0)
@@ -523,11 +562,22 @@ def run(name: str, start: str | None, minutes: float, workers: int, maps5: list[
             st["train_s"] += per_update
             _save(st)
             if st["updates"] % 10 == 0:
-                print(f"u{st['updates']} g{st['games']} {len(rs) / per_update:.1f} g/s (update {time.time() - q2:.1f} s) "
-                      + " ".join(f"{k[:4]} {v:.4f}" for k, v in info.items() if k in ("entropy", "value", "kl")),
-                      flush=True)
+                n, ends = len(last), _count(_end(r) for r in last)
+                print(f"u{st['updates']} games {st['games']}, {n / (time.time() - t10):.2f} g/s, entropy "
+                      f"{info.get('entropy', 0):.3f}, value loss {info.get('value', info.get('warm_mse', 0)):.4f}, ends "
+                      + ", ".join(f"{k} {100 * ends.get(k, 0) / n:.0f}%" for k in ("kill", "death", "cap"))
+                      + f", mean round {sum(int(r['round'] or 0) for r in last) / n:.1f}, lives bonus "
+                      f"{shaping(st['games']):.2f}", flush=True)
+                every += last
+                last, t10 = [], time.time()
+        every += last
+        by = {}
+        for r in every:
+            by.setdefault(r["kind"], []).append(r["seconds"])
         _log(f"run end: update {st['updates']}, games {st['games']}, {st['train_s'] / 3600:.2f} h trained; "
-             f"weights {st['cur']}")
+             f"{len(every)} games this run in {time.time() - t0:.0f} s ({len(every) / (time.time() - t0):.2f} g/s on "
+             f"{workers} workers); seconds a game (one process): " + ", ".join(
+                 f"{k} {sum(v) / len(v):.1f} ({len(v)})" for k, v in sorted(by.items())) + f"; weights {st['cur']}")
     finally:
         pool.terminate()
 
