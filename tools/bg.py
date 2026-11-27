@@ -73,7 +73,8 @@ def main(a: list[str]) -> None:
     if cmd == "start":
         minutes, rest = 14.0, a[2:]
         if rest[:1] == ["--minutes"]:
-            minutes, rest = min(float(rest[1]), 14.0), rest[2:]
+            # a live match (live_run.py) must never be cut mid-game: it may run 60 minutes; anything else 14
+            minutes, rest = min(float(rest[1]), 60.0 if "live_run.py" in rest else 14.0), rest[2:]
         if rest[:1] != ["--"] or len(rest) < 2:
             sys.exit(__doc__)
         script = (ROOT / "tools" / rest[1]).resolve()
