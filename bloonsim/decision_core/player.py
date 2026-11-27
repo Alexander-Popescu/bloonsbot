@@ -608,22 +608,24 @@ class PlanPlayer:
         """Every economy step of the plan is done (the plan has economy steps)."""
         return bool(self.steps.economy) and not P.open_steps(self.steps, st, me, self.dropped)
 
-    def _more(self, st: Any, me: int, tick: int, thought: bool) -> list[Any]:
+    def _more(self, st: Any, me: int, tick: int, thought: bool, more: Any = None) -> list[Any]:
         """Past the plan's last economy step, its pattern goes on by the economy step's one rule
         (``react.money_step``, ``react.licensed``): the cheapest of every farm's next tier on either path the
         engine prices and a new farm of the plan's farm type at the legal spot nearest the plan's first farm spot;
-        played when the cash covers it."""
+        played when the cash covers it. A plan with no farm buy step: the cheapest of ``more()`` (action tuples;
+        None: nothing)."""
         from bloonsim.economy.sells import ECO_TOWERS
         from bloonsim.maps_ai.placement import nearest_legal
         from bloonsim.match.actions import PlaceTower, UpgradeTower
 
         buys = [s for s in self.steps.economy if s.kind == "buy" and s.tower in ECO_TOWERS]
-        if not buys:
-            return []
-        xs = [(UpgradeTower(int(t.id), p),) for t in st.sides[me].towers.values()
-              if t.type_name in ECO_TOWERS and getattr(t, "kind", "tower") == "tower" for p in (0, 1)]
-        q = nearest_legal(st.sides[me], self.gd, str(buys[0].tower), *buys[0].spot)
-        xs += [] if q is None else [(PlaceTower(str(buys[0].tower), float(q[0]), float(q[1])),)]
+        if buys:
+            xs = [(UpgradeTower(int(t.id), p),) for t in st.sides[me].towers.values()
+                  if t.type_name in ECO_TOWERS and getattr(t, "kind", "tower") == "tower" for p in (0, 1)]
+            q = nearest_legal(st.sides[me], self.gd, str(buys[0].tower), *buys[0].spot)
+            xs += [] if q is None else [(PlaceTower(str(buys[0].tower), float(q[0]), float(q[1])),)]
+        else:
+            xs = [] if more is None else list(more())
         acts = min(xs, key=lambda a: P.cost(a, st, me, self.gd), default=None)
         if acts is None or P.cost(acts, st, me, self.gd) > float(st.players[me].cash) + 1e-6:
             return []

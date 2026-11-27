@@ -72,6 +72,8 @@ class NetLivePlayer(PlanPlayer):
         self.weights, self.checks, self.uniform = weights, bool(checks), weights is None
         #: a guaranteed kill found while our side holds is started (False: it only lets the network's all-in through)
         self.kill_when_holding = True
+        #: the network's "wait" with our side holding and nothing on its way plays the plan bot's farm step
+        self.farm_idle_cash = False
         self.net = MLP.random(self.env.n_obs, len(self.env.moves), 1) if weights is None else \
             MLP.load(weights, self.env.sig)
         super().__init__(gd, **kw)
@@ -82,7 +84,7 @@ class NetLivePlayer(PlanPlayer):
         self.rng = random.Random(self.seed)
         self.fallback: str | None = None  # why the plan bot plays this match ("" : the network does)
         self._next = 0
-        self.decisions = self.picks = self.moved = 0  # moved: placements off Env.spot's illegal spot
+        self.decisions = self.picks = self.moved = self.farm_steps = 0  # moved: placements off Env.spot's illegal spot
         self.t_forward = 0.0
         self.think_s: list[float] = []
         self.chosen: dict[str, int] = {}
@@ -143,8 +145,11 @@ class NetLivePlayer(PlanPlayer):
         elif self.checks:
             acts, kill = self._checks(st, me, tick, t0)
             env.note(st, me, ON_ITS_WAY, acts)
-        for _mv, a in ([] if self._stream else self._picks(st, me, tick, kill)):
+        picks = [] if self._stream else self._picks(st, me, tick, kill)
+        for _mv, a in picks:
             acts += a
+        if self.farm_idle_cash and self.checks and not (picks or acts or self._stream or self._pending):
+            acts = self._farm_step(st, me, tick)
         dt = time.perf_counter() - t0
         self.think_s.append(dt)
         self.slowest_think_s = max(self.slowest_think_s, dt)
@@ -223,6 +228,29 @@ class NetLivePlayer(PlanPlayer):
             out.append((name, acts))
         return out
 
+    def _farm_step(self, st: Any, me: int, tick: int) -> list[Any]:
+        """``farm_idle_cash``: the plan bot's farm step (``PlanPlayer._more``, its ``react.licensed`` test) in place
+        of the network's "wait"; a plan with no farm buy step: over the network's farm moves the mask allows."""
+        from bloonsim.economy.sells import ECO_TOWERS
+
+        env = self.env
+
+        def more() -> list[tuple]:
+            m, out = env.mask(st, me), []
+            for j, mv in enumerate(env.moves):
+                if m[j] and mv[0] in ("place", "up") and mv[1] in ECO_TOWERS:
+                    a = self._placement(st, me, tick, mv[1]) if mv[0] == "place" else \
+                        next(iter(env.act(st, me, j)[-1:]), None)
+                    out += [] if a is None else [(a,)]
+            return out
+
+        acts = self._more(st, me, tick, True, more)
+        if acts:
+            self.farm_steps += 1
+            self._note(f"t{tick}: farm step (idle cash): {acts}, cash {float(st.players[me].cash):.0f}")
+            env.note(st, me, ON_ITS_WAY, acts)
+        return acts
+
     def _placement(self, st: Any, me: int, tick: int, t: str) -> Any:
         """The ``PlaceTower`` of the network's "place ``t``" (module docstring), None: dropped."""
         from bloonsim.maps_ai.placement import legal, nearest_legal
@@ -263,7 +291,7 @@ class NetLivePlayer(PlanPlayer):
         th = sorted(self.think_s)
         return {**super().report(), "net": {
             "weights": self.weights, "checks": self.checks, "fallback": self.fallback, "decisions": self.decisions,
-            "picks": self.picks, "moved_spots": self.moved, "forward_s": round(self.t_forward, 4), "think_s_max": round(th[-1], 3) if th else None,
+            "picks": self.picks, "farm_steps": self.farm_steps, "moved_spots": self.moved, "forward_s": round(self.t_forward, 4), "think_s_max": round(th[-1], 3) if th else None,
             "think_s_p95": round(th[int(0.95 * (len(th) - 1))], 3) if th else None,
             "chosen": dict(sorted(self.chosen.items(), key=lambda kv: -kv[1])), "vetoed": dict(self.vetoed)}}
 

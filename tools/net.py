@@ -1037,7 +1037,7 @@ def _botlive_game(job: tuple) -> dict:
     from bloonsim.league import game as G
     from league_lib import arena as A
 
-    w, map_name, seed, holding_kill = job
+    w, map_name, seed, holding_kill, idle_farm = job
     rec: dict = {"answers": []}
 
     def make_player(spec, gd, sd):  # noqa: ANN001, ANN202 - the net spec as NetLivePlayer, any other as it is
@@ -1046,6 +1046,7 @@ def _botlive_game(job: tuple) -> dict:
         p = NetLivePlayer(gd, weights=spec["weights"], log_sink=None, seed=int(sd), towers=tuple(G.BOT_TOWERS),
                           params=params_from({}), plan=None)
         p.kill_when_holding = holding_kill
+        p.farm_idle_cash = idle_farm
 
         def checks(st, me, tick, t0, orig=p._checks):  # noqa: ANN001, ANN202
             acts, kill = orig(st, me, tick, t0)
@@ -1068,10 +1069,11 @@ def _botlive_game(job: tuple) -> dict:
     return {"map": map_name, "seed": seed, "winner": res.get("winner"), "why": res.get("why"), "round": res.get("round"),
             "lives": res.get("lives"), "seconds": res.get("seconds"), "errors": (res.get("errors") or [])[:1],
             "no_kill": sum(v for k, v in vet.items() if k.endswith(": no kill")),
-            "kills": getattr(p, "kills", None), "answers": rec["answers"], "vetoed": vet}
+            "kills": getattr(p, "kills", None), "farm_steps": getattr(p, "farm_steps", 0), "answers": rec["answers"], "vetoed": vet}
 
 
-def botlive(run: str | None, weights: str | None, games: int, workers: int, holding_kill: bool = True) -> None:
+def botlive(run: str | None, weights: str | None, games: int, workers: int, holding_kill: bool = True,
+            idle_farm: bool = False) -> None:
     """The run's newest snapshot (or the weights file ``weights``) as ``NetLivePlayer`` (stage 5 checks on) against
     today's bot: ``games`` games on the gate maps (map i % 10, cell i // 10), ``workers`` processes; a line as each
     game ends with the running total, then the totals."""
@@ -1086,8 +1088,8 @@ def botlive(run: str | None, weights: str | None, games: int, workers: int, hold
         raise SystemExit(f"botlive: no weights file {weights}")
     gm = gate_maps(False)
     print(f"weights {weights}, {games} games on {workers} processes, a kill started while our side holds: "
-          f"{'yes' if holding_kill else 'no'}", flush=True)
-    jobs = [(weights, gm[i % len(gm)], i // len(gm), holding_kill) for i in range(games)]
+          f"{'yes' if holding_kill else 'no'}, farm step on idle cash: {'yes' if idle_farm else 'no'}", flush=True)
+    jobs = [(weights, gm[i % len(gm)], i // len(gm), holding_kill, idle_farm) for i in range(games)]
     rs = []
     with mp.get_context("spawn").Pool(workers) as pool:
         for r in pool.imap_unordered(_botlive_game, jobs):
@@ -1097,7 +1099,7 @@ def botlive(run: str | None, weights: str | None, games: int, workers: int, hold
             print(f"{r['map']} cell {r['seed']}: winner {who}, {r['why']}, round {r['round']}, lives (network, bot) "
                   f"{r['lives']}, {r['seconds']} s | all-ins refused (no kill) {r['no_kill']}, kills started "
                   f"{r['kills']} | defence answers {len(r['answers'])} (rounds {[x[0] for x in r['answers']]}), bought "
-                  f"{bought}" + (f" | errors {r['errors']}" if r["errors"] else ""), flush=True)
+                  f"{bought} | farm steps {r['farm_steps']}" + (f" | errors {r['errors']}" if r["errors"] else ""), flush=True)
             print(f"  so far {_botlive_total(rs)}", flush=True)
     print(f"{_botlive_total(rs)}, all-ins refused {sum(r['no_kill'] for r in rs)}, defence answers "
           f"{sum(len(r['answers']) for r in rs)}, {sum(float(r['seconds'] or 0) for r in rs) / max(1, len(rs)):.1f} s "
@@ -1137,6 +1139,8 @@ def main(argv: list[str]) -> int:
                     help="collect / rounds: a game still running this long after it started is killed (nothing stored)")
     ap.add_argument("--no-holding-kill", action="store_true",
                     help="botlive: a kill found while our side holds only lets the network's all-in through")
+    ap.add_argument("--farm-idle-cash", action="store_true",
+                    help="botlive: the network's wait with our side holding plays the plan bot's farm step")
     ap.add_argument("--bot-every", type=int, default=0, help="rounds: the bot check every N-th round (0: never)")
     ap.add_argument("--game-seconds", type=float, default=300.0,
                     help="collect / rounds: past this a game stops at its next decision and is stored (cut)")
@@ -1230,7 +1234,8 @@ def main(argv: list[str]) -> int:
         elif a.cmd == "botlive":
             if not (a.run or a.weights):
                 raise SystemExit("botlive: --run NAME or --weights W.npz is needed")
-            botlive(a.run, a.weights, a.games or 8, a.workers if "--workers" in argv else 4, not a.no_holding_kill)
+            botlive(a.run, a.weights, a.games or 8, a.workers if "--workers" in argv else 4, not a.no_holding_kill,
+                a.farm_idle_cash)
         elif a.cmd == "selfplay":
             from net_lib.ppo import run
 
