@@ -64,7 +64,7 @@ class Params:
     FARMS_MODE_LAST_ROUND: int = 99
     #: the late defence (``PlanPlayer._late``): (round, tower type, path index, tier on that path, towers, tier on the
     #: other path): from 3 rounds before the round on, until that many towers of the type have both tiers
-    LATE_SET: tuple = ((17, "MonkeyApprentice", 1, 3, 2, 0), (21, "MonkeyApprentice", 1, 3, 4, 0),
+    LATE_SET: tuple = ((13, "MonkeyApprentice", 1, 3, 2, 0), (21, "MonkeyApprentice", 1, 3, 4, 0),
                        (24, "Bloonchipper", 0, 4, 1, 2))
     #: an eco step ``react.licensed`` refused is not asked again for this many ticks (``PlanPlayer._step``)
     ECO_RETRY_TICKS: int = 300
