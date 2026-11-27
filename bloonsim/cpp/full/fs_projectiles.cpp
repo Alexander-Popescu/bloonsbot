@@ -11,11 +11,18 @@ void ring_add(Bloons& b, i64 row, i64 hid) {
         b.hit_ring.any = true;
     }
     auto& ring = b.hit_ring.v[row];
-    // [C9-4] the ring's largest size at once (push, then trim past HIT_MEMORY_RING): one allocation per bloon instead
-    // of a regrowth at 1, 2, 4, 8, 16 entries (a reservation changes no value)
+    // engine.projectiles.ring_add: the 20 slots in slot order, then (all used) one entry -1 - write index
+    // (CBloonManager::HandleCollision @0x10010c8e4)
     if (ring.capacity() < (size_t)HIT_MEMORY_RING + 1) ring.reserve((size_t)HIT_MEMORY_RING + 1);
-    ring.push_back(hid);
-    if ((i64)ring.size() > HIT_MEMORY_RING) ring.erase(ring.begin());
+    const i64 n = HIT_MEMORY_RING;
+    if ((i64)ring.size() < n) {
+        ring.push_back(hid);
+        if ((i64)ring.size() == n) ring.push_back(-1);
+        return;
+    }
+    i64 i = -1 - ring[n];
+    ring[i] = hid;
+    ring[n] = -1 - (i + 1) % n;
 }
 
 static inline i64 hid_of(const Projectile& p) { return p.has_hid ? p.hid : p.id; }
