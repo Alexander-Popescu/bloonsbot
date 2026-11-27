@@ -630,25 +630,25 @@ class PlanPlayer:
     def _choose_eco_action(self, st: Any, me: int, keep: float = 0.0, farms: bool = True) -> tuple:
         """The economy actions of shortest payback now (``docs/league/ECO_MATH_PHASE2.md`` sections 4-5); ():
         none. Payback ``T`` = cost / cash a second it adds: an eco send (:func:`~.plan.eco_set`) its income change
-        over the income period; a farm step (``farms``: :meth:`_farm_steps`) the best prefix of its upgrade chain. A
-        candidate pays back within the horizon ``H`` (``plan.horizon`` from now). The surplus is the cash above the
-        defence reserve (:meth:`_defense_reserve`, at least ``keep``); for a farm step ``n`` is the payouts until the
-        surplus covers it, ``wait`` the seconds to them. The farm steps that pay back sooner than the send, shortest
-        first: the first the surplus covers is bought, unless one before it has ``n`` 1 or 2 and
-        ``wait < H (1 - T_farm / T_send)`` (nothing: the cash is held for that one); else as many sends as the
-        surplus pays and the queue takes; else the farm step of shortest payback the surplus covers."""
+        over the income period; a farm step (``farms``: :meth:`_farm_steps`) the best prefix of its upgrade chain.
+        Every move with a positive gain is a candidate, ranked by payback: this is called only while the last think
+        found the position holding (``react.money_step``), so no end of the match is in sight. The surplus is the
+        cash above the defence reserve (:meth:`_defense_reserve`, at least ``keep``); for a farm step ``n`` is the
+        payouts until the surplus covers it. The farm steps that pay back sooner than the send, shortest first: the
+        first the surplus covers is bought, unless one before it has ``n`` 1 or 2 (nothing: the cash is held for
+        that one); else as many sends as the surplus pays and the queue takes; else the farm step of shortest
+        payback the surplus covers."""
         from bloonsim.match.actions import SendBloons
         from bloonsim.match.sends import quote
 
         gd, pl, inf = self.gd, st.players[me], math.inf
         cash, income, tau = float(pl.cash), float(pl.income), float(gd.rules.give_cash_timer)
-        h = (P.horizon(gd, P.clock(st)[0], self.pr) - round(float(st.time) * 60.0)) / 60.0
-        opts = [o for o in (self._farm_steps(st, me) if farms else ()) if o[0] <= h]
+        opts = list(self._farm_steps(st, me)) if farms else []
         name = P.eco_set(st, me, gd) if P._room(st, me) > 0 else None
         q = None if name is None else quote(st, gd, me, name, False, False)
         cs = inf if q is None or not q.unlocked or float(q.income_change) <= 0 else float(q.cost)
         ts = inf if cs == inf else tau * cs / float(q.income_change)
-        if cash + 1e-6 < min([c for _t, _a, c in opts] + [cs if ts <= h else inf]):
+        if cash + 1e-6 < min([c for _t, _a, c in opts] + [cs]):
             return ()
         surplus = cash - max(self._defense_reserve(st, me), keep)
         out, what = None, "nothing"
@@ -659,10 +659,10 @@ class PlanPlayer:
             if n == 0:
                 out, what = a, f"farm step {a[0]}"
                 break
-            if n <= 2 and (tau - float(pl.income_timer)) + (n - 1) * tau < h * (1 - t / ts):
+            if n <= 2:
                 out, what = (), f"cash held for farm step {a[0]}"
                 break
-        k = 0 if ts > h else min(P._room(st, me), int((surplus + 1e-6) // cs))
+        k = 0 if cs == inf else min(P._room(st, me), int((surplus + 1e-6) // cs))
         if out is None and k > 0:
             out, what = tuple(SendBloons(name) for _ in range(k)), f"eco {name}"
         if out is None:
