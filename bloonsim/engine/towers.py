@@ -834,7 +834,7 @@ def process_tower(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
     """One tower's update (lifetimes, modifier recombination, weapons). Used by the TOWERS phase and by WS4's
     AIRCRAFT phase (``global_range=1000`` for aircraft)."""
     from bloonsim.engine import modifiers
-    from bloonsim.engine.weapons import process_weapon
+    from bloonsim.engine.weapons import draw_weapon_sprites, process_weapon
 
     if not tower.enabled:
         # CBaseTower::Process @0x1002b2658: nothing (its own lifetimes included) while CalculateIsEnabled(+0x120) is
@@ -868,6 +868,7 @@ def process_tower(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
             ctx.report_unimplemented(f"weapon:{tower.type_name}:{slot}:{e}")
         return bool(fired) if tower.id in side.towers else None
 
+    draw_weapon_sprites(side, gd, ctx, tower, rt.weapons)
     run_weapon_slots(gd, tower, rt, run)
 
 

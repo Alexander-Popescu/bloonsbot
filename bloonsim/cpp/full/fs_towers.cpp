@@ -155,6 +155,7 @@ FS_SPLIT static void process_tower(Ctx& c, Side& side, Tower& t, std::vector<i64
         TowerReads& tr;
         bool functional;
     } arg{c, side, t, ts, tr, functional};
+    draw_weapon_sprites(side, t, ts);
     run_weapon_slots(t, ts, slots, [](void* p, i64 slot) -> int {
         Arg& a = *(Arg*)p;
         if (!a.functional || slot < 0 || slot >= (i64)a.t.weapons.size()) return 0;

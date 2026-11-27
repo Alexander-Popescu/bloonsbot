@@ -234,6 +234,13 @@ class GameOver:
 
 
 @dataclass(frozen=True, slots=True)
+class SameFrame:
+    """[draw] A trace replay only: this tick runs in the same render frame (``CApp::DrawView``) as the previous one,
+    so no ``CWeapon::Draw`` @0x10036d4ae runs between them and a weapon sprite keeps the angle of the last draw
+    (``engine.weapons.draw_weapon_sprites``). Live, every tick is preceded by a draw."""
+
+
+@dataclass(frozen=True, slots=True)
 class SetCash:
     """[spectator] A mirror field only (``MatchConfig.spectator``, or [client] the other field of
     ``MatchConfig.local_slot``): the acting player's (mirror) cash, and income when given, are set to
@@ -267,12 +274,13 @@ REMOVE_BLOON_TOL = 0.5
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
                SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank, SandboxSpawn, SandboxStartRound,
                SetCursor, HostStartRound, HostRoundScheduled, SetLives, SetCash, RemoveBloon, CollectIds,
-               OpponentRoundComplete, GameOver]
+               OpponentRoundComplete, GameOver, SameFrame]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
                                   TowerCommand, SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank,
                                   SandboxSpawn, SandboxStartRound, SetCursor, HostStartRound, HostRoundScheduled,
-                                  SetLives, SetCash, RemoveBloon, CollectIds, OpponentRoundComplete, GameOver)
+                                  SetLives, SetCash, RemoveBloon, CollectIds, OpponentRoundComplete, GameOver,
+                                  SameFrame)
 
 
 class RejectReason(enum.Enum):

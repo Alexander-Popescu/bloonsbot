@@ -133,6 +133,8 @@ class StepContext:
     slot: int | None = None  # slot being processed (None for match-level phases)
     #: WeaponState objects created this tick (placement / upgrade swap), for UnknownsConfig.fresh_round_end_weapon
     fresh_weapons: list | None = None
+    #: [draw] set by actions.SameFrame: no CWeapon::Draw before this tick (engine.weapons.draw_weapon_sprites)
+    same_frame: bool = False
 
     @property
     def now(self) -> float:

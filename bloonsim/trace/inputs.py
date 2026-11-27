@@ -77,6 +77,11 @@ def due_tick(ta: TimedAction, send_lag: int = 0, send_rtt: int | None = None) ->
     return int(ta.tick)
 
 
+#: [draw] two frames whose wall_ns differ by less than this were written in one CApp::DrawView (a frame step is
+#: 16.7 ms; such pairs are < 1 ms apart)
+SAME_FRAME_NS = 4_000_000
+
+
 #: [hold-cmd] A replay record's Dartling aims (event 26) and Heli Pilot movement targets (event 27) are played as
 #: recorded, each held until the next one, as the game applies them: the receiver's
 #: ``CNetworkGameController::HandleEvent<26>`` @0x10021d2a6 calls ``CTowerManager::SetManualTargetPositions``
@@ -531,6 +536,7 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     lives_seen: list[int | None] = [None, None]
     target_wait: list[tuple[int, int, str]] = []  # (tick, player, power): TargetTower uses whose target is not seen yet
     over_seen = False  # [client] the local field's over2 was seen
+    wall_prev: int | None = None  # [draw] wall_ns of the reference slot's previous frame
 
     for fr in frames:
         s = fr.slot
@@ -547,6 +553,14 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
             over_seen = True
             if int(fr.player.get("lives", 0) or 0) > 0:
                 add(fr.tick, int(mirror_of), A.GameOver())
+        if s == (local_slot if local_slot in (0, 1) else 0):
+            # [draw] a frame written within SAME_FRAME_NS of the previous one ran in the same CApp::DrawView (the
+            # frame's accumulator held two steps): no CWeapon::Draw before this tick (actions.SameFrame). e10_match5
+            # 220549 t8807 / t8808: 0.239 ms apart, acc 0.0367 at t8807
+            w = fr.frame.get("wall_ns")
+            if w is not None and wall_prev is not None and int(w) - wall_prev < SAME_FRAME_NS:
+                add(fr.tick, s, A.SameFrame())
+            wall_prev = int(w) if w is not None else None
         every = max(every, int(fr.frame.get("recorded_every", 1) or 1))
         nm = get_names()
         t = fr.tick
