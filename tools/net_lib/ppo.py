@@ -51,7 +51,7 @@ RUNS = ROOT / "game_data" / "net" / "runs"
 OUT = RUNS / "unnamed"  # set by :func:`run`
 CLIP, LAM, GAMMA, ENT, VF, LR, EPOCHS, MINIBATCH, MAX_NORM = 0.2, 0.95, 1.0, 0.02, 0.5, 1e-4, 4, 4096, 0.5
 #: the check's games against the run's first snapshot; the check against today's bot runs at every BOT_EVERY-th check
-START_GAMES, BOT_EVERY = 16, 2
+START_GAMES, BOT_EVERY = 16, 6
 BATCH_GAMES, SNAP_EVERY, CHECK_MINUTES, SEED = 64, 10, 20.0, 2026112604
 #: a ``--no-freeze`` check run updates every CHECK_BATCH games
 CHECK_BATCH = 2
@@ -63,7 +63,7 @@ SHAPING_FULL, SHAPING_END = 50_000, 100_000
 def shaping(games: int) -> float:
     return min(1.0, max(0.0, (SHAPING_END - games) / (SHAPING_END - SHAPING_FULL)))
 #: real-loadout opponents (the humans and the real league's scripts) are 45 % of the games
-MIX = (("self", 0.20), ("bot", 0.10),("past", 0.15), ("human", 0.2), ("real", 0.25), ("script", 0.05),
+MIX = (("self", 0.27), ("bot", 0.03), ("past", 0.15), ("human", 0.2), ("real", 0.25), ("script", 0.05),
        ("passive", 0.05))
 
 
@@ -385,11 +385,11 @@ def checks(pool: Any, w: str, start: str, pl: tuple, maps5: list[str]) -> tuple[
 
 
 def botcheck(pool: Any, w: str, maps10: list[str]) -> str:
-    """16 games against today's bot (``arena.BOT``): the first 8 of ``maps10`` x 2 cells."""
+    """8 games against today's bot (``arena.BOT``): the first 8 of ``maps10``, cell 0."""
     from league_lib.arena import BOT
 
-    jobs = [{"w": w, "sample": False, "kind": "bot", "how": "arena", "opp": dict(BOT), "map": m, "seed": c}
-            for m in maps10[:8] for c in range(2)]
+    jobs = [{"w": w, "sample": False, "kind": "bot", "how": "arena", "opp": dict(BOT), "map": m, "seed": 0}
+            for m in maps10[:8]]
     rs = pool.map(game, jobs, chunksize=1)
     k, d = sum(r["z"] > 0 for r in rs), sum(r["z"] < 0 for r in rs)
     return (f"against today's bot: {_kdl(rs)}; wins per 100 decided {100 * k / max(1, k + d):.0f}; "
@@ -435,9 +435,12 @@ def _new(start: str | None, sig: str) -> dict:
         env = Env(arena()[0])
         w = MLP.random(env.n_obs, len(env.moves), SEED).w
         w["wv"], w["bv"] = np.zeros_like(w["wv"]), np.zeros_like(w["bv"])
-    else:
-        w = MLP.load(start, sig).w
-    s0 = _weights(w, OUT / "snaps" / "s000000.npz", sig)
+    else:  # start weights of another freeze whose env signature is otherwise this one are taken (signed anew)
+        with np.load(start) as z:
+            found = str(z["sig"]) if "sig" in z.files else None
+        same = found is not None and {**json.loads(found), "freeze": 0} == {**json.loads(sig), "freeze": 0}
+        w = MLP.load(start, found if same else sig).w
+    s0 =_weights(w, OUT / "snaps" / "s000000.npz", sig)
     return {"w": w, "opt": Adam(w), "rng": np.random.default_rng(SEED), "start": s0, "games": 0,
             "next_g": 0, "updates": 0, "train_s": 0.0, "last_check_s": None, "snaps": [s0],
             "cur": _weights(w, OUT / "w" / "u000000.npz", sig), "acc": {}, "checks": 0, "sig": sig}
@@ -547,7 +550,7 @@ def run(name: str, start: str | None, minutes: float, workers: int, maps5: list[
                 st["checks"] += 1
                 _log(f"CHECK {st['checks']} at update {st['updates']}, games {st['games']}, "
                      f"{st['train_s'] / 3600:.2f} h trained ({check_s:.0f} s wall): {line}")
-                if (st["checks"] - 1) % BOT_EVERY == 0:  # the slow one: every BOT_EVERY-th check, the first too
+                if st["checks"] % BOT_EVERY == 0:  # the slow one: every BOT_EVERY-th check, not the first
                     q = time.time()
                     bl = botcheck(pool, st["cur"], maps10)
                     _log(f"  BOT CHECK ({time.time() - q:.0f} s wall): {bl}")
