@@ -435,11 +435,8 @@ def _new(start: str | None, sig: str) -> dict:
         env = Env(arena()[0])
         w = MLP.random(env.n_obs, len(env.moves), SEED).w
         w["wv"], w["bv"] = np.zeros_like(w["wv"]), np.zeros_like(w["bv"])
-    else:  # start weights of another freeze whose env signature is otherwise this one are taken (signed anew)
-        with np.load(start) as z:
-            found = str(z["sig"]) if "sig" in z.files else None
-        same = found is not None and {**json.loads(found), "freeze": 0} == {**json.loads(sig), "freeze": 0}
-        w = MLP.load(start, found if same else sig).w
+    else:
+        w = MLP.load(start, sig).w
     s0 =_weights(w, OUT / "snaps" / "s000000.npz", sig)
     return {"w": w, "opt": Adam(w), "rng": np.random.default_rng(SEED), "start": s0, "games": 0,
             "next_g": 0, "updates": 0, "train_s": 0.0, "last_check_s": None, "snaps": [s0],

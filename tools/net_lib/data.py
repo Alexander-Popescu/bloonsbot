@@ -1,8 +1,9 @@
 """Games of today's bot recorded as (observation, mask, move) at every :data:`~net_lib.env.DECIDE_TICKS` point
 (``docs/PLAN_2026-11-26_GENERATE.md`` stage 2).
 
-**Schedule** (:func:`schedule`): in each block of 10 games, by ``g % 10`` (:data:`MIX`), 3 against the rushers
-of ``league_lib/real_league.json``, 7 against the scripts of ``league_lib/seed_league.json``; within a kind the opponents, then the M maps with
+**Schedule** (:func:`schedule`): in each block of 10 games, by ``g % 10`` (:data:`MIX`), 1 against today's bot
+(``arena.BOT``; a seed script when the bot itself plays), 3 against the rushers of ``league_lib/real_league.json``, 6
+against the scripts of ``league_lib/seed_league.json``; within a kind the opponents, then the M maps with
 a plan file (sorted), then the arena seed (slot, side) rotate. The played seat is spec ``a``.
 
 **Record** (:func:`record`): one arena game (``league_lib.arena.play``). At the seat's first call at or after each
@@ -65,12 +66,13 @@ PASSIVE = {"name": "passive30", "kind": "script", "loadout": ["BananaFarm", "Blo
                      {"round": 22, "upgrade": 5, "path": 0}, {"round": 23, "upgrade": 5, "path": 0}]}
 
 
-#: the kinds of game in each block of 10 (``g % 10``), longest first: the real league's rushers (``rush_*``) 3, the
-#: seed scripts 7 (no passive and no economy-script games)
-MIX = (("rush", 3), ("seed", 7))
+#: the kinds of game in each block of 10 (``g % 10``), longest first: today's bot 1 (a seed script when the bot itself
+#: plays: no bot-against-bot game), the real league's rushers (``rush_*``) 3, the seed scripts 6 (no passive and no
+#: economy-script games)
+MIX = (("bot", 1), ("rush", 3), ("seed", 6))
 #: seconds a game of each kind takes on one process (measured 2026-11-26 on 2-5 processes); a game is not started with
 #: less than 1.1 times its kind's left before the run's end
-SECONDS = {"passive": 700, "eco": 520, "rush": 140, "seed": 46}
+SECONDS = {"passive": 700, "eco": 520, "bot": 105, "rush": 140, "seed": 46}
 
 
 def kind_of(g: int) -> tuple[str, int]:
@@ -88,13 +90,17 @@ def held_out(g: int) -> bool:
     return kind_of(g)[1] % 10 == 0
 
 
-def schedule(g: int, maps: list[str], sc: list[dict], real: list[dict] = ()) -> tuple[dict, str, int]:
-    """(script spec, map, arena seed) of game ``g``: the ``j``-th of its kind (:func:`kind_of`) of a pool of P
-    opponents (one for passive): opponent ``j % P``, map ``(j // P) % M``, arena seed ``j // PM`` (the arena's cell:
-    slot ``seed % 2``, side ``(seed // 2) % 2``)."""
+def schedule(g: int, maps: list[str], sc: list[dict], real: list[dict] = (), net: bool = True
+             ) -> tuple[dict, str, int]:
+    """(opponent spec, map, arena seed) of game ``g``: the ``j``-th of its kind (:func:`kind_of`) of a pool of P
+    opponents (one for passive and the bot; the seed scripts for the bot's when ``net`` is False): opponent ``j % P``,
+    map ``(j // P) % M``, arena seed ``j // PM`` (the arena's cell: slot ``seed % 2``, side ``(seed // 2) % 2``)."""
+    from league_lib.arena import BOT
+
     k, j = kind_of(g)
     pool = {"passive": [PASSIVE], "seed": list(sc), "eco": [p for p in real if p["name"].startswith("eco_")],
-            "rush": [p for p in real if not p["name"].startswith("eco_")]}[k]
+            "rush": [p for p in real if not p["name"].startswith("eco_")],
+            "bot": [dict(BOT)] if net else list(sc)}[k]
     n, nm = len(pool), len(maps)
     return pool[j % n], maps[(j // n) % nm], j // (n * nm)
 
@@ -134,7 +140,7 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
     gd = arena()[0]
     env = env or Env(gd)
     env.reset()
-    b, m, seed = schedule(g, plan_maps(gd), scripts(), scripts("real_league.json"))
+    b, m, seed = schedule(g, plan_maps(gd), scripts(), scripts("real_league.json"), weights is not None)
     a = dict(A.BOT) if weights is None else {"kind": "net", "name": "net", "weights": weights}
     rows: list[tuple[np.ndarray, np.ndarray, int]] = []
     cnt = {"points": 0, "wait": 0, "unmapped": {}, "masked": 0, "masked_by": {}, "rows": 0, "over": 0, "picks": 0}

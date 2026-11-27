@@ -38,7 +38,9 @@
     tools/net.py botlive --run NAME [--games N]          the run's newest snapshot as decision_core.net_player's
                                                          NetLivePlayer (stage 5 kill and defence checks on) against
                                                          today's bot on N (8) gate maps, 2 processes
-    tools/net.py freeze [--allow-open "N,M"]           the freeze (net_lib.freeze): refused with uncommitted changes
+    tools/net.py rounds --name N --from W --stores S1,S2 --rounds K [--games 400] [--start 1200] [--epochs 60]
+                                                         correction rounds back to back, resumable (:func:`rounds`)
+    tools/net.py freeze [--allow-open "N,M"]          the freeze (net_lib.freeze): refused with uncommitted changes
                                                          in the files training depends on, or precheck rows open that
                                                          --allow-open does not name exactly
 collect, train, gate and selfplay refuse to start unless the freeze holds; --no-freeze: a check run (at most 20
@@ -499,10 +501,15 @@ def collect(games: range, workers: int, minutes: float, out: Path, weights: str 
     est = sum(SECONDS[k] * v for k, v in n.items())
     print(f"to play: {len(todo)} games: " + ", ".join(f"{k} {n.get(k, 0)}" for k, _s in MIX)
           + f"; estimate {est / 3600:.1f} process-hours, {est / 3600 / workers:.1f} h on {workers} processes", flush=True)
+    shown, k = time.time(), 0
     with mp.get_context("spawn").Pool(workers) as pool:
         for _ in pool.imap_unordered(run_one, [(g, str(out), weights, t0 + 60 * minutes, t0 + 60 * minutes + 170)
                                                for g in todo]):
-            pass
+            k += 1
+            if time.time() - shown >= 150:
+                shown = time.time()
+                print(f"collect: {k} of {len(todo)} done ({sum(1 for _ in out.glob('g*[0-9].npz'))} stored), "
+                      f"{(shown - t0) / 60:.1f} min", flush=True)
     from net_lib.env import ROUND_CAP
 
     x, _m, y, _g, metas = load([out], Env(arena()[0]).sig)
@@ -527,7 +534,7 @@ def _count(xs) -> dict:  # noqa: ANN001
     return out
 
 
-def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
+def train(dirs: list[str], epochs: int, out: str, wait: float) -> dict:
     """The supervised network on the stores ``dirs`` (under game_data/net/), every tenth game held out, "wait"
     rows weighted ``wait`` times (``train.weights_of``); saved to game_data/net/``out``. Held-out accuracy on the
     bot's own games and on the correction games (the network playing, the bot's labels)."""
@@ -567,6 +574,56 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> None:
     if epochs:
         net.save(OUT / out, env.sig)
     print(f"weights: {OUT / out}")
+    from net_lib.train import predict
+
+    act = test & (y != 0)
+    pr = predict(net, x[act], m[act]) if act.any() else yi[act]
+    return {"rows": len(y), "acc_act": float((pr == yi[act]).mean()) if act.any() else 0.0,
+            "masked": sum(mt["masked"] for mt in metas) / max(1, sum(mt["picks"] for mt in metas))}
+
+
+def rounds(name: str, frm: str, stores: list[str], n: int, games: int, workers: int, minutes: float, start: int,
+           epochs: int) -> None:
+    """Correction rounds back to back: round r collects ``games`` games (numbers ``start + (r-1) x games`` on) with
+    the current weights into store ``<name>_<r>`` (:func:`collect`, the bot shadowing), trains ``epochs`` epochs from
+    scratch on ``stores`` and every round's store so far into ``<name>_<r>.npz`` (:func:`train`), then prints one line
+    with the self-play checks' games against the round's start weights (``ppo.checks``) and, every 2nd round, the
+    bot check (``ppo.botcheck``). A round whose weights exist is skipped; a store partly collected is continued; no
+    game starts after ``minutes``."""
+    import multiprocessing as mp
+
+    from net_lib.ppo import botcheck, checks, pools
+
+    end, w, stores = time.time() + 60 * minutes, str(OUT / frm), list(stores)
+    gm = gate_maps(False)
+    for r in range(1, n + 1):
+        store, out, lo = f"{name}_{r}", f"{name}_{r}.npz", start + (r - 1) * games
+        stores.append(store)
+        if (OUT / out).exists():
+            print(f"round {r}: {out} exists: skipped", flush=True)
+            w = str(OUT / out)
+            continue
+        if time.time() >= end:
+            print(f"round {r}: no time left of {minutes:g} min: the same command goes on from here", flush=True)
+            return
+        t0 = time.time()
+        collect(range(lo, lo + games), workers, (end - time.time()) / 60, OUT / store, w, False)
+        tc = time.time() - t0
+        got = sum((OUT / store / f"g{g:05d}.npz").exists() for g in range(lo, lo + games))
+        if got < games and time.time() >= end:
+            print(f"round {r}: {got} of {games} games stored, no time left: the same command goes on from here",
+                  flush=True)
+            return
+        t0 = time.time()
+        tr = train(stores, epochs, out, 1.0)
+        tt = time.time() - t0
+        with mp.get_context("spawn").Pool(workers) as pool:
+            line, _nums = checks(pool, str(OUT / out), w, pools(), gm[::2])
+            bot = f" | {botcheck(pool, str(OUT / out), gm)}" if r % 2 == 0 else ""
+        print(f"ROUND {r}: collect {tc:.0f} s ({got} of {games} games), train {tt:.0f} s, {tr['rows']} rows, held-out "
+              f"accuracy on action rows {100 * tr['acc_act']:.1f}%, label masked {100 * tr['masked']:.2f}% | {line}{bot}",
+              flush=True)
+        w = str(OUT / out)
 
 
 GATE_MAPS = 10
@@ -998,7 +1055,10 @@ def mapsum() -> None:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/net.py")
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
-                                    "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths", "botlive"))
+                                    "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths", "botlive", "rounds"))
+    ap.add_argument("--name", default=None, help="rounds: the stores and weights <name>_<r>")
+    ap.add_argument("--from", dest="frm", default=None, help="rounds: the start weights under game_data/net/")
+    ap.add_argument("--stores", default="", help="rounds: the stores trained on besides the rounds', comma-separated")
     ap.add_argument("--allow-open", default="", help="freeze: the precheck rows left open on purpose, e.g. \"7,8\"")
     ap.add_argument("--no-freeze", action="store_true", help="collect / train / gate / selfplay: a check run (at most "
                                                              "20 games, 2 minutes), its output unusable for training")
@@ -1025,7 +1085,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--weights", default=None, help="collect: the network (a weights file under game_data/net/) "
                                                     "plays, the bot shadows it; gate: the network")
     ap.add_argument("--dirs", default="bot", help="train: stores under game_data/net/, comma-separated")
-    ap.add_argument("--epochs", type=int, default=10)
+    ap.add_argument("--epochs", type=int, default=None, help="train: 10; rounds: 60")
     ap.add_argument("--out", default="copy.npz", help="train: the weights file under game_data/net/")
     ap.add_argument("--wait-weight", type=float, default=1.0, help="train: the weight of a wait row (times)")
     a = ap.parse_args(argv)
@@ -1036,8 +1096,9 @@ def main(argv: list[str]) -> int:
     if a.cmd == "freeze":
         F.make(a.allow_open)
         return 0
-    if a.cmd in ("collect", "train", "gate", "selfplay", "shadow"):
-        F.require(a.no_freeze, a.minutes, len(range(a.start, a.games or 5000)) if a.cmd == "collect" else None)
+    if a.cmd in ("collect", "train", "gate", "selfplay", "shadow", "rounds"):
+        F.require(a.no_freeze, a.minutes, len(range(a.start, a.games or 5000)) if a.cmd == "collect" else
+                  (a.games or 400) * a.rounds if a.cmd == "rounds" else None)
     if a.cmd == "layout":
         maps_table() if a.maps else layout(a.weights)
     elif a.cmd == "toy":
@@ -1049,7 +1110,7 @@ def main(argv: list[str]) -> int:
 
         ppo_toy()
     elif a.cmd == "train":
-        train(a.dirs.split(","), a.epochs, a.out, a.wait_weight)
+        train(a.dirs.split(","), 10 if a.epochs is None else a.epochs, a.out, a.wait_weight)
     elif a.cmd == "speed":
         speed(a.games or 10, a.rounds, a.map, a.check)
     elif a.cmd == "tracecheck":
@@ -1075,6 +1136,11 @@ def main(argv: list[str]) -> int:
             if not a.run:
                 raise SystemExit("botdeaths: --run NAME is needed")
             botdeaths(a.run, a.games or 4)
+        elif a.cmd == "rounds":
+            if not (a.name and a.frm):
+                raise SystemExit("rounds: --name N and --from W.npz are needed")
+            rounds(a.name, a.frm, [s for s in a.stores.split(",") if s], a.rounds, a.games or 400, a.workers,
+                   a.minutes, a.start or 1200, 60 if a.epochs is None else a.epochs)
         elif a.cmd == "botlive":
             if not a.run:
                 raise SystemExit("botlive: --run NAME is needed")

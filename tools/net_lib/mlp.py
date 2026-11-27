@@ -51,16 +51,28 @@ def save(path: str | Path, w: dict, sig: str) -> str:
     return str(path)
 
 
+_TAKEN: set = set()
+
+
 def check_sig(found: str | None, want: str, what: str) -> None:
     """Refuse (``ValueError``) ``what`` unless its signature ``found`` is ``want`` (``Env.sig``), naming the parts
-    that differ."""
+    that differ; one that differs only in ``"freeze"`` (and is not a ``--no-freeze`` check run's) is taken, one line
+    printed per pair of freezes."""
     import json
+
+    from net_lib.freeze import UNUSABLE
 
     if found == want:
         return
     if found is None:
         raise ValueError(f"{what}: no signature (made before signatures, or by other code): refused")
     a, b = json.loads(found), json.loads(want)
+    if a.get("freeze") != UNUSABLE and {**a, "freeze": 0} == {**b, "freeze": 0}:  # the same env, another freeze
+        if (a.get("freeze"), b.get("freeze")) not in _TAKEN:
+            _TAKEN.add((a.get("freeze"), b.get("freeze")))
+            print(f"signature: {what} (and the rest of freeze {str(a.get('freeze'))[:16]}) taken under freeze "
+                  f"{str(b.get('freeze'))[:16]}: the env signature is the same", flush=True)
+        return
 
     def part(k: str) -> str:
         x, y = a.get(k), b.get(k)
