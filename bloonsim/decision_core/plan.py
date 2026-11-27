@@ -59,7 +59,7 @@ class Params:
     #: flat after the last, none before the first
     ECO_BY_ROUND: tuple = ((6, 300), (8, 350), (10, 400), (12, 550), (15, 800), (20, 900), (25, 1300))
     #: the share of the next purchase's price an eco send leaves in the cash (``PlanPlayer._eco``)
-    ECO_HOLD: float = 0.5
+    ECO_HOLD: float = 1.0
     #: the farms-first mode ends at the start of this round (``PlanPlayer._low``)
     FARMS_MODE_LAST_ROUND: int = 99
     #: the late defence (``PlanPlayer._late``): (round, tower type, path index, tier on that path, towers, tier on the
