@@ -271,7 +271,7 @@ def activate_power(ms: "MatchState", gd: "GameData", ctx: "StepContext", player:
     """``CPowerButton::ButtonPressed`` + ``UsePower`` + ``FirePower``. ``stage``: ``"all"`` (a normal match);
     ``"use"`` = the button press only (the checks, ``tracker.Use``, the global lock: before the tick, as the HUD
     input is) and ``"fire"`` = the power's tasks only (``FirePowerTasks``), for a replayed local Track power whose
-    tasks the game creates after the tick ([s-late], ``trace.diff._LateActions``): session P frame 9298, the Monkey
+    tasks the game's power tower fires after the field's towers ([s-late], ``trace.diff._TowersThenPowers``): session P frame 9298, the Monkey
     Glue press shows ``global_cd`` = 4.0 - dt (the lock set before CGameProfile::Process's decrement) while the
     blob's tasks first run in 9299. A ``"fire"`` call repeats no check and counts no use."""
     from bloonsim.match.actions import RejectReason

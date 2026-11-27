@@ -239,6 +239,56 @@ Findings without a fix:
 - e10_match12 t19843 (task 4): the difference was there before the rank-up fix (an earlier run of this branch,
   log `g_x2`); after fix 12 it is gone.
 
+## Seventh pass (branch `exact2`)
+
+Fixes (both engines unless noted):
+
+18. Hit ring (`engine/projectiles.py ring_add / ring_child`, `bloons.py`, `tasks/core.py` chain, `fs_projectiles.cpp`,
+    `fs_bloons.cpp`). `CBloonManager::HandleCollision` @0x10010c8e4 writes slot[index] of the 20-slot ring (+0x224,
+    count +0x274, index +0x278) and `PopBloon` @0x10010b13c copies the parent's slots 0..count-1 into the child from
+    its index 0. The sim kept a list trimmed from the front. e10_match18 t17255 (Ace dart pierce 7 / 8) and
+    e10_match15 t23499 (Ace dart pops Yellow 11848) are gone; e10_match15 reproduces through round 24 (was r19/r23).
+19. Weapon sprites (`engine/weapons.py draw_weapon_sprites`, `towers.py`, `subtowers.py`, `fs_weapons.cpp`,
+    `fs_towers.cpp`, `fs_aircraft.cpp`). `CWeapon::Draw` @0x10036d4ae runs for every weapon of a tower before its
+    weapon loop, also a FiresWeaponsInSequence slot the tick does not process. [draw] (Python, trace replay only) a
+    frame written within 4 ms of the previous one ran in the same `CApp::DrawView`; no draw before it
+    (`actions.SameFrame`, derived from `wall_ns` in `trace/inputs.py`). e10_match5 t8808: frames 8807 / 8808 are
+    0.239 ms apart; the Sub's slot 1 launches at the sprite angle 294.64 of the draw before 8807 (exact to t8812).
+20. RandomFire point on the world float32 grid (`tasks/core.py _random_fire_sub_tasks`, `fs_collectables.cpp`).
+    frozen_river 153445 t11632: the Sentry stood at local x 117.39579010 (world 133.39578247 in the game); its nail's
+    launch and direction were 2-3 ulp off. t11642 and t15238 are gone; frozen_river shows no divergence.
+21. Round seed in the gate (`tools/exact_own_field.py`): with a Cobra in a loadout, `trace.round_seed.solve_from_trace`
+    as the diff CLI's `--round-seed auto`. The seed (`CRoundFactory+0xa8`, `clock()` at game load) is not in a trace;
+    `ApplyBloonAdjustments` @0x10010d2ea seeds MINSTD with spawn counter + seed. e10_match12 t19843 (White Regen in
+    the game, Zebra in the sim) is gone; e10_match12 shows only a banana-pull cash transient (t13932, 32 frames).
+22. Local Track power press (`trace/diff.py _TowersThenPowers`, trace replay only). `CPowerButton::UsePower`
+    @0x10046594a fires no tasks; the InstantUse power tower's weapon fires in `CTowerManager::Process` as the newest
+    tower, so the tasks come after every tower's and before the aircraft's, and first move next tick. e10_match5
+    t9879: the Monkey Glue (owner power tower 624) is task 2424, the Ace's eight darts 2426-2433; the sim listed the
+    glue after the darts (was fired after the tick's phases).
+
+Recording artefacts (closed, with the address):
+
+- Weapon target recorded where the sim has none: e10_match4 t20562 (Ninja slot 1, Flash Bomb), e10_match10b t14970
+  (Cobra slot 1), e10_match5 t4542 (MonkeySub slot 1, Twin Guns). `CBaseTower::ProcessWeapon` @0x1002b2d96 returns
+  before writing +0xc8 when the slot is not enabled, else writes `+0xc8 = FindTarget` unconditionally before calling
+  the weapon's Process (vtable +88). `CBaseTower::Process` @0x1002b2658 with FiresWeaponsInSequence runs ProcessWeapon
+  only for each sequence group's current slot (and ManuallyFired slots); every other slot gets
+  `CWeapon::UpdateAnimation` @0x10036d228, which does not read +0xc8. The recorded pointer is a stale value no code
+  reads before it is overwritten.
+- swan_lake 031458 t39933: tower RNGs differ inside the 332-frame hold (`over1`, the game does not step); the sim
+  applies the reseed at its next step; equal after the hold.
+
+Known differences left (not fixed this pass; towers they touch):
+
+- in_ruins 014836 t48631 r33: Green 134807 / Red 134887 pop order (lives reproduced; towers not read).
+- e10_match15_ceramic t34850 r25: a Green 0.05 px off (Ace traces: AcePlane, Monkey Sub on that field; not read);
+  lives differ r30 (real 48 sim 52 at t43842).
+- e10_match5 t14592 r14: an AcePlane dart y 2.6e-4 off (MonkeyAce; lives reproduced).
+- Banana pulls (open 1, MonkeyFarm): cash +60 transients, e10_match12 t13932 among them.
+- The live sim's Track power use (`match.powers.activate_power` from APPLY_ACTIONS) fires the tasks before the tick's
+  TASKS pass; the trace replay fires them after the towers (fix 22). Red Hot Spikes is a bot power: not changed.
+
 ## Sixth pass (branch `exact2`; merged with the fifth pass, below)
 
 Fixes (both engines):
