@@ -481,17 +481,39 @@ def shadowcheck(g: int, weights: str | None, every: bool = False) -> None:
               f"shadow {env.name(p['shadow'][0])} forks {p['forks']}")
 
 
-def collect(games: range, workers: int, minutes: float, out: Path, weights: str | None, passive: bool) -> None:
+def _collect_worker(inbox, done) -> None:  # noqa: ANN001
+    """A collect process: ``data.run_one`` for each game put in ``inbox`` (None: stop), (pid, game) to ``done``."""
+    import os
+
+    from net_lib.data import run_one
+
+    while (job := inbox.get()) is not None:
+        run_one(job)
+        done.put((os.getpid(), job[0]))
+
+
+def _sched(g: int, weights: str | None) -> tuple:
+    """``data.schedule`` of game ``g`` as ``data.record`` makes it."""
+    from ladder_lib.search import arena
+
+    from net_lib.data import plan_maps, schedule, scripts
+
+    return schedule(g, plan_maps(arena()[0]), scripts(), scripts("real_league.json"), weights is not None)
+
+
+def collect(games: range, workers: int, minutes: float, out: Path, weights: str | None, passive: bool,
+            cut_s: float = 300.0) -> None:
     """``net_lib.data.run_one`` for the games not stored yet (``passive``: only the passive ones) on ``workers``
     processes, one shared queue, the longest kinds first (``data.MIX``); no game started after ``minutes`` or with
     less than 1.1 times its kind's seconds left of ``minutes`` + 170 s (11 minutes: the 830 s of a 14-minute ``bg.py``
-    run); the planned games by kind and
+    run); a game still running ``cut_s`` seconds after it started is cut (its process terminated, nothing stored, not
+    played again in this run); the planned games by kind and
     their estimate (``data.SECONDS``); then the store's totals."""
     import multiprocessing as mp
 
     from ladder_lib.search import arena
 
-    from net_lib.data import MIX, SECONDS, kind_of, load, run_one
+    from net_lib.data import MIX, SECONDS, kind_of, load
     from net_lib.env import Env
 
     t0 = time.time()
@@ -502,15 +524,50 @@ def collect(games: range, workers: int, minutes: float, out: Path, weights: str 
     est = sum(SECONDS[k] * v for k, v in n.items())
     print(f"to play: {len(todo)} games: " + ", ".join(f"{k} {n.get(k, 0)}" for k, _s in MIX)
           + f"; estimate {est / 3600:.1f} process-hours, {est / 3600 / workers:.1f} h on {workers} processes", flush=True)
-    shown, k = time.time(), 0
-    with mp.get_context("spawn").Pool(workers) as pool:
-        for _ in pool.imap_unordered(run_one, [(g, str(out), weights, t0 + 60 * minutes, t0 + 60 * minutes + 170)
-                                               for g in todo]):
+    shown, k, ctx = time.time(), 0, mp.get_context("spawn")
+    done_q, left = ctx.Queue(), list(todo)
+    busy: dict = {}  # process -> (its inbox, game, start) of each worker; game None: idle
+
+    def worker():  # noqa: ANN202
+        inbox = ctx.Queue()
+        p = ctx.Process(target=_collect_worker, args=(inbox, done_q), daemon=True)
+        p.start()
+        busy[p] = (inbox, None, 0.0)
+
+    for _ in range(min(workers, len(left))):
+        worker()
+    while busy:
+        for p, (inbox, g, _t) in list(busy.items()):
+            if g is None:
+                if left:
+                    nxt = left.pop(0)
+                    inbox.put((nxt, str(out), weights, t0 + 60 * minutes, t0 + 60 * minutes + 170))
+                    busy[p] = (inbox, nxt, time.time())
+                else:
+                    inbox.put(None)
+                    p.join(5)
+                    del busy[p]
+        try:
+            pid, g = done_q.get(timeout=1.0)
+            p = next(q for q in busy if q.pid == pid)
+            busy[p] = (busy[p][0], None, 0.0)
             k += 1
-            if time.time() - shown >= 150:
-                shown = time.time()
-                print(f"collect: {k} of {len(todo)} done ({sum(1 for _ in out.glob('g*[0-9].npz'))} stored), "
-                      f"{(shown - t0) / 60:.1f} min", flush=True)
+        except Exception:  # noqa: BLE001 - nothing finished this second
+            pass
+        for p, (inbox, g, t) in list(busy.items()):
+            if g is not None and (time.time() - t > cut_s or not p.is_alive()):
+                p.terminate()
+                p.join(5)
+                del busy[p]
+                b, m, seed = _sched(g, weights)
+                print(f"cut: g {g} {b['name']} {m} seed {seed} after {time.time() - t:.0f} s"
+                      + ("" if p.exitcode is None or p.exitcode < 0 else f" (worker exit {p.exitcode})"), flush=True)
+                k += 1
+                worker()
+        if time.time() - shown >= 150:
+            shown = time.time()
+            print(f"collect: {k} of {len(todo)} done ({sum(1 for _ in out.glob('g*[0-9].npz'))} stored), "
+                  f"{(shown - t0) / 60:.1f} min", flush=True)
     from net_lib.env import ROUND_CAP
 
     x, _m, y, _g, metas = load([out], Env(arena()[0]).sig)
@@ -584,7 +641,7 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> dict:
 
 
 def rounds(name: str, frm: str, stores: list[str], n: int, games: int, workers: int, minutes: float, start: int,
-           epochs: int) -> None:
+           epochs: int, cut_s: float = 300.0) -> None:
     """Correction rounds back to back: round r collects ``games`` games (numbers ``start + (r-1) x games`` on) with
     the current weights into store ``<name>_<r>`` (:func:`collect`, the bot shadowing), trains ``epochs`` epochs from
     scratch on ``stores`` and every round's store so far into ``<name>_<r>.npz`` (:func:`train`), then prints one line
@@ -608,7 +665,7 @@ def rounds(name: str, frm: str, stores: list[str], n: int, games: int, workers: 
             print(f"round {r}: no time left of {minutes:g} min: the same command goes on from here", flush=True)
             return
         t0 = time.time()
-        collect(range(lo, lo + games), workers, (end - time.time()) / 60, OUT / store, w, False)
+        collect(range(lo, lo + games), workers, (end - time.time()) / 60, OUT / store, w, False, cut_s)
         tc = time.time() - t0
         got = sum((OUT / store / f"g{g:05d}.npz").exists() for g in range(lo, lo + games))
         if got < games and time.time() >= end:
@@ -1070,6 +1127,8 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/net.py")
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
                                     "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths", "botlive", "rounds"))
+    ap.add_argument("--cut-seconds", type=float, default=300.0,
+                    help="collect / rounds: a game still running this long after it started is cut")
     ap.add_argument("--name", default=None, help="rounds: the stores and weights <name>_<r>")
     ap.add_argument("--from", dest="frm", default=None, help="rounds: the start weights under game_data/net/")
     ap.add_argument("--stores", default="", help="rounds: the stores trained on besides the rounds', comma-separated")
@@ -1139,7 +1198,8 @@ def main(argv: list[str]) -> int:
             p = subprocess.run(V.game_cmd(ROOT, "tools/net.py", *argv), env=V.game_env(), check=False)
             return p.returncode
         if a.cmd == "collect":
-            collect(range(a.start, a.games or 5000), a.workers, a.minutes, OUT / a.dir, a.weights, a.passive)
+            collect(range(a.start, a.games or 5000), a.workers, a.minutes, OUT / a.dir, a.weights, a.passive,
+                    a.cut_seconds)
         elif a.cmd == "gate":
             gate(a.weights, a.workers, a.minutes, a.other)
         elif a.cmd == "deaths":
@@ -1154,7 +1214,7 @@ def main(argv: list[str]) -> int:
             if not (a.name and a.frm):
                 raise SystemExit("rounds: --name N and --from W.npz are needed")
             rounds(a.name, a.frm, [s for s in a.stores.split(",") if s], a.rounds, a.games or 400, a.workers,
-                   a.minutes, a.start or 1200, 60 if a.epochs is None else a.epochs)
+                   a.minutes, a.start or 1200, 60 if a.epochs is None else a.epochs, a.cut_seconds)
         elif a.cmd == "botlive":
             if not (a.run or a.weights):
                 raise SystemExit("botlive: --run NAME or --weights W.npz is needed")
