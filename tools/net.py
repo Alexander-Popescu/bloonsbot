@@ -35,9 +35,10 @@
                                                          income, the network's towers; the bot's sends and powers, the
                                                          network's moves and its available moves in the last 3 rounds;
                                                          the leak events on the network's side
-    tools/net.py botlive --run NAME [--games N]          the run's newest snapshot as decision_core.net_player's
-                                                         NetLivePlayer (stage 5 kill and defence checks on) against
-                                                         today's bot on N (8) gate maps, 2 processes
+    tools/net.py botlive --run NAME | --weights W [--games N] [--workers K]  the run's newest snapshot (or W) as
+                                                         decision_core.net_player's NetLivePlayer (stage 5 kill and
+                                                         defence checks on) against today's bot on N (8) gate maps,
+                                                         K (4) processes; a line as each game ends
     tools/net.py rounds --name N --from W --stores S1,S2 --rounds K [--games 400] [--start 1200] [--epochs 60]
                                                          correction rounds back to back, resumable (:func:`rounds`)
     tools/net.py freeze [--allow-open "N,M"]          the freeze (net_lib.freeze): refused with uncommitted changes
@@ -1008,20 +1009,25 @@ def _botlive_game(job: tuple) -> dict:
             "kills": getattr(p, "kills", None), "answers": rec["answers"], "vetoed": vet}
 
 
-def botlive(run: str, games: int) -> None:
-    """The run's newest snapshot as ``NetLivePlayer`` (stage 5 checks on) against today's bot: ``games`` games on the
-    gate maps (map i % 10, cell i // 10), 2 processes; per game the result and the checks' counts, then the totals."""
+def botlive(run: str | None, weights: str | None, games: int, workers: int) -> None:
+    """The run's newest snapshot (or the weights file ``weights``) as ``NetLivePlayer`` (stage 5 checks on) against
+    today's bot: ``games`` games on the gate maps (map i % 10, cell i // 10), ``workers`` processes; a line as each
+    game ends with the running total, then the totals."""
     import multiprocessing as mp
 
-    snaps = sorted((OUT / "runs" / run / "snaps").glob("s*.npz"))
-    if not snaps:
-        raise SystemExit(f"botlive: no snapshot in {OUT / 'runs' / run / 'snaps'}")
+    if weights is None:
+        snaps = sorted((OUT / "runs" / str(run) / "snaps").glob("s*.npz"))
+        if not snaps:
+            raise SystemExit(f"botlive: no snapshot in {OUT / 'runs' / str(run) / 'snaps'}")
+        weights = str(snaps[-1])
+    if not Path(weights).is_file():
+        raise SystemExit(f"botlive: no weights file {weights}")
     gm = gate_maps(False)
-    print(f"snapshot {snaps[-1].name}", flush=True)
-    jobs = [(str(snaps[-1]), gm[i % len(gm)], i // len(gm)) for i in range(games)]
+    print(f"weights {weights}, {games} games on {workers} processes", flush=True)
+    jobs = [(weights, gm[i % len(gm)], i // len(gm)) for i in range(games)]
     rs = []
-    with mp.get_context("spawn").Pool(2) as pool:
-        for r in pool.imap(_botlive_game, jobs):
+    with mp.get_context("spawn").Pool(workers) as pool:
+        for r in pool.imap_unordered(_botlive_game, jobs):
             rs.append(r)
             who = {0: "network", 1: "bot"}.get(r["winner"], "nobody")
             bought = _count(f"{k} {x}" for _rd, acts in r["answers"] for k, x in acts)
@@ -1029,12 +1035,20 @@ def botlive(run: str, games: int) -> None:
                   f"{r['lives']}, {r['seconds']} s | all-ins refused (no kill) {r['no_kill']}, kills started "
                   f"{r['kills']} | defence answers {len(r['answers'])} (rounds {[x[0] for x in r['answers']]}), bought "
                   f"{bought}" + (f" | errors {r['errors']}" if r["errors"] else ""), flush=True)
+            print(f"  so far {_botlive_total(rs)}", flush=True)
+    print(f"{_botlive_total(rs)}, all-ins refused {sum(r['no_kill'] for r in rs)}, defence answers "
+          f"{sum(len(r['answers']) for r in rs)}, {sum(float(r['seconds'] or 0) for r in rs) / max(1, len(rs)):.1f} s "
+          f"a game")
+
+
+def _botlive_total(rs: list[dict]) -> str:
     dead = [r for r in rs if r["why"] == "death" and r["winner"] == 1]
-    print(f"{len(rs)} games: network wins {sum(r['why'] == 'death' and r['winner'] == 0 for r in rs)}, deaths "
-          f"{len(dead)}, mean round of death {sum(int(r['round']) for r in dead) / max(1, len(dead)):.1f}, bot's mean "
-          f"lives left {sum(int((r['lives'] or [0, 0])[1]) for r in rs) / max(1, len(rs)):.1f}, all-ins refused "
-          f"{sum(r['no_kill'] for r in rs)}, defence answers {sum(len(r['answers']) for r in rs)}, "
-          f"{sum(float(r['seconds'] or 0) for r in rs) / max(1, len(rs)):.1f} s a game")
+    wins = sum(r["why"] == "death" and r["winner"] == 0 for r in rs)
+    err = sum(r["why"] == "error" for r in rs)
+    return (f"{len(rs)} games: network wins {wins}, deaths {len(dead)}, draws {len(rs) - wins - len(dead) - err}"
+            + (f", errors {err}" if err else "") + ", mean round "
+            f"of death {sum(int(r['round']) for r in dead) / max(1, len(dead)):.1f}, bot's mean lives left "
+            f"{sum(int((r['lives'] or [0, 0])[1]) for r in rs) / max(1, len(rs)):.1f}")
 
 
 def mapsum() -> None:
@@ -1142,9 +1156,9 @@ def main(argv: list[str]) -> int:
             rounds(a.name, a.frm, [s for s in a.stores.split(",") if s], a.rounds, a.games or 400, a.workers,
                    a.minutes, a.start or 1200, 60 if a.epochs is None else a.epochs)
         elif a.cmd == "botlive":
-            if not a.run:
-                raise SystemExit("botlive: --run NAME is needed")
-            botlive(a.run, a.games or 8)
+            if not (a.run or a.weights):
+                raise SystemExit("botlive: --run NAME or --weights W.npz is needed")
+            botlive(a.run, a.weights, a.games or 8, a.workers if "--workers" in argv else 4)
         elif a.cmd == "selfplay":
             from net_lib.ppo import run
 
