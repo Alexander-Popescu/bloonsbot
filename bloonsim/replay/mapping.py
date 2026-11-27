@@ -265,7 +265,23 @@ def map_actions(msgs: Iterable[DecodedMessage], dropped: dict[str, int] | None =
                                                         bx + float(f["x2"]), by + float(f["y2"])))
             add(m, cmd, parent, pref, note)
         elif t == ET.OpponentRedeploy:
-            add(m, A.TowerCommand(tid, "redeploy", (f["u10"], f["u14"], f["u18"])), tid, ref)
+            # [redeploy] event 29 (sent by CInGameTowerSelectionScreen::Input @0x1004e2b5e, played by
+            # CNetworkGameController::HandleEvent<29> @0x10021d55e): the aircraft's id, the carried tower's id (u10)
+            # and the drop point minus the aircraft's pad (+0x428, the placed tower) position (u14 / u18: f32 bits)
+            # -> TowerCommand(placed tower, "redeploy", (x, y), target_tower_id=carried tower). Not in any replay of
+            # the pool (none has an event 29); the carried tower's stored position takes the drop point at once (the
+            # game moves it at the drop, after the flight)
+            parent = st.sub_to_parent.get(tid, tid)
+            ptw = st.towers.get(parent)
+            pref = ptw.place_ref if ptw is not None and ptw.place_ref >= 0 else None
+            bx, by = (ptw.x, ptw.y) if pref is not None else F.FIELD_CENTRE
+            x, y = bx + _u32_f32(f["u14"]), by + _u32_f32(f["u18"])
+            carried = int(f["u10"])
+            ctw = st.towers.get(carried)
+            if ctw is not None:
+                ctw.x, ctw.y = x, y
+            add(m, A.TowerCommand(parent, "redeploy", (x, y), target_tower_id=carried), parent, pref,
+                None if pref is not None else "aircraft of a tower not seen being built")
         elif t == ET.OpponentOverclock:
             # [overclock] event 30 is (tower id, f32 dx, f32 dy): the picked tower's position relative to the
             # Engineer (DUSFVMK: each of the 10 picks lands exactly, 0.0 px, on one of the player's standing towers;
@@ -321,10 +337,11 @@ _TOWER_ID_ACTIONS = (A.UpgradeTower, A.SellTower, A.SetTargeting, A.SetAimPoint,
 
 def remap_tower_ids(action: A.Action, id_map: Mapping[int, int]) -> A.Action:
     """Rewrite game tower ids to sim ids (``id_map[game_id] = sim_id``); also the ``target_tower_id`` of
-    ``ActivatePower`` and ([overclock]) of ``UseAbility``."""
+    ``ActivatePower``, ([overclock]) of ``UseAbility`` and ([redeploy]) of ``TowerCommand``."""
     if isinstance(action, _TOWER_ID_ACTIONS) and action.tower_id in id_map:
         action = dataclasses.replace(action, tower_id=id_map[action.tower_id])
-    if isinstance(action, (A.ActivatePower, A.UseAbility)) and getattr(action, "target_tower_id", None) in id_map:
+    if isinstance(action, (A.ActivatePower, A.UseAbility, A.TowerCommand)) \
+            and getattr(action, "target_tower_id", None) in id_map:
         action = dataclasses.replace(action, target_tower_id=id_map[action.target_tower_id])
     return action
 

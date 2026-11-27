@@ -2,14 +2,14 @@
 
 Every live match, one line per session folder under `game_data/live_sessions/` that holds a `reading.md`, newest first. Written by `tools/league.py ledger` (`bloonsim/league/ledger.py`) from the readings alone: a field a reading does not carry is "not read". Core: `tables` when the reading says the decision log holds `tables/1` rows, `search` when it shows `search/1` decision rows at a moment, else not read. Loss label: the reading's classification (`tools/match_reading.py` section 6), for a loss only. The positions of the newest losses are kept in `game_data/league/live_positions.jsonl` for reproducing a loss; they are never counted.
 
-31 session(s) with a reading.
+39 session(s) with a reading.
 
 ## Totals by core
 
 | core | sessions | wins | losses | other result | mean round reached | loss labels |
 |---|---|---|---|---|---|---|
 | search | 22 | 7 | 14 | 1 | 17.5 | actuation 9, perception 4, strategy 1 |
-| not read | 7 | 2 | 4 | 1 | 20.3 | perception 3, actuation 1 |
+| not read | 15 | 7 | 7 | 1 | 20.4 | perception 4, actuation 3 |
 | tables | 2 | 0 | 2 | 0 | 14.5 | perception 1, actuation 1 |
 
 ## Sessions
@@ -17,6 +17,14 @@ Every live match, one line per session folder under `game_data/live_sessions/` t
 <!-- ledger:begin -->
 | session | date | core | map | result | round | loss label |
 |---|---|---|---|---|---|---|
+| `arena_20261126h` | 2026-11-26 | not read | battle_sands | win | 9 | - |
+| `arena_20261126g` | 2026-11-26 | not read | shallow_river | win | 15 | - |
+| `arena_20261126f` | 2026-11-26 | not read | sprinkler | win | 21 | - |
+| `arena_20261126e` | 2026-11-26 | not read | mine | loss | 26 | actuation |
+| `arena_20261126d` | 2026-11-26 | not read | swan_lake | loss | 35 | actuation |
+| `arena_20261126c` | 2026-11-26 | not read | in_ruins | win | 38 | - |
+| `arena_20261126b` | 2026-11-26 | not read | bottomless_pit | win | 12 | - |
+| `arena_20261126a` | 2026-11-26 | not read | glacier | loss | 7 | perception |
 | `arena_20261124_plan` | 2026-11-24 | not read | park | loss | 10 | perception |
 | `arena_20261107T210808Z` | 2026-11-07 | tables | ying_yang | loss | 8 | perception |
 | `arena_20261107T170852Z` | 2026-11-07 | tables | park | loss | 21 | actuation |
@@ -54,4 +62,4 @@ Readings that failed (their fields are not read):
 
 - `e10_match10`: FileNotFoundError: /Users/alex/Documents/Programming Projects/bloonsBot/game_data/live_sessions/e10_match10: no session summary or logs
 
-Session folders without a `reading.md` (not in the ledger; some are not matches): `_prune_gate`, `e10_match22_ceramic`, `e10_match4`, `e10_match7`, `e10_match7b`, `e10_match9`, `e4_armed1`, `e4_armed2`, `e4_armed3`, `e4_armed4`, `e4_dry1`, `observe_1`, `observe_rooms_1`, `observe_rooms_2`, `observe_rooms_3`, `practice_20261124_plan`, `ui_walk_fix_main_menu`.
+Session folders without a `reading.md` (not in the ledger; some are not matches): `_prune_gate`, `e10_match22_ceramic`, `e10_match4`, `e10_match7`, `e10_match7b`, `e10_match9`, `e4_armed1`, `e4_armed2`, `e4_armed3`, `e4_armed4`, `e4_dry1`, `observe_1`, `observe_rooms_1`, `observe_rooms_2`, `observe_rooms_3`, `powers_20261126`, `powers_20261126b`, `powers_20261126c`, `powers_20261126d`, `practice_20261124_plan`, `practice_20261126a`, `practice_20261126b`, `ui_walk_fix_main_menu`.

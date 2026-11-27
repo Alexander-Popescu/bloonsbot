@@ -78,6 +78,9 @@ class Params:
     #: ticks from a kill's decision to its first send in the forks (live, each sale is clicked and verified, then
     #: the send panel is opened, before the first send)
     KILL_LAG: int = 450
+    #: his answer to a kill in the forks (``react._answer``): one order every this many ticks after his first (a
+    #: player's order: about 0.85 s, live act.jsonl)
+    ANSWER_PACE_TICKS: int = 51
     #: a fork is stepped in chunks of this many ticks
     CHUNK_TICKS: int = 30
     #: the measured spots a new tower of a type is offered at (``react._spots``)

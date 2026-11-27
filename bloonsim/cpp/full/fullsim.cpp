@@ -123,6 +123,7 @@ struct EngineWrite {
 static const char* const PREWARM[] = {
     "CollectIds", "hand", "switch_hand", "launch_mirror",  // [collects] [hand] [hand-launch]
     "HeliPilot",  // fs_weapons.cpp find_weapon_target (spotting through the helicopter)
+    "left",       // [misdir] fs_tasks.cpp field_left (TransferGame)
     "SetCursor","action:UpgradeTower (native spec)", "air", "rotates_to_target", "AircraftSpeed", "parent_type",
     "child_spacing_px", "spawn_modifier_affects:", "ParticleEffect", "collectable_spawned", "collectable_expired",
     "collected", "bank_deposited", "bank_interest", "bank_withdrawn", "value", "tower", "balance", "before", "after",
@@ -142,6 +143,8 @@ static const char* const PREWARM[] = {
     "side1.libc_rand",
     // [package 6+] fs_aircraft.cpp
     "LaunchAircraft", "aircraft:RedeployTower", "launched",
+    // [redeploy] fs_aircraft.cpp (the RedeployTower flight)
+    "can_upgrade", "MonkeyVillage", "BananaFarm", "SuperMonkey",
     // [package 8] fs_match.cpp (Mega Boost's bloon modifier)
     "BloonPower_MegaBoost", "UpgradeBloon",
     // dynamic keys
@@ -1007,6 +1010,24 @@ static bool shadow_guards(const State& s, int S, bool st) {
             return true;
         }))
         return shadow_refuse("COBRA", "an attacker tree with PlayerDamage / BloonAdjustment / BoostReducer");
+    // a Misdirection (TransferGame) of either field moves bloons between the fields: the frozen field would give or
+    // receive one
+    for (int f = 0; f < 2; f++) {
+        if (!s_trees_all(s, f, [](const TaskNode& n) {
+                std::vector<const TaskNode*> st2{&n};
+                while (!st2.empty()) {
+                    const TaskNode* x = st2.back();
+                    st2.pop_back();
+                    if (x->type == TT_TRANSFER_GAME) return false;
+                    for (auto& ch : x->children) st2.push_back(&ch);
+                }
+                return true;
+            }))
+            return shadow_refuse("COBRA", "a tree with TransferGame");
+        for (const std::deque<Task>* q : {&s.sides[(size_t)f].tasks, &s.sides[(size_t)f].pending_tasks})
+            for (auto& k : *q)
+                if (k.kind == TK_TRANSFER) return shadow_refuse("COBRA", "a live TransferGame");
+    }
     // S's send_unlock_reducers (a removed BoostReducer tower gives one back) and owns_monkey_town (do_send's eco)
     // follow S's tower set: frozen in shadow
     if (!st) {
@@ -1144,8 +1165,12 @@ static u64 side_fingerprint(const State& s, int slot) {
         H.u(b.sent[i]); H.u(b.natural[i]); H.u(b.underground[i]); H.u((u64)b.spawn_round[i]); H.u(b.freeplay[i]);
         if (b.ug_hold.any && (size_t)i < b.ug_hold.st.size() && b.ug_hold.st[(size_t)i]) {  // [ug-hold] only when held
             H.tag('U');
-            hf(H, b.ug_hold.v[(size_t)i].hold);
-            H.u(b.ug_hold.v[(size_t)i].flag);
+            H.u(b.ug_hold.v[(size_t)i].gap);
+        }
+        if (b.upgrade_to.any && (size_t)i < b.upgrade_to.st.size() && b.upgrade_to.st[(size_t)i]) {  // [pw-bloon]
+            H.tag('P');
+            H.u((u64)b.upgrade_to.v[(size_t)i].ti);
+            hf(H, b.upgrade_to.v[(size_t)i].health);
         }
         if (b.statuses.any && (size_t)i < b.statuses.st.size() && b.statuses.st[(size_t)i])
             for (auto& si : b.statuses.v[(size_t)i]) {
@@ -1219,6 +1244,7 @@ static u64 side_fingerprint(const State& s, int slot) {
     hf(H, p.global_power_lock); H.u((u64)p.send_unlock_reducers); H.u(p.game_over); hf(H, p.net_tick_timer);
     H.u(p.has_cursor); hf(H, p.cursor_x); hf(H, p.cursor_y);
     for (i64 f : p.mirror_lag) H.u((u64)f);  // [send-mirror]
+    for (auto& e : p.limited) { H.u((u64)e.first); H.u((u64)e.second); }  // [limited]
     H.tag('G');
     const RoundState& g = s.round;
     H.u((u64)g.current); H.u((u64)g.round_seed); H.u((u64)g.round_rng); H.u(g.has_host_completed);
@@ -1558,6 +1584,11 @@ PyMODINIT_FUNC PyInit__cfull(void) {
     // ignore the runtime set), node code 46 (ChangeSubtaskEnabled) with x3 "to_enable" / "to_disable"
     // 21: [pwf] the spawner pack carries the self queue (4 items); [ug-hold] the bloons pack carries ug_hold (28 items)
     // 23: [portP7] the tower modifier task pack carries persists (32 items), TowerModifier nodes "persists"
-    PyModule_AddIntConstant(m, "ABI", 23);
+    // 24: [redeploy] the side pack's mask modifiers, the AirState pack's redeploy tuple
+    // 25: the "transfer_game" live tuple (TransferState) and node code 55 (TransferGame, "tg_cd") run natively
+    // 26: [limited] the player pack carries PlayerState.limited (20 items), PlayerView.limited_towers
+    // 27: [pw-bloon] the bloons pack carries upgrade_to (29 items)
+    // 28: [ug-hold] ug_hold values are the inherited gap flag (a bool), the route tuple carries gaps / ug_raw (14 items)
+    PyModule_AddIntConstant(m, "ABI", 28);
     return m;
 }

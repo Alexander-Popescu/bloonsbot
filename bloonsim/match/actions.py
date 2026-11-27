@@ -73,6 +73,8 @@ class TowerCommand:
     tower_id: int
     command: str
     args: tuple[Any, ...] = ()
+    #: [redeploy] ``redeploy x y``: the tower the Chinook picks up (engine.subtowers.tower_command)
+    target_tower_id: int | None = field(default=None, metadata={"digest": "unless_default"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +127,9 @@ class HoverCollect:
 
     x: float
     y: float
+    #: [exact] False: a cursor sample with no new pull (only the running pulls follow it): the trace derivation's
+    #: pull-end samples (bottomless_pit trace 014307 t10200)
+    claim: bool = field(default=True, metadata={"digest": "unless_default"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +227,13 @@ class SetLives:
 
 
 @dataclass(frozen=True, slots=True)
+class GameOver:
+    """[client] A mirror field only: the opponent's client ended the match (his lives reached 0 there, or he left) and
+    its message set the game over on ours (frame ``over2``): the acting (mirror) player loses at once. Its mirror lives
+    need not be 0 (bottomless_pit trace 014307: mirror lives 5 at t13044, ``over2`` at t13045)."""
+
+
+@dataclass(frozen=True, slots=True)
 class SetCash:
     """[spectator] A mirror field only (``MatchConfig.spectator``, or [client] the other field of
     ``MatchConfig.local_slot``): the acting player's (mirror) cash, and income when given, are set to
@@ -255,12 +267,12 @@ REMOVE_BLOON_TOL = 0.5
 Action = Union[PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility, TowerCommand,
                SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank, SandboxSpawn, SandboxStartRound,
                SetCursor, HostStartRound, HostRoundScheduled, SetLives, SetCash, RemoveBloon, CollectIds,
-               OpponentRoundComplete]
+               OpponentRoundComplete, GameOver]
 
 ACTION_TYPES: tuple[type, ...] = (PlaceTower, UpgradeTower, SellTower, SetTargeting, SetAimPoint, UseAbility,
                                   TowerCommand, SendBloons, ActivatePower, CollectAt, HoverCollect, WithdrawBank,
                                   SandboxSpawn, SandboxStartRound, SetCursor, HostStartRound, HostRoundScheduled,
-                                  SetLives, SetCash, RemoveBloon, CollectIds, OpponentRoundComplete)
+                                  SetLives, SetCash, RemoveBloon, CollectIds, OpponentRoundComplete, GameOver)
 
 
 class RejectReason(enum.Enum):
@@ -288,6 +300,7 @@ class RejectReason(enum.Enum):
     UNSUPPORTED = "unsupported"  # recognized but not implemented yet
     UNKNOWN_SEND = "unknown_send"  # bloonset name not in GameData.sends  # [WS5]
     INVALID_ARGUMENT = "invalid_argument"  # malformed action (path index, past tick, ...)  # [WS5]
+    LIMITED_TOWER = "limited_tower"  # [limited] no placement of a LimitedAmount tower left (PlayerState.limited)
 
 
 @dataclass(frozen=True, slots=True)

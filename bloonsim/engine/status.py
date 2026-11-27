@@ -169,6 +169,11 @@ BF_LOCKED = 0x1
 BF_INACTIVE = 0x2
 #: CBloon +0x2fa set: no movement this tick (shredding, MoveOnCurve).
 BF_NOMOVE = 0x4
+#: The Piercing bit of the bloon's immunity mask +0x2a0 set by an Ice-class status: CIceStatusEffect::Apply
+#: @0x1001daffa saves the bit (+0x1b9) and sets it; Remove @0x1001db20a clears it unless the saved bit was set. So the
+#: bit is set while the status that found it clear is on the bloon: BF_PIERCE_ICE / BF_PIERCE_ABSZERO name that one.
+BF_PIERCE_ICE = 0x8
+BF_PIERCE_ABSZERO = 0x10
 #: CShredBloon::Apply removes these statuses first (mask 0xC000031: Ice, MoveToPath, TempestTornado, VacStatus,
 #: BloonChipperSuck).
 _SHRED_CLEARS = 0xC000031
@@ -335,7 +340,7 @@ def tick_statuses(side: "SideState", gd: "GameData", ctx: "StepContext", row: in
     fl = b.engine_flags.get(bid, 0) if b.engine_flags else 0
     if fl & BF_NOMOVE:
         stop = True
-    extra = DAMAGE_TYPE_FLAGS[FREEZE_EXTRA_IMMUNITY] if (_ICE in sts or _ABSZERO in sts) else 0
+    extra = _ice_piercing(fl, sts)
     if not sts:
         b.statuses.pop(bid, None)
     if not scales and not stop and not extra:
@@ -391,17 +396,23 @@ def regrow_rate(side: "SideState", row: int, high_bits: int | None = None) -> fl
     return 1.0
 
 
-def extra_immunity(side: "SideState", bloon_id: int) -> int:
-    """Status-granted immunity bits (Freeze -> Piercing) for ``engine.damage.immunity_mask`` (WS3)."""
-    sts = side.bloons.statuses.get(bloon_id)
-    if sts and (_ICE in sts or _ABSZERO in sts):
+def _ice_piercing(fl: int, sts: Mapping[int, Any] | None) -> int:
+    """The Piercing bit an Ice-class status set in +0x2a0 (:data:`BF_PIERCE_ICE`), while that status is on."""
+    if sts and ((fl & BF_PIERCE_ICE and _ICE in sts) or (fl & BF_PIERCE_ABSZERO and _ABSZERO in sts)):
         return DAMAGE_TYPE_FLAGS[FREEZE_EXTRA_IMMUNITY]
     return 0
 
 
+def extra_immunity(side: "SideState", bloon_id: int) -> int:
+    """Status-granted immunity bits (Freeze -> Piercing) for ``engine.damage.immunity_mask`` (WS3)."""
+    return _ice_piercing(bloon_flags(side, bloon_id), side.bloons.statuses.get(bloon_id))
+
+
 def is_frozen(side: "SideState", bloon_id: int) -> bool:
+    """``CProjectile::TaskCanDamageBloon`` @0x10041ab04's frozen test: the status mask +0x290 & 1 (an Ice status;
+    AbsoluteZero's type is 0x20000)."""
     sts = side.bloons.statuses.get(bloon_id)
-    return bool(sts) and (_ICE in sts or _ABSZERO in sts)
+    return bool(sts) and _ICE in sts
 
 
 #: [seg-a] CONFIRMED: status classes whose ``GetType`` (the key of the bloon's status map, one effect per type) is not
@@ -1063,6 +1074,11 @@ def _run_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, 
         set_bloon_flags(side, int(side.bloons.id[row]), on=BF_INACTIVE | BF_NOMOVE)
     elif st.bit in _WEAPON_STATUS_SLOT:
         _wse_apply(side, gd, ctx, row, st)
+    elif st.bit == _ICE or st.bit == _ABSZERO:
+        # CIceStatusEffect::Apply @0x1001daffa: +0x1b9 = the Piercing bit of +0x2a0, then the bit set
+        bid = int(side.bloons.id[row])
+        if not bloon_flags(side, bid) & (BF_PIERCE_ICE | BF_PIERCE_ABSZERO):
+            set_bloon_flags(side, bid, on=BF_PIERCE_ICE if st.bit == _ICE else BF_PIERCE_ABSZERO)
     elif st.bit == _FLARE_TYPE:
         # [seg-a] CONFIRMED CSignalFlareStatusEffect::Apply @0x1001f265c: RemoveStatusEffect(0x800 Camo);
         # CFoamStatusEffect::Apply @0x1001bd29c: RemoveStatusEffect(0x800 Camo) then (0x400 Regen). Camo / Regen are
@@ -1091,8 +1107,10 @@ def _run_remove(side: "SideState", gd: "GameData", ctx: "StepContext", row: int,
     elif bit in _WEAPON_STATUS_SLOT:
         _wse_remove(side, gd, ctx, row, st)
     elif bit == _ICE or bit == _ABSZERO:
-        # [tv2-ice] CIceStatusEffect::Remove @0x1001db232-0x1001db27f: a ViralFrost effect on the bloon is marked
+        # CIceStatusEffect::Remove @0x1001db20a: the Piercing bit cleared unless its Apply found it set
+        # [tv2-ice] @0x1001db232-0x1001db27f: a ViralFrost effect on the bloon is marked
         # expired (real trace wattle_resorts tick 11727: bloon 138 loses ViralFrost the tick its freeze ends)
+        set_bloon_flags(side, int(side.bloons.id[row]), off=BF_PIERCE_ICE if bit == _ICE else BF_PIERCE_ABSZERO)
         vir = (side.bloons.statuses.get(int(side.bloons.id[row])) or {}).get(_VIRAL)
         if vir is not None:
             vir.params["wse"]["expired"] = True
@@ -1260,15 +1278,19 @@ def _shred_process(side: "SideState", gd: "GameData", ctx: "StepContext", row: i
 
 
 def _add_multilayer(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:
-    """``new CMultiLayerDamageEffect(false, 0, true)`` added before the shred damage (ShredsMultipleLayers). WS2's
-    pop spends ``-health`` as the overflow. Flag +0x74: ``UnknownsConfig.shred_multilayer_flag74``."""
+    """``new CMultiLayerDamageEffect(false, 0, true)`` added before the shred damage (ShredsMultipleLayers,
+    ``CShredBloon::Process`` @0x1001be28a). WS2's pop spends ``-health`` as the overflow. Flag +0x74:
+    ``UnknownsConfig.shred_multilayer_flag74``. ``CBloon::AddStatusEffect`` @0x100172b26 runs its Apply
+    (@0x1001e92aa: health >= 0 before the damage, remaining 0 -> expired at once): a pop in this tick still sees it (the
+    mask bit), the bloon's next CBloon::Process erases it (bit 12, walked before ShredBloon's bit 23). In_ruins trace
+    014836 t27465: the shredded Ceramic lists MultiLayerDamage for that one frame."""
     bid = int(side.bloons.id[row])
     bit = STATUS_FLAGS["MultiLayerDamage"]
     type_name = _bloon_type_name(gd, side, row)
     if "MultiLayerDamage" in gd.bloons[type_name].status_immunity:
         return
-    inst = StatusInstance(bit=bit, remaining=-1.0, layers_left=1, source_tower=st.source_tower,
-                          source_player=st.source_player, permanent=True,
+    inst = StatusInstance(bit=bit, remaining=0.0, layers_left=1, source_tower=st.source_tower,
+                          source_player=st.source_player, duration=0.0,
                           params={"flag_0x74": bool(ctx.unknowns.shred_multilayer_flag74)})  # CONFIRMED False
     _add_instance(side, bid, inst, allow_override=False)
 
@@ -1318,7 +1340,7 @@ def _gone_tower(gd: "GameData | None", tower: Any) -> GoneTower:
             pr = 0.0
     ws = [w for w in getattr(tower, "weapons", ()) if w is not None]
     return GoneTower(id=tower.id, x=f32(tower.x), y=f32(tower.y), rng_state=int(tower.rng_state),
-                     rotation_deg=float(tower.flags.get("rotation_deg", 0.0)), placement_radius=pr,
+                     rotation_deg=_game_rotation(tower), placement_radius=pr,
                      last_weapon_timer=float(ws[-1].timer) if ws else 0.0)
 
 
@@ -1412,7 +1434,7 @@ def _mtp_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, 
     """``CMoveToPathStatusEffect::Apply`` @0x1001e26da: first time, ``SelectTargetLocation`` @0x1001e2754 (one
     user-tower RNG step: distance = f32(lerp(min, max, u) * distance), written at once; target = the path position
     there; dir = normalize(target - pos)) and RemoveStatusEffect(Ice | Glue | Stun); then SetXY(pos)."""
-    from bloonsim.engine.bloons import field_routes
+    from bloonsim.engine.bloons import field_routes, hold_move_gap
 
     b = side.bloons
     p = st.params
@@ -1427,6 +1449,7 @@ def _mtp_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, 
             lo, hi = p["range"]
             f = _lerp(lo, hi, u)
             nd = f32(f * float(b.distance[row]))
+            hold_move_gap(side, gd, ctx, row)
             b.distance[row] = nd
             route = field_routes(side, gd, ctx)[int(b.route[row])]
             tx, ty = route.position_at(nd)
@@ -1623,8 +1646,18 @@ def _curve_copy(st: StatusInstance) -> StatusInstance:
     return new
 
 
+def _game_rotation(tower: Any) -> float:
+    """The game's CBaseTower rotation (+0xbc): ``flags["rot_game"]`` (RadToDeg(atan2 wrapped to [0, 2pi)) + 90, so
+    in [90, 450), as ``CWeapon::RotateToFaceTarget`` @0x10036cee6 and SetManualTargetPosition write it); an aircraft
+    keeps the game value in ``rotation_deg`` (``aircraft.set_rotation``)."""
+    fl = tower.flags
+    if getattr(tower, "kind", "tower") != "aircraft" and "rot_game" in fl:
+        return f32(float(fl["rot_game"]))
+    return f32(float(fl.get("rotation_deg", 0.0)))
+
+
 def _tower_rotation_deg(ctx: "StepContext", tower: Any) -> float:
-    """CBaseTower rotation (+0xbc, degrees, 0 = up, clockwise) as set by ``CWeapon::RotateToFaceTarget``
+    """CBaseTower rotation (+0xbc, degrees) as set by ``CWeapon::RotateToFaceTarget``
     (``UnknownsConfig.move_on_curve_tower_rotation``)."""
     import math
 
@@ -1632,7 +1665,8 @@ def _tower_rotation_deg(ctx: "StepContext", tower: Any) -> float:
         return f32(tower.rotation_deg)
     mode = ctx.unknowns.move_on_curve_tower_rotation
     if mode == "face_target":  # [WS9] CONFIRMED: CBaseTower+0xbc as written by CWeapon::RotateToFaceTarget
-        return f32(float(tower.flags.get("rotation_deg", 0.0)))
+        # the game's value (mine trace 035532 t12798: Bloonchipper +0xbc read by the release curve)
+        return _game_rotation(tower)
     if mode != "weapon_aim":
         ctx.report_unknown("move_on_curve_tower_rotation", mode)
     ws = next((w for w in tower.weapons if w is not None), None)
@@ -1647,7 +1681,7 @@ def _curve_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
     placed at curve(elapsed / 0.8) and stops (+0x2fa)."""
     import math
 
-    from bloonsim.engine.bloons import field_routes
+    from bloonsim.engine.bloons import field_routes, hold_move_gap
     from bloonsim.rng import minstd_next
 
     b = side.bloons
@@ -1662,6 +1696,7 @@ def _curve_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         _remove_mask(side, gd, ctx, row, _SUCK)
         route = field_routes(side, gd, ctx)[int(b.route[row])]
         ex, ey = route.position_at(nd)
+        hold_move_gap(side, gd, ctx, row)
         b.distance[row] = nd
         tower.rng_state = minstd_next(tower.rng_state)
         u1 = f32(f32(float(tower.rng_state)) * _TWO_M31)
@@ -1670,15 +1705,22 @@ def _curve_apply(side: "SideState", gd: "GameData", ctx: "StepContext", row: int
         u2 = f32(f32(float(tower.rng_state)) * _TWO_M31)
         a = f32(f32(-40.0) + f32(f32(80.0) * u2))
         rot = _tower_rotation_deg(ctx, tower)
-        ang1 = math.radians(f32(f32(f32(rot + 180.0) - 90.0) + a))
-        ang2 = math.radians(f32(f32(180.0 + rot) - 90.0))
+        # [exact] 0x100186293-0x1001863a0: MATHS::DegToRad (f32(f32(d * pi) / 180)) of the float32 angles, MATHS::cosf
+        # / sinf, (cos, sin) * r + the tower's world position (GetXYConcat) in float32; the curve lives in world
+        # coordinates (the end point is CPath::Move's world position) and the bloon's local position is world - origin
+        from bloonsim.engine.aircraft import _deg_to_rad
+        from bloonsim.engine.targeting import field_origin
+
+        ox, oy = field_origin(side)
+        ang1 = _deg_to_rad(f32(f32(f32(rot + 180.0) - 90.0) + a))
+        ang2 = _deg_to_rad(f32(f32(rot + 180.0) - 90.0))
         rad1 = f32(math.sqrt(f32(f32(r1 * r1) + 25.0)))
-        tx, ty = f32(tower.x), f32(tower.y)
-        p0 = (f32(tx + f32(30.0 * f32(math.cos(ang2)))), f32(ty + f32(30.0 * f32(math.sin(ang2)))))
-        p1 = (f32(tx + f32(rad1 * f32(math.cos(ang1)))), f32(ty + f32(rad1 * f32(math.sin(ang1)))))
-        end = (f32(ex), f32(ey))
+        tx, ty = f32(f32(tower.x) + ox), f32(f32(tower.y) + oy)
+        p0 = (f32(f32(f32(math.cos(ang2)) * 30.0) + tx), f32(f32(f32(math.sin(ang2)) * 30.0) + ty))
+        p1 = (f32(f32(f32(math.cos(ang1)) * rad1) + tx), f32(f32(f32(math.sin(ang1)) * rad1) + ty))
+        end = (f32(f32(ex) + ox), f32(f32(ey) + oy))
         p["curve"] = (p0, p1, end, end)
-        b.x[row], b.y[row] = curve_point(p["curve"], f32(p["elapsed"] / _CURVE_DURATION))
+        b.x[row], b.y[row] = _curve_local(side, p, f32(p["elapsed"] / _CURVE_DURATION))
     set_bloon_flags(side, bid, on=BF_NOMOVE)
 
 
@@ -1692,8 +1734,18 @@ def _curve_process(side: "SideState", gd: "GameData", ctx: "StepContext", row: i
         p["expired"] = True
     if p["curve"] is not None:
         b = side.bloons
-        b.x[row], b.y[row] = curve_point(p["curve"], f32(p["elapsed"] / _CURVE_DURATION))
+        b.x[row], b.y[row] = _curve_local(side, p, f32(p["elapsed"] / _CURVE_DURATION))
     return bool(p["expired"])
+
+
+def _curve_local(side: "SideState", p: dict[str, Any], t: float) -> tuple[float, float]:
+    """The curve point at ``t`` (the curve is in world coordinates) as the bloon's side-local position
+    (world - field origin, exact)."""
+    from bloonsim.engine.targeting import field_origin
+
+    x, y = curve_point(p["curve"], t)
+    ox, oy = field_origin(side)
+    return f32(x - ox), f32(y - oy)
 
 
 def _curve_remove(side: "SideState", gd: "GameData", ctx: "StepContext", row: int, st: StatusInstance) -> None:

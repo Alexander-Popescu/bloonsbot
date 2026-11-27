@@ -232,6 +232,8 @@ void pw_attach_round_duration(Ctx& c, Side& side, i64 modifier_task, const TCtx&
 double pw_send_cost_mult(const Side& side, const Rules& r, bool camo, bool regrow, bool moab);
 double pw_send_eco(const Side& side, double eco);
 // engine.tasks.powers_bloon.apply_at_spawn (the CBloonManager::Add modifier loop): returns the (possibly upgraded)
-// type index; *health and *statuses updated, the modifiers' persists used up
+// type index; *health and *statuses updated, the modifiers' persists used up; rank_up false: no rank increase (a
+// Misdirected bloon's Add)
 struct StatusInst;
-int pw_apply_at_spawn(Ctx& c, Side& side, int ti, bool sent, double* health, std::vector<StatusInst>* statuses);
+int pw_apply_at_spawn(Ctx& c, Side& side, int ti, bool sent, double* health, std::vector<StatusInst>* statuses,
+                      bool rank_up = true);

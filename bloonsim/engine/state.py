@@ -99,3 +99,25 @@ class SideState:
     #: change the future, so they are digested, but only when non-empty: a default state's digest is unchanged.
     target_exclude_types: tuple[str, ...] = field(default=(), metadata={"digest": "unless_default"})
     damage_exclude_types: tuple[str, ...] = field(default=(), metadata={"digest": "unless_default"})
+    #: [redeploy] CMap+0x60 CMapMask modifier list (AddMaskModifier / RemoveMaskModifier): the RedeployTower drop
+    #: areas (``data.mask`` modifier tuples, list order), consulted by every placement mask test of this field
+    mask_mods: tuple[tuple, ...] = field(default=(), metadata={"digest": "unless_default"})
+
+    def __setstate__(self, state: Any) -> None:
+        """Unpickle / copy (a slotted object's state is ``(None, {slot: value})``); a state pickled before a field was
+        added (e.g. [redeploy] ``mask_mods``: the bench snapshot cache) gets that field's default."""
+        from dataclasses import MISSING, fields
+
+        if isinstance(state, tuple) and len(state) == 2:
+            vals = dict(state[0] or {})
+            vals.update(state[1] or {})
+        else:
+            vals = dict(state)
+        for f in fields(self):
+            if f.name in vals:
+                v = vals[f.name]
+            elif f.default_factory is not MISSING:  # type: ignore[misc]
+                v = f.default_factory()  # type: ignore[misc]
+            else:
+                v = f.default
+            object.__setattr__(self, f.name, v)

@@ -29,6 +29,11 @@
                                                          start weights W; a state of another signature is refused;
                                                          checks on 5 of the gate maps; --bot: only the 40 games
                                                          against today's bot (the 10 gate maps x 4 cells)
+    tools/net.py freeze [--allow-open "N,M"]             the freeze (net_lib.freeze): refused with uncommitted changes
+                                                         in the files training depends on, or precheck rows open that
+                                                         --allow-open does not name exactly
+collect, train, gate and selfplay refuse to start unless the freeze holds; --no-freeze: a check run (at most 20
+games, 2 minutes), its output signed unusable for training.
 """
 
 from __future__ import annotations
@@ -628,7 +633,10 @@ def mapsum() -> None:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/net.py")
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
-                                    "deaths", "ppotoy", "selfplay"))
+                                    "deaths", "ppotoy", "selfplay", "freeze"))
+    ap.add_argument("--allow-open", default="", help="freeze: the precheck rows left open on purpose, e.g. \"7,8\"")
+    ap.add_argument("--no-freeze", action="store_true", help="collect / train / gate / selfplay: a check run (at most "
+                                                             "20 games, 2 minutes), its output unusable for training")
     ap.add_argument("--other", action="store_true", help="gate: 10 other maps")
     ap.add_argument("--maps", action="store_true", help="layout: spots and the track power's point on every plan map")
     ap.add_argument("--run", default=None, help="selfplay: the run's name (game_data/net/runs/NAME)")
@@ -654,6 +662,13 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     if a.weights is not None:
         a.weights = str(OUT / a.weights)
+    from net_lib import freeze as F
+
+    if a.cmd == "freeze":
+        F.make(a.allow_open)
+        return 0
+    if a.cmd in ("collect", "train", "gate", "selfplay"):
+        F.require(a.no_freeze, a.minutes, len(range(a.start, a.games or 5000)) if a.cmd == "collect" else None)
     if a.cmd == "layout":
         maps_table() if a.maps else layout(a.weights)
     elif a.cmd == "toy":

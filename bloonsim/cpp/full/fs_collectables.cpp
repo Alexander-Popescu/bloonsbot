@@ -310,7 +310,7 @@ static Task make_hover(Ctx& c, i64 player, i64 target, double cx, double cy) {
     return task;
 }
 
-bool col_hover_collect(Ctx& c, i64 player, double x, double y) {
+bool col_hover_collect(Ctx& c, i64 player, double x, double y, bool claim) {
     Side& side = c.s.sides[(size_t)player];
     double px = f32(x), py = f32(y);
     for (auto* dq : {&side.tasks, &side.pending_tasks})
@@ -319,6 +319,7 @@ bool col_hover_collect(Ctx& c, i64 player, double x, double y) {
                 t.c->cx = px;
                 t.c->cy = py;
             }
+    if (!claim) return false;
     double r2 = f32(f32(HOVER_CLAIM_RANGE) * f32(HOVER_CLAIM_RANGE));
     for (size_t i = 0; i < side.tasks.size(); i++) {
         Task& t = side.tasks[i];

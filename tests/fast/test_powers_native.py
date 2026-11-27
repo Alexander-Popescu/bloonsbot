@@ -519,9 +519,11 @@ def test_bloon_power_effects(gd, cfull, nset, name):
         if i % 3 == 2:
             assert r.digest() == m.digest(), m.tick
     assert r.python_ticks == 0
-    want = {STATUS_FLAGS["BloonSpeedBoost"], STATUS_FLAGS["BloonSpeedBoostEffect"], "filter", "natural", "interval"}
+    want = {STATUS_FLAGS["BloonSpeedBoost"], STATUS_FLAGS["BloonSpeedBoostEffect"], "natural", "interval"}
     if name == "power_bloon":
-        want |= {STATUS_FLAGS["MOABSpeedBoostEffect"], "persists0", "empty_hist"}
+        # (power_bloon2 shows no filtered status at the sampled ticks since the rank-up runs the tick after the spawn,
+        # engine.bloons.BloonTable.upgrade_to)
+        want |= {STATUS_FLAGS["MOABSpeedBoostEffect"], "persists0", "empty_hist", "filter"}
     assert want <= seen, want - seen
 
 

@@ -359,7 +359,8 @@ static void mega_plan(const Data& d, const Side& side, const PowSpec& ps, i64 se
         state = minstd_next(state);
         i64 fallback = state & 1;
         const TowerDefA* td = d.act.tower(t.type_name);
-        if (mega_path(t, ps.mega_rule, 0) == -1 || !td || td->combos.empty()) continue;  // _can_upgrade_flag
+        // _can_upgrade_flag (+0x146; 0 on a CreateTower tower; a RedeployTower flight's flags["can_upgrade"])
+        if (mega_path(t, ps.mega_rule, 0) == -1 || !td || !air_can_upgrade_flag(d, t)) continue;
         i64 path = mega_path(t, ps.mega_rule, fallback);
         if (path == -1) continue;
         i64 lv[2] = {mega_level(t, 0), mega_level(t, 1)};
@@ -492,7 +493,7 @@ static bool placement_ok(Ctx& c, Side& side, const PowSpec& ps, double x, double
     if (!ps.has_fp) return false;
     const MaskData* m = c.d.act.mask(side.map_name, side.map_side);
     if (!m) return false;
-    if (!mask_allows(*m, ps.fp, x, y) && !(ps.fp.on_path && near_route(*m, x, y))) return false;
+    if (!mask_allows(*m, ps.fp, x, y, side.mask_mods) && !(ps.fp.on_path && near_route(*m, x, y))) return false;
     const TowerDefA* td = c.d.act.tower(ps.tower_type);
     if (!td) return false;
     bool has_block = false;
@@ -857,6 +858,17 @@ static void profile_terminate(Ctx& c, Side& side, Task& task) {
     if (!task.alive) return;
     task.alive = false;
     const PwTask& s = *task.pw;
+    if (s.task_type == KP::AddCashMult || s.task_type == KP::UITowerCostMult) {
+        // RemoveFromVector(..., true) @0x100247d19 (RemoveMoneyMult / CRemoveUITowerMultEvent): every entry equal to
+        // the multiplier goes, so an alive task with the same multiplier loses its entries in this task's vectors
+        auto strip = [&](std::deque<Task>& v) {
+            for (auto& u : v)
+                if (u.kind == TK_PW_PROFILE && u.alive && u.pw->task_type == s.task_type && u.pw->multiplier == s.multiplier)
+                    u.pw->source_mask &= ~s.source_mask;
+        };
+        strip(side.tasks);
+        strip(side.pending_tasks);
+    }
     Dict data;
     data.push_back(KV{K::power, Val::st(s.power)});
     data.push_back(KV{KP::task, Val::in(s.id)});
@@ -917,6 +929,7 @@ bool pw_place_gate(Ctx& c, const PendingAction& a, int player, double base, Acti
     bool any = false;
     double mult = 1.0;
     each_profile(c.s.sides[(size_t)player], KP::UITowerCostMult, [&](const PwTask& t) {
+        if (!t.source_mask) return;  // its entry was removed with an equal one (profile_terminate)
         any = true;
         mult = f32(mult * t.multiplier);
     });
@@ -1538,7 +1551,8 @@ static const SmCache& sm_cache(const Data& d, SpawnModifier& m) {
     return *m.cache;
 }
 
-int pw_apply_at_spawn(Ctx& c, Side& side, int ti, bool sent, double* health, std::vector<StatusInst>* statuses) {
+int pw_apply_at_spawn(Ctx& c, Side& side, int ti, bool sent, double* health, std::vector<StatusInst>* statuses,
+                      bool rank_up) {
     const Data& d = c.d;
     int orig = ti, cur = ti;
     auto have = [&](u64 bit) {
@@ -1555,7 +1569,7 @@ int pw_apply_at_spawn(Ctx& c, Side& side, int ti, bool sent, double* health, std
             if (m.persists <= 0) continue;
             m.persists -= 1;
         }
-        if (cc.upgrade > 0) cur = rank_increase(d, cur, cc.upgrade, cc.upgrade_max);
+        if (cc.upgrade > 0 && rank_up) cur = rank_increase(d, cur, cc.upgrade, cc.upgrade_max);
         if (m.health_multiplier != 1.0) *health = f32(*health * f32(m.health_multiplier));
         i64 layers = m.affects_children ? -1 : 1;
         double rem = f32(m.remaining);

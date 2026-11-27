@@ -84,17 +84,20 @@ def _trunc(v: float) -> int:
 
 def _circle_region(m: Mask, cx: float, cy: float, r: float) -> np.ndarray | None:
     """Values of the pixels examined by CMapMask::{Hit,Contain}Test(CVec2, r), or None when the bounding box
-    leaves the mask (both tests then return False). Same arithmetic as decode_mask._circle_pixels."""
-    tx, ty = float(_trunc(cx)), float(_trunc(cy))
-    x0, y0 = _trunc(tx - r), _trunc(ty - r)
+    leaves the mask (both tests then return False). @0x10022ab68 / @0x10022a722, all float32: box from the truncated
+    centre, a pixel is in when f32(f32(dx^2) + f32(dy^2)) <= f32(r^2) with d from the untruncated centre."""
+    F = np.float32
+    fx, fy, fr = F(cx), F(cy), F(r)
+    tx, ty = F(_trunc(fx)), F(_trunc(fy))
+    x0, y0 = _trunc(F(tx - fr)), _trunc(F(ty - fr))
     if x0 < 0 or y0 < 0:
         return None
-    x1, y1 = _trunc(r + tx), _trunc(r + ty)
+    x1, y1 = _trunc(F(fr + tx)), _trunc(F(fr + ty))
     if x1 >= m.width or y1 >= m.height:
         return None
-    xs = np.arange(x0, x1 + 1, dtype=np.float64)
-    ys = np.arange(y0, y1 + 1, dtype=np.float64)
-    inside = ((xs - cx) ** 2)[None, :] + ((ys - cy) ** 2)[:, None] <= r * r
+    dx = np.arange(x0, x1 + 1, dtype=F) - fx
+    dy = np.arange(y0, y1 + 1, dtype=F) - fy
+    inside = (dx * dx)[None, :] + (dy * dy)[:, None] <= fr * fr
     return m.px[y0:y1 + 1, x0:x1 + 1][inside]
 
 
@@ -116,6 +119,109 @@ def _contain(vals: np.ndarray | None, bits: int) -> bool:
     return vals is not None and bool(np.all(vals & bits))
 
 
+# ---- map mask modifiers (CMapMaskModifier: the RedeployTower drop areas, engine.aircraft) ----------------------------
+# A modifier is ("circle", cx, cy, r, flags) (CCircleMapMaskModifier ctor @0x10022b23a: centre +0x8, flags +0x10,
+# radius +0x30) or ("area", cx, cy, w, h, flags) (CAreaMapMaskModifier ctor @0x10022b4d8: size +0x30 / +0x34), in the
+# side frame, in CMapMask's list order (AddModifier @0x10022a412 appends, RemoveModifier @0x10022b01a erases).
+
+def _in_rect(px: float, py: float, r: tuple[float, float, float, float]) -> bool:
+    """PointWithinRect @0x100853130 (rect = x0, x1, y0, y1; strict)."""
+    return px > r[0] and r[1] > px and py > r[2] and r[3] > py
+
+
+def _edges_cross(r: tuple[float, float, float, float], c: tuple[float, float], rad: float) -> bool:
+    """The four LineCircleIntersection(segment) calls of the HitTests: top, left, right, bottom edge."""
+    x0, x1, y0, y1 = r
+    return any(segment_circle_intersects(p, q, c, rad) for p, q in (((x0, y0), (x1, y0)), ((x0, y0), (x0, y1)),
+                                                                     ((x1, y0), (x1, y1)), ((x0, y1), (x1, y1))))
+
+
+def _area_rect(m: tuple) -> tuple[float, float, float, float]:
+    """CAreaMapMaskModifier::HitTest(CVec2, r) @0x10022b78e: x0 = cx - w * 0.5, y0 = cy - 0.5 * h, x1 = x0 + w,
+    y1 = y0 + h (float32)."""
+    _, cx, cy, w, h, _f_ = m
+    x0, y0 = _f(cx - _f(w * 0.5)), _f(cy - _f(0.5 * h))
+    return x0, _f(x0 + w), y0, _f(y0 + h)
+
+
+def _sq(v: float) -> float:
+    return _f(v * v)
+
+
+def mod_hit(m: tuple, shape: tuple) -> bool:
+    """The modifier's HitTest against a placement shape (("circle", x, y, r) or ("rect", x0, x1, y0, y1)):
+    CCircleMapMaskModifier @0x10022b4a4 (circle: (r + R)^2 >= d^2) / @0x10022b324 (rect: centre inside or an edge
+    crosses the circle); CAreaMapMaskModifier @0x10022b78e (circle: its centre inside or an edge crosses) /
+    @0x10022b69a (rect: |centre difference| <= half sums on both axes)."""
+    if m[0] == "circle":
+        _, cx, cy, rad, _fl = m
+        if shape[0] == "circle":
+            _, x, y, r = shape
+            return _sq(_f(r + rad)) >= _f(_sq(_f(x - cx)) + _sq(_f(y - cy)))
+        rect = shape[1:]
+        return _in_rect(cx, cy, rect) or _edges_cross(rect, (cx, cy), rad)
+    _, cx, cy, w, h, _fl = m
+    if shape[0] == "circle":
+        _, x, y, r = shape
+        ar = _area_rect(m)
+        return _in_rect(x, y, ar) or _edges_cross(ar, (x, y), r)
+    _, x0, x1, y0, y1 = shape
+    if abs(_f(_f(_f(x0 + x1) * 0.5) - cx)) > _f(_f(_f(x1 - x0) * 0.5) + _f(w * 0.5)):
+        return False
+    return abs(_f(_f(_f(y0 + y1) * 0.5) - cy)) <= _f(_f(h * 0.5) + _f(_f(y1 - y0) * 0.5))
+
+
+def mod_contain(m: tuple, shape: tuple) -> bool:
+    """The modifier's ContainTest: CCircleMapMaskModifier @0x10022b2e2 (circle: r <= R and (R - r)^2 >= d^2) /
+    @0x10022b268 (rect: every corner within R^2); CAreaMapMaskModifier @0x10022b5e8 (circle: r <= both half sizes,
+    |dx| <= w/2 - r, |dy| <= h/2 - r) / @0x10022b508 (rect: not larger, |centre difference| <= half size
+    differences)."""
+    if m[0] == "circle":
+        _, cx, cy, rad, _fl = m
+        if shape[0] == "circle":
+            _, x, y, r = shape
+            return r <= rad and _sq(_f(rad - r)) >= _f(_sq(_f(x - cx)) + _sq(_f(y - cy)))
+        _, x0, x1, y0, y1 = shape
+        r2 = _sq(rad)
+        ax, bx, ay, by = _sq(_f(x0 - cx)), _sq(_f(x1 - cx)), _sq(_f(y0 - cy)), _sq(_f(y1 - cy))
+        return not (r2 < _f(ax + ay) or r2 < _f(ax + by) or r2 < _f(ay + bx) or r2 < _f(bx + by))
+    _, cx, cy, w, h, _fl = m
+    hw, hh = _f(w * 0.5), _f(0.5 * h)
+    if shape[0] == "circle":
+        _, x, y, r = shape
+        if not (r <= hw and r <= hh):
+            return False
+        return abs(_f(x - cx)) <= _f(hw - r) and abs(_f(y - cy)) <= _f(hh - r)
+    _, x0, x1, y0, y1 = shape
+    rw, rh = _f(_f(x1 - x0) * 0.5), _f(_f(y1 - y0) * 0.5)
+    if hw < rw or hh < rh:
+        return False
+    return abs(_f(_f(_f(x0 + x1) * 0.5) - cx)) <= _f(hw - rw) and abs(_f(_f(_f(y0 + y1) * 0.5) - cy)) <= _f(hh - rh)
+
+
+def _mods_decide(mods: tuple, bits: int, shape: tuple, hit: bool) -> bool | None:
+    """CMapMask::HitTestModifiers @0x10022ace4 (``hit``) / ContainTestModifiers @0x10022a89c: per modifier in order,
+    one with ``bits`` among its flags that hits (contains) -> True; then one that contains (hits) the shape, whatever
+    its flags -> False (the pixels are not read); none -> None (the pixels decide)."""
+    for m in mods:
+        if m[-1] & bits and (mod_hit(m, shape) if hit else mod_contain(m, shape)):
+            return True
+        if mod_contain(m, shape) if hit else mod_hit(m, shape):
+            return False
+    return None
+
+
+def _test(vals: np.ndarray | None, bits: int, mods: tuple, shape: tuple, hit: bool) -> bool:
+    """CMapMask::HitTest @0x10022ab68 / @0x10022a95e (``hit``) and ContainTest @0x10022a722 / @0x10022a524: False
+    when the box leaves the mask, then the modifiers, then the pixels."""
+    if vals is None:
+        return False
+    d = _mods_decide(mods, bits, shape, hit) if mods else None
+    if d is not None:
+        return d
+    return _hit(vals, bits) if hit else _contain(vals, bits)
+
+
 def footprint_shape(fp: Footprint, x: float, y: float) -> tuple:
     """('circle', r) or ('rect', left, right, top, bottom) (CBaseTower::GetPlacementRect: centred W x H)."""
     if fp.use_radius:
@@ -124,8 +230,9 @@ def footprint_shape(fp: Footprint, x: float, y: float) -> tuple:
 
 
 def mask_allows(mask: Mask, fp: Footprint, x: float, y: float,
-                bounds: tuple[float, float, float, float] = (0.0, 240.0, 0.0, 320.0)) -> bool:
-    """CMap::CanPlaceTower mask part; ``bounds`` = side rect (left, right, top, bottom), ASSUMED = mask extent."""
+                bounds: tuple[float, float, float, float] = (0.0, 240.0, 0.0, 320.0), mods: tuple = ()) -> bool:
+    """CMap::CanPlaceTower mask part; ``bounds`` = side rect (left, right, top, bottom), ASSUMED = mask extent;
+    ``mods`` = the side's map mask modifiers (``SideState.mask_mods``), consulted by every Hit / Contain test."""
     if fp.use_radius and fp.anywhere:
         return True
     shape = footprint_shape(fp, x, y)
@@ -133,20 +240,27 @@ def mask_allows(mask: Mask, fp: Footprint, x: float, y: float,
         r = shape[1]
         vals = _circle_region(mask, x, y, r)
         oob = (x + r >= bounds[1]) or (y + r >= bounds[3]) or (y - r < bounds[2]) or (x - r < bounds[0])
+        sh = ("circle", _f(x), _f(y), _f(r))
     else:
         _, left, right, top, bottom = shape
         vals = _rect_region(mask, left, right, top, bottom)
         oob = (left < bounds[0]) or (top < bounds[2]) or (right >= bounds[1]) or (bottom >= bounds[3])
+        bl, br, bt, bb = placement_aabb(fp, x, y)
+        sh = ("rect", bl, br, bt, bb)
+
+    def hit(bits: int) -> bool:
+        return _test(vals, bits, mods, sh, True)
+
     if fp.on_path:  # path items: any PATH pixel under the footprint (no bounds / block test)
-        return _hit(vals, PATH)
+        return hit(PATH)
     if fp.on_land and fp.in_water:  # amphibious: no BLOCK pixel (no bounds test)
-        return not _hit(vals, BLOCK)
+        return not hit(BLOCK)
     if oob:
         return False
     if fp.in_water:  # water only: every pixel WATER and none BLOCK
-        return _contain(vals, WATER) and not _hit(vals, BLOCK)
+        return _test(vals, WATER, mods, sh, False) and not hit(BLOCK)
     if fp.on_land:  # land only: no WATER pixel and no BLOCK pixel
-        return (not _hit(vals, WATER)) and not _hit(vals, BLOCK)
+        return (not hit(WATER)) and not hit(BLOCK)
     return False
 
 

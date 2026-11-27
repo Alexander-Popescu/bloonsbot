@@ -153,9 +153,14 @@ static double tower_u(UserTower& ut) {  // status._tower_u: one MINSTD step, u =
     ut.rng() = minstd_next(ut.rng());
     return f32(f32((double)ut.rng()) * U_SCALE);
 }
+// status._game_rotation: the game's +0xbc (flags["rot_game"]; an aircraft keeps it in rotation_deg)
+static double game_rotation(const Tower& t) {
+    const Val* rg = t.kind != K2::k_aircraft ? dget(t.flags, K2::rot_game) : nullptr;
+    return f32(val_num(rg ? rg : dget(t.flags, K2::rotation_deg), 0.0));
+}
 static double tower_rotation_deg(UserTower& ut) {  // status._tower_rotation_deg ("face_target")
     if (ut.g) return f32(ut.g->rotation_deg);
-    return f32(val_num(dget(ut.t->flags, K2::rotation_deg), 0.0));
+    return game_rotation(*ut.t);
 }
 
 bool status_filter_ok(const StatusFilter& f, int type_name, u64 bits) {
@@ -343,6 +348,22 @@ static void remove_mask(Ctx& c, Side& side, i64 row, u64 mask) {
     }
 }
 
+// [misdir] the TransferGame task's status steps (engine.tasks.special.transfer_game / live_transfer_game)
+void status_remove_mask(Ctx& c, Side& side, i64 row, u64 mask) { remove_mask(c, side, row, mask); }
+void status_set_flags(Bloons& b, i64 row, i64 on, i64 off) { set_bloon_flags(b, row, on, off); }
+// the Misdirection marker: StatusInstance(0x20000000, remaining -1, layers -1, permanent, duration -1, params {})
+void status_add_misdirection(Bloons& b, i64 row) {
+    static const std::shared_ptr<const StatusParams> empty = std::make_shared<StatusParams>();
+    StatusInst st;
+    st.bit = ST_MISDIRECTION;
+    st.remaining = -1.0;
+    st.layers_left = -1;
+    st.permanent = true;
+    st.duration = -1.0;
+    st.P = empty;
+    add_instance(b, row, std::move(st), false);
+}
+
 // CBloonLeftStoreEvent: every weapon bloon store drops the bloon
 static void bloon_left_store(Side& side, i64 bid) {
     static int k_store = intern("bloon_store");
@@ -413,6 +434,7 @@ static void curve_apply(Ctx& c, Side& side, i64 row) {
         const Route* r = side.ms->route(b.route[row]);
         float ex, ey;
         route_point(*r, F(nd), &ex, &ey, nullptr);
+        hold_move_gap(side, row);  // [ug-hold]
         b.distance[row] = F(nd);
         grid_mark_moved(side.grid, row);  // [C4a] distance (and below the position) changed after the grid build
         ut.rng() = minstd_next(ut.rng());
@@ -422,24 +444,28 @@ static void curve_apply(Ctx& c, Side& side, i64 row) {
         double u2 = f32(f32((double)ut.rng()) * TWO_M31);
         double a = f32(-40.0 + f32(80.0 * u2));
         double rot = tower_rotation_deg(ut);
-        double ang1 = f32(f32(f32(rot + 180.0) - 90.0) + a) * DEG_TO_RAD;
-        double ang2 = f32(f32(180.0 + rot) - 90.0) * DEG_TO_RAD;
+        // [exact] MATHS::DegToRad (f32(f32(d * pi) / 180)), cosf / sinf, (cos, sin) * r + the tower's world position;
+        // the curve is in world coordinates, the bloon's local position is world - origin (status._curve_apply)
+        double ang1 = f32(f32(f32(f32(f32(rot + 180.0) - 90.0) + a) * PI_F) / 180.0);
+        double ang2 = f32(f32(f32(f32(rot + 180.0) - 90.0) * PI_F) / 180.0);
         double rad1 = f32(std::sqrt(f32(f32(r1 * r1) + 25.0)));
-        double tx = f32(ut.x()), ty = f32(ut.y());
+        float fox, foy;
+        field_origin(side, &fox, &foy);
+        double tx = f32(f32(ut.x()) + (double)fox), ty = f32(f32(ut.y()) + (double)foy);
         if (st) {
-            st->curve[0] = f32(tx + f32(30.0 * f32(std::cos(ang2))));
-            st->curve[1] = f32(ty + f32(30.0 * f32(std::sin(ang2))));
-            st->curve[2] = f32(tx + f32(rad1 * f32(std::cos(ang1))));
-            st->curve[3] = f32(ty + f32(rad1 * f32(std::sin(ang1))));
-            st->curve[4] = f32((double)ex);
-            st->curve[5] = f32((double)ey);
+            st->curve[0] = f32(f32(f32(std::cos(ang2)) * 30.0) + tx);
+            st->curve[1] = f32(f32(f32(std::sin(ang2)) * 30.0) + ty);
+            st->curve[2] = f32(f32(f32(std::cos(ang1)) * rad1) + tx);
+            st->curve[3] = f32(f32(f32(std::sin(ang1)) * rad1) + ty);
+            st->curve[4] = f32((double)ex + (double)fox);
+            st->curve[5] = f32((double)ey + (double)foy);
             st->curve[6] = st->curve[4];
             st->curve[7] = st->curve[5];
             st->has_curve = true;
             double x, y;
             curve_point(st->curve, f32(st->elapsed / CURVE_DURATION), &x, &y);
-            b.x[row] = F(x);
-            b.y[row] = F(y);
+            b.x[row] = F(f32(x - (double)fox));
+            b.y[row] = F(f32(y - (double)foy));
             grid_mark_moved(side.grid, row);  // [C4a] the grid's cell windows no longer bound this row
         }
     }
@@ -453,9 +479,11 @@ static bool curve_process(Side& side, i64 row) {
     if (st->remaining < 0.0) st->expired = true;
     if (st->has_curve) {
         double x, y;
+        float fox, foy;
+        field_origin(side, &fox, &foy);
         curve_point(st->curve, f32(st->elapsed / CURVE_DURATION), &x, &y);
-        b.x[row] = F(x);
-        b.y[row] = F(y);
+        b.x[row] = F(f32(x - (double)fox));  // world curve -> side-local (exact)
+        b.y[row] = F(f32(y - (double)foy));
         grid_mark_moved(side.grid, row);  // [C4a]
     }
     return st->expired;
@@ -480,7 +508,8 @@ static void add_multilayer(Ctx& c, Side& side, i64 row, const StatusInst& src) {
         return p;
     }();
     StatusInst inst;
-    inst.bit = ST_MULTILAYER; inst.remaining = -1.0; inst.layers_left = 1; inst.permanent = true;
+    // expired at once (Apply, health >= 0 before the damage): erased by the bloon's next walk (status._add_multilayer)
+    inst.bit = ST_MULTILAYER; inst.remaining = 0.0; inst.layers_left = 1; inst.permanent = false; inst.duration = 0.0;
     set_src(inst, src.has_src_tower, src.source_tower, src.has_src_player, src.source_player);
     inst.P = P;
     add_instance(b, row, std::move(inst), false);
@@ -585,6 +614,7 @@ static void mtp_apply(Ctx& c, Side& side, i64 row, u64 bit) {
             double u = tower_u(ut);
             double f = lerp_f(st->rlo, st->rhi, u);
             double nd = f32(f * (double)b.distance[row]);
+            hold_move_gap(side, row);  // [ug-hold]
             b.distance[row] = F(nd);
             grid_mark_moved(side.grid, row);  // [C4a]
             const Route* r = side.ms->route(b.route[row]);
@@ -917,7 +947,8 @@ static void run_remove(Ctx& c, Side& side, i64 row, u64 bit) {  // status._run_r
         case ST_MTP: case ST_TORNADO: set_bloon_flags(b, row, 0, BF_NOMOVE); return;
         case ST_HOLD: set_bloon_flags(b, row, 0, BF_INACTIVE | BF_NOMOVE); return;
         case ST_ICESHARDS: case ST_VIRAL: wse_remove(c, side, row, bit); return;
-        case ST_ICE: case ST_ABSZERO:
+        case ST_ICE: case ST_ABSZERO:  // CIceStatusEffect::Remove @0x1001db20a
+            set_bloon_flags(b, row, 0, bit == ST_ICE ? BF_PIERCE_ICE : BF_PIERCE_ABSZERO);
             if (StatusInst* vir = st_find(b, row, ST_VIRAL)) vir->expired = true;
             return;
         default: return;
@@ -932,6 +963,10 @@ static void run_apply(Ctx& c, Side& side, i64 row, u64 bit) {  // status._run_ap
         case ST_VAC: vac_apply(c, side, row); return;
         case ST_HOLD: set_bloon_flags(b, row, BF_INACTIVE | BF_NOMOVE, 0); return;
         case ST_ICESHARDS: case ST_VIRAL: wse_apply(c, side, row, bit); return;
+        case ST_ICE: case ST_ABSZERO:  // CIceStatusEffect::Apply @0x1001daffa (status._run_apply)
+            if (!(bflags(b, row) & (BF_PIERCE_ICE | BF_PIERCE_ABSZERO)))
+                set_bloon_flags(b, row, bit == ST_ICE ? BF_PIERCE_ICE : BF_PIERCE_ABSZERO, 0);
+            return;
         case ST_SIGNALFLARE: {
             bool foam = params_of(*st_find(b, row, bit)).is_foam;
             b.camo[row] = 0;
@@ -1004,9 +1039,7 @@ StatusTick tick_statuses(Ctx& c, Side& side, i64 row) {
             if (sp) { stop = true; break; }
         }
     if (bflags(b, row) & BF_NOMOVE) stop = true;
-    i64 extra = 0;
-    for (auto& s : sts)
-        if (s.bit & ST_ICE_CLASS) extra = c.d.damage_flag(K2::Piercing);
+    i64 extra = ice_piercing(c.d, b, row);
     if (sts.empty()) st_pop_entry(b, row);
     if (out.scales.empty() && !stop && !extra) return out;
     double factor = 1.0;
@@ -1190,7 +1223,7 @@ int status_make_gone_tower(Side& side, const Tower& t, double placement_radius) 
     g.x = f32(t.x);
     g.y = f32(t.y);
     g.rng_state = t.rng_state;
-    g.rotation_deg = val_num(dget(t.flags, K2::rotation_deg), 0.0);
+    g.rotation_deg = game_rotation(t);
     g.placement_radius = placement_radius;
     g.last_weapon_timer = 0.0;
     for (auto& ws : t.weapons)

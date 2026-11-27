@@ -34,7 +34,9 @@ if TYPE_CHECKING:
     from bloonsim.match.config import MatchConfig
 
 #: ABI of bloonsim/cpp/full this Python code calls; a stale build is ignored
-ABI = 23  # [portP7] the tower modifier task's persists (NumPersists) in its pack
+ABI = 28  # [redeploy] (24) the side pack's mask modifiers, the AirState redeploy tuple; 25: the "transfer_game" live
+# tuple and the TransferGame node (code 55); 26: [limited] the player pack's PlayerState.limited; 27: [pw-bloon] the
+# bloons pack's upgrade_to (29 items); 28: [ug-hold] ug_hold values are a bool, the route tuple's gaps / ug_raw
 
 #: why ``lib`` is None ("" when the extension loaded)
 LOAD_ERROR = ""

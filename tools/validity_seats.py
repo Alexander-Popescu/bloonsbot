@@ -314,22 +314,17 @@ def top(spec, rmax=10, n=5):
         print(line)
 
 
-def diverge(spec, only=None, ntop=10, tol=5):
-    """``--run`` files (base games, ``--ids ladder``): per record who died in which round in the record and in the
-    replay (pass: the same player dead within ``V.DEATH_ROUNDS`` rounds, or nobody dead in both); for every failing
-    record and the ``ntop`` passing ones with the largest |sim - record lives| at a record round start, the first
-    record round where a seat's lives lost in the round differ by more than ``tol``: its tick window, the record's
-    lives lost and leak reports against the sim's leaks by type, the seat's record board at the round start (type
-    p1/p2) and its inputs in the round, the opponent's sends in it (record ``sends``: set, camo, regen), the powers of
-    both seats in it, and both seats' engine refusals (tick, reason:kind) and drops up to the round's end."""
-    from bloonsim.players.pro import record_round_starts
+def _at(tl, t):
     from bisect import bisect_right
-    A = _load(spec)
+    i = bisect_right([x for x, _ in tl], t)
+    return tl[i - 1][1] if i else None
 
-    def at(tl, t):
-        i = bisect_right([x for x, _ in tl], t)
-        return tl[i - 1][1] if i else None
-    rows, npass, dlost = [], 0, []
+
+def _div_rows(A, tol):
+    """per record of ``A`` (``--run`` games): (ok, gap, mid, g, rec, off, first, deaths) as :func:`diverge` prints
+    them, and every seat-round's |lives lost sim - record|."""
+    from bloonsim.players.pro import record_round_starts
+    at, rows, dlost = _at, [], []
     for mid in sorted(A):
         g = A[mid]
         if g.get("crash") or "x_sim_lives" not in g:
@@ -343,12 +338,11 @@ def diverge(spec, only=None, ntop=10, tol=5):
         sd = [s for s in (0, 1) if g["lives"][s] is not None and int(g["lives"][s]) <= 0]
         sdead, sr = (sd[0], int(g["end"]["round"])) if sd else (None, None)
         ok = rdead == sdead and (rdead is None or abs(sr - rr) <= V.DEATH_ROUNDS)
-        npass += ok
         end = min(int(g["end"]["tick"]), V.record_end_tick(rec) or 1 << 40)
         rtl = [sorted((int(t) - off, int(n)) for t, n in (rec.get("lives") or {}).get(str(s)) or () if n is not None)
                for s in (0, 1)]
         stl = [[tuple(x) for x in g["x_sim_lives"][s]] for s in (0, 1)]
-        gap, first = 0, None
+        gap, first, rl = 0, None, []
         for r in sorted(rst):
             t0, t1 = rst[r], min(rst.get(r + 1, end), end)
             if t0 >= end:
@@ -360,23 +354,129 @@ def diverge(spec, only=None, ntop=10, tol=5):
                 gap = max(gap, abs(a0 - b0))
                 ls, lr = a0 - a1, b0 - b1
                 dlost.append(abs(ls - lr))
+                rl.append((r, s, t0, t1, ls, lr))
                 if first is None and abs(ls - lr) > tol:
                     first = (r, s, t0, t1, ls, lr)
-        if only is None:
-            print(f"{mid} {rec.get('map')} | record dead {rdead} r{rr} | replay dead {sdead} r{sr} (end "
-                  f"{g['end']['reason']} r{g['end']['round']}) | {'PASS' if ok else 'FAIL'} | max lives gap at a round "
-                  f"start {gap}")
         if first:  # the seat's lives gap (sim - record) at the window's end and two rounds later
             r, s, t0, t1 = first[:4]
             t2 = min(rst.get(r + 3, end), end)
             first += ((at(stl[s], t1) - at(rtl[s], t1)), (at(stl[s], t2) - at(rtl[s], t2)))
-        rows.append((ok, gap, mid, g, rec, off, first))
-    pick = [x for x in rows if not x[0]] + sorted((x for x in rows if x[0]), key=lambda x: -x[1])[:ntop]
-    print(f"pass {npass} of {len(rows)}; mean |lives lost sim - record| per seat and round "
-          f"{statistics.mean(dlost) if dlost else 0:.2f} over {len(dlost)}")
+        rows.append((ok, gap, mid, g, rec, off, first, (rdead, rr, sdead, sr, g["end"]["reason"], g["end"]["round"]),
+                     rl))
+    return rows, dlost
+
+
+def _steer(mid, rec):
+    """the replayed inputs that steer a tower by hand, per "seat:tower type:input": TowerCommand on a HeliPilot (moves)
+    or MonkeyAce (path presses), SetAimPoint (Dartling pointer, Mortar target); the tower of an input is its
+    placement ordinal's PlaceTower."""
+    from bloonsim.trace.dataset import load_inputs
+    from bloonsim.match.actions import PlaceTower, SetAimPoint, TowerCommand
+    from bloonsim.trace.inputs import ref_ordinal
+    n, placed = Counter(), {0: [], 1: []}
+    for ta in sorted(load_inputs(paths.records_dataset(mid), str(mid))[0], key=lambda ta: ta.tick):
+        a, p = ta.action, ta.player
+        if isinstance(a, PlaceTower):
+            placed[p].append(a.tower)
+        elif isinstance(a, (SetAimPoint, TowerCommand)):
+            k = ref_ordinal(a.tower_id)
+            ty = placed[p][k] if k is not None and 0 <= k < len(placed[p]) else "?"
+            if isinstance(a, SetAimPoint) or ty in ("HeliPilot", "MonkeyAce"):
+                n[f"{p}:{ty}:{type(a).__name__}"] += 1
+    return dict(n)
+
+
+def _split(x, y, tol):
+    """the first record round and seat where replay ``x``'s lives lost differ from replay ``y``'s by more than
+    ``tol`` (else by any; of the round's two seats the larger difference): (r, s, t0, t1, lost x, lost y, lost
+    record)."""
+    b = {(r, s): ls for r, s, _t0, _t1, ls, _lr in y[8]}
+    for lim in (tol, 0):
+        z = [(r, -abs(ls - b[(r, s)]), s, t0, t1, ls, b[(r, s)], lr) for r, s, t0, t1, ls, lr in x[8]
+             if (r, s) in b and abs(ls - b[(r, s)]) > lim]
+        if z:
+            r, _d, s, t0, t1, ls, lb, lr = min(z)
+            return r, s, t0, t1, ls, lb, lr
+    return None
+
+
+def _cmp(rows, brows, dl, bdl, tol):
+    """``--diverge A --vs B``: per record deaths, PASS / FAIL and the first diverging round in B (before) and A
+    (after), the first round where A and B differ, its hand-steered towers; pass totals by steered / not; the records
+    that got worse with the round where A and B split."""
+    B = {x[2]: x for x in brows}
+    f = lambda x: f"r{x[0]} s{x[1]} {x[4]}/{x[5]}" if x else "-"
+    d = lambda x: f"{x[7][2]} r{x[7][3]}" if x[7][2] is not None else f"none ({x[7][4]} r{x[7][5]})"
+    h = lambda z: f"r{z[0]} s{z[1]} {z[4]}/{z[5]}/{z[6]}" if z else "-"
+    print("| record | map | recording dead | before: replay dead | before | before first (round seat lost sim/rec) "
+          "| after: replay dead | after | after first | replays split (round seat lost after/before/rec) "
+          "| hand-steered (seat:tower inputs) |\n|" + "---|" * 11)
+    tot, worse = Counter(), []
+    for x in rows:
+        y, st = B.get(x[2]), _steer(x[2], x[4])
+        rd = f"{x[7][0]} r{x[7][1]}" if x[7][0] is not None else "none"
+        print(f"| {x[2]} | {x[4].get('map')} | {rd} | {d(y) if y else '-'} | {('PASS' if y[0] else 'FAIL') if y else '-'}"
+              f" | {f(y[6]) if y else '-'} | {d(x)} | {'PASS' if x[0] else 'FAIL'} | {f(x[6])} | "
+              f"{h(_split(x, y, tol)) if y else '-'} | {' '.join(f'{k} {v}' for k, v in sorted(st.items())) or 'no'} |")
+        tot[(bool(st), x[0])] += 1
+        tot[(bool(st), "b", bool(y and y[0]))] += 1
+        a, b = x[6], y[6] if y else None
+        near = lambda z: z[7][2] == z[7][0] and z[7][0] is not None and abs(z[7][3] - z[7][1])  # death rounds off
+        moved = not x[0] and x[7][2:4] != y[7][2:4] and not (near(x) is not False and near(y) is not False and
+                                                              near(x) < near(y)) if y else False
+        if y and ((y[0] and not x[0]) or moved or (a and (not b or a[0] < b[0] or (
+                a[0] == b[0] and a[1] == b[1] and abs(a[4] - a[5]) > abs(b[4] - b[5]) + tol)))):
+            worse.append(x)
+    print(f"\npass after {sum(x[0] for x in rows)} of {len(rows)}, before {sum(y[0] for y in brows)} of {len(brows)}; "
+          f"mean |lives lost sim - record| per seat and round after {statistics.mean(dl):.2f} over {len(dl)}, before "
+          f"{statistics.mean(bdl):.2f} over {len(bdl)}")
+    for s, name in ((False, "no hand-steered tower"), (True, "a hand-steered tower")):
+        n = tot[(s, True)] + tot[(s, False)]
+        print(f"records with {name}: after {tot[(s, True)]} of {n} pass, before {tot[(s, 'b', True)]} of {n}")
+    print("worse (passed before and fails now, or fails with a replay death that changed and is not closer to the "
+          f"record's, or the first diverging round earlier, or the same round and seat with a lives-lost difference "
+          f"larger by more than {tol}):", " ".join(x[2] for x in worse) or "none")
+    for x in worse:  # the round where the two replays split, on the after replay
+        z = _split(x, B[x[2]], tol)
+        lost = lambda q, s: {(r, ss): (ls, lr) for r, ss, _a, _b, ls, lr in q[8]}.get((z[0], s), ("-", "-"))
+        print(f"\n== worse {x[2]} {x[4].get('map')}: replays split at " + (
+            f"round {z[0]} seat {z[1]} ticks {z[2]}..{z[3]}: lives lost after {z[4]}, before {z[5]}, record {z[6]}; "
+            f"seat {1 - z[1]} in the round after {lost(x, 1 - z[1])[0]}, before {lost(B[x[2]], 1 - z[1])[0]}, record "
+            f"{lost(x, 1 - z[1])[1]}" if z else "no round (same lives lost every round)"))
+        if z:
+            _detail(x[3], x[4], x[5], z[1], z[2], z[3])
+        z0 = _split(x, B[x[2]], 0)
+        if z0 and z0[:2] != (z or ())[:2]:
+            print(f"   first round with any difference: round {z0[0]} seat {z0[1]} ticks {z0[2]}..{z0[3]}: lives lost "
+                  f"after {z0[4]}, before {z0[5]}, record {z0[6]}")
+            _detail(x[3], x[4], x[5], z0[1], z0[2], z0[3])
+    return [x[2] for x in worse]
+
+
+def diverge(spec, only=None, ntop=10, tol=5, vs=None):
+    """``--run`` files (base games, ``--ids ladder``): per record who died in which round in the record and in the
+    replay (pass: the same player dead within ``V.DEATH_ROUNDS`` rounds, or nobody dead in both); for every failing
+    record and the ``ntop`` passing ones with the largest |sim - record lives| at a record round start (with ``vs``,
+    the before run: the failing and the worse records), the first record round where a seat's lives lost in the round
+    differ by more than ``tol``: its tick window, the record's lives lost and leak reports against the sim's leaks by
+    type, the seat's record board at the round start (type p1/p2) and its inputs in the round, the opponent's sends in
+    it (record ``sends``: set, camo, regen), the powers of both seats in it, and both seats' engine refusals (tick,
+    reason:kind) and drops up to the round's end."""
+    rows, dlost = _div_rows(_load(spec), tol)
+    if vs:
+        brows, bdl = _div_rows(_load(vs), tol)
+        worse = _cmp(rows, brows, dlost, bdl, tol)
+        pick = [x for x in rows if not x[0] or x[2] in worse]
+    else:
+        for ok, gap, mid, g, rec, off, first, (rdead, rr, sdead, sr, why, er), _rl in rows if only is None else ():
+            print(f"{mid} {rec.get('map')} | record dead {rdead} r{rr} | replay dead {sdead} r{sr} (end {why} r{er}) | "
+                  f"{'PASS' if ok else 'FAIL'} | max lives gap at a round start {gap}")
+        pick = [x for x in rows if not x[0]] + sorted((x for x in rows if x[0]), key=lambda x: -x[1])[:ntop]
+        print(f"pass {sum(x[0] for x in rows)} of {len(rows)}; mean |lives lost sim - record| per seat and round "
+              f"{statistics.mean(dlost) if dlost else 0:.2f} over {len(dlost)}")
     if only is None:
         print("detailed:", " ".join(f"{x[2]}{'' if x[0] else '(fail)'}" for x in pick))
-    for ok, gap, mid, g, rec, off, first in pick:
+    for ok, gap, mid, g, rec, off, first, _d, _rl in pick:
         if only is not None and mid not in only:
             continue
         print(f"\n== {mid} {rec.get('map')} {'PASS' if ok else 'FAIL'} gap {gap}")
@@ -384,47 +484,53 @@ def diverge(spec, only=None, ntop=10, tol=5):
             print(f"   no round with |lives lost sim - record| > {tol}")
             continue
         r, s, t0, t1, ls, lr, g1, g2 = first
-        o = 1 - s
         print(f"   first: round {r} seat {s} ticks {t0}..{t1} lives lost sim {ls} record {lr}; lives gap sim - record at "
               f"t1 {g1:+d}, two rounds later {g2:+d}")
-        lk = [x for x in (rec.get("leak_reports") or {}).get(str(s)) or () if t0 <= int(x[0]) - off <= t1]
-        print(f"   record leak reports (tick, leaks, rbe): {[(int(x[0]) - off, x[1], x[2]) for x in lk][:12]} sum "
-              f"leaks {sum(x[1] for x in lk)} rbe {sum(x[2] for x in lk)}"
-              + ("" if "leak_reports" in rec else " (record has no leak_reports)"))
-        sl = Counter()
-        for t, typ, rbe, sent in g["x_leaks"][s]:
-            if t0 <= t <= t1:
-                sl[(typ, "sent" if sent else "round")] += 1
-        print(f"   sim leaks (type, origin): count {dict(sl)}")
-        board, ins = {}, []
-        for a in sorted(rec.get("actions") or (), key=lambda a: int(a["tick"])):
-            t = int(a["tick"]) - off
-            if int(a.get("p", -1)) != s or t > t1:
-                continue
-            k, typ = a.get("tower"), a.get("type")
-            if t >= t0 and typ not in ("SendBloons", "CollectIds", "CollectAt", "HoverCollect", "SetCursor"):
-                ins.append((t, typ, a.get("tower_type") or (board.get(int(k), ["?"])[0] if k is not None else None),
-                            a.get("path"), a.get("power")))
-            if t >= t0:
-                continue
-            if typ == "PlaceTower":
-                board[int(k)] = [a.get("tower_type"), 0, 0]
-            elif typ == "UpgradeTower" and k is not None and int(k) in board and a.get("path") in (0, 1):
-                board[int(k)][1 + int(a["path"])] += 1
-            elif typ == "SellTower" and k is not None:
-                board.pop(int(k), None)
-        print(f"   record board at the round start: {sorted(f'{v[0]} {v[1]}/{v[2]}' for v in board.values())}")
-        print(f"   record inputs of the seat in the round (tick, type, tower, path, power): {ins[:14]}")
-        snd = Counter((x.get("bloonset"), bool(x.get("camo")), bool(x.get("regen"))) for x in rec.get("sends") or ()
-                      if int(x.get("p", -1)) == o and t0 - 300 <= int(x["tick"]) - off <= t1)
-        print(f"   opponent sends t0-300..t1 (set, camo, regen): {dict(snd)}")
-        print(f"   powers in the round (tick, caster, power): "
-              f"{[(int(a['tick']) - off, a.get('p'), a.get('power')) for a in rec.get('actions') or () if a.get('type') == 'ActivatePower' and t0 - 300 <= int(a['tick']) - off <= t1]}")
-        for q in (s, o):
-            st = (g.get("pro") or [None, None])[q] or {}
-            ref = [tuple(x) for x in st.get("x_refusals") or () if int(x[0]) <= t1]
-            print(f"   seat {q}{' (defender)' if q == s else ''} refusals to t1: {ref[:10]} | all refused "
-                  f"{st.get('refused_by_kind')} dropped {st.get('dropped_by')} misses {(st.get('x_misses') or [])[:3]}")
+        _detail(g, rec, off, s, t0, t1)
+
+
+def _detail(g, rec, off, s, t0, t1):
+    """seat ``s``'s record leak reports and sim leaks in ticks t0..t1, its record board at t0 and inputs in the window,
+    the opponent's sends, both seats' powers, refusals and drops."""
+    o = 1 - s
+    lk = [x for x in (rec.get("leak_reports") or {}).get(str(s)) or () if t0 <= int(x[0]) - off <= t1]
+    print(f"   record leak reports (tick, leaks, rbe): {[(int(x[0]) - off, x[1], x[2]) for x in lk][:12]} sum "
+          f"leaks {sum(x[1] for x in lk)} rbe {sum(x[2] for x in lk)}"
+          + ("" if "leak_reports" in rec else " (record has no leak_reports)"))
+    sl = Counter()
+    for t, typ, rbe, sent in g["x_leaks"][s]:
+        if t0 <= t <= t1:
+            sl[(typ, "sent" if sent else "round")] += 1
+    print(f"   sim leaks (type, origin): count {dict(sl)}")
+    board, ins = {}, []
+    for a in sorted(rec.get("actions") or (), key=lambda a: int(a["tick"])):
+        t = int(a["tick"]) - off
+        if int(a.get("p", -1)) != s or t > t1:
+            continue
+        k, typ = a.get("tower"), a.get("type")
+        if t >= t0 and typ not in ("SendBloons", "CollectIds", "CollectAt", "HoverCollect", "SetCursor"):
+            ins.append((t, typ, a.get("tower_type") or (board.get(int(k), ["?"])[0] if k is not None else None),
+                        a.get("path"), a.get("power")))
+        if t >= t0:
+            continue
+        if typ == "PlaceTower":
+            board[int(k)] = [a.get("tower_type"), 0, 0]
+        elif typ == "UpgradeTower" and k is not None and int(k) in board and a.get("path") in (0, 1):
+            board[int(k)][1 + int(a["path"])] += 1
+        elif typ == "SellTower" and k is not None:
+            board.pop(int(k), None)
+    print(f"   record board at the round start: {sorted(f'{v[0]} {v[1]}/{v[2]}' for v in board.values())}")
+    print(f"   record inputs of the seat in the round (tick, type, tower, path, power): {ins[:14]}")
+    snd = Counter((x.get("bloonset"), bool(x.get("camo")), bool(x.get("regen"))) for x in rec.get("sends") or ()
+                  if int(x.get("p", -1)) == o and t0 - 300 <= int(x["tick"]) - off <= t1)
+    print(f"   opponent sends t0-300..t1 (set, camo, regen): {dict(snd)}")
+    print(f"   powers in the round (tick, caster, power): "
+          f"{[(int(a['tick']) - off, a.get('p'), a.get('power')) for a in rec.get('actions') or () if a.get('type') == 'ActivatePower' and t0 - 300 <= int(a['tick']) - off <= t1]}")
+    for q in (s, o):
+        st = (g.get("pro") or [None, None])[q] or {}
+        ref = [tuple(x) for x in st.get("x_refusals") or () if int(x[0]) <= t1]
+        print(f"   seat {q}{' (defender)' if q == s else ''} refusals to t1: {ref[:10]} | all refused "
+              f"{st.get('refused_by_kind')} dropped {st.get('dropped_by')} misses {(st.get('x_misses') or [])[:3]}")
 
 
 def _step(tl, t):
@@ -1031,7 +1137,7 @@ ap.add_argument("--run")
 ap.add_argument("--part")
 ap.add_argument("--ids")
 ap.add_argument("--table")
-ap.add_argument("--vs")
+ap.add_argument("--vs", help="with --table / --diverge: the before run's files (+)")
 ap.add_argument("--nobanks", action="store_true", help="the record-cash sync leaves the banks alone (before c466f2da)")
 ap.add_argument("--out", help="FILE: the printout goes to this file")
 ap.add_argument("--rtt", type=int, help="N: league.paths.PRO_SEND_RTT_TICKS for this run")
@@ -1066,7 +1172,7 @@ elif a.commands:
 elif a.top:
     top(a.top)
 elif a.diverge:
-    diverge(a.diverge, a.ids.split(",") if a.ids else None)  # --ids: the detailed records printed
+    diverge(a.diverge, a.ids.split(",") if a.ids else None, vs=a.vs)  # --ids: the detailed records printed
 elif a.first:
     first(a.first[0], int(a.first[1]), int(a.first[2]))
 elif a.run:

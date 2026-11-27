@@ -95,10 +95,18 @@ def _process_flying(side: "SideState", gd: "GameData", ctx: "StepContext", a: "T
     a.flags["rotates_to_target"] = bool(air._field(gd, a, "RotatesToTarget", False))
     if a.enabled:
         recombine_if_dirty(side, gd, ctx, a)
+        # CBaseTower::ProcessWeapon 0x1002b2ddb: no weapon Process while the aircraft's own stack is not functionally
+        # enabled (Knock Out on its tower reaches the planes, modifiers._targets_in_range; cards trace 185204 t2460:
+        # the AcePlane's weapon timers stop)
+        from bloonsim.engine.tasks.powers_sabotage import functionally_enabled
+
+        functional = not a.modifiers or functionally_enabled(a)
+
         def run(slot: int) -> bool | None:
             ws = a.weapons[slot] if slot < len(a.weapons) else None
             w = spec.weapons[slot] if slot < len(spec.weapons) else None
-            fired = process_weapon(side, gd, ctx, a, ws, w) if ws is not None and w is not None else False
+            fired = (process_weapon(side, gd, ctx, a, ws, w)
+                     if ws is not None and w is not None and functional else False)
             return bool(fired) if a.id in side.towers else None
 
         run_weapon_slots(gd, a, spec, run)
@@ -237,6 +245,11 @@ def create_subtower(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None
     if parent is None or not p.get("TowerType"):
         tctx.ctx.report_unimplemented("CreateTower")
         return None
+    has_parent = bool(p.get("HasParentTower", False))
+    if has_parent and (parent.id not in tctx.side.towers or parent.flags.get("sold")):
+        # CCreateTowerTask::FireAt @0x1003b8980: HasParentTower (+0x200) and the user tower's remove flag +0x184 set
+        # (sold, also after its removal: the object lives on while referenced) -> Terminate, no tower, no sub-tasks
+        return None
     x, y = tctx.target_point if tctx.target_point is not None else tctx.origin
     d = tctx.extra.get("dir") if tctx.extra else None
     if d is not None:
@@ -244,6 +257,12 @@ def create_subtower(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None
         # direction (from a sentry's spawn Effect: (-4.4e-8, -1), engine.tasks.core.effect_with_tasks)
         x, y = f32(f32(x) + f32(d[0])), f32(f32(y) + f32(d[1]))
     t = _create(tctx, str(p["TowerType"]), f32(x), f32(y), "subtower")
+    if not has_parent:
+        # FireAt calls SetParentTower only with HasParentTower: without it (Shadow Double) +0x320 stays null and no
+        # CTowerRemovedEvent subscription ties the tower to its user tower (it outlives a sale of it)
+        if t.id in parent.children:
+            parent.children.remove(t.id)
+        t.parent_id = None
     # [tv2-engineer] CONFIRMED: the factory-built tower keeps the constructor RNG +0x330 = 1 (FireAt seeds nothing;
     # real trace: every sentry records rng 1); SetParentTower @0x1002b2070 only sets +0x320 and subscribes to
     # CTowerRemovedEvent, so the sentry is not in the parent's +0x128 list (no RNG copy, no reseed slot)
@@ -266,11 +285,12 @@ def create_subtower(task: "TaskSpec", tctx: "TaskContext") -> "TowerState | None
 
 
 def tower_command(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: int, tower_id: int, command: str,
-                  args: tuple[Any, ...] = ()) -> "RejectReason | None":
+                  args: tuple[Any, ...] = (), target_tower_id: int | None = None) -> "RejectReason | None":
     """``TowerCommand`` actions (None = accepted). [RE-AIR] Aircraft commands on a placed tower act on its first
     aircraft (+0x128[0], as ``CTowerUpgradeScreen_Phone::ChangeFlightMode`` @0x10066b396 does) or on an aircraft id:
     ``flight_mode <FollowPlayer|LockInPlace|Patrol|Pursuit|...>``, ``move_target x y``, ``patrol ax ay bx by``,
-    ``flight_path delta`` (``engine.aircraft.command``). Anything else (Chinook redeploy, ...) is UNSUPPORTED."""
+    ``flight_path delta`` (``engine.aircraft.command``), [redeploy] ``redeploy x y`` with ``target_tower_id`` the
+    tower to carry (``engine.aircraft.redeploy``). Anything else is UNSUPPORTED."""
     from bloonsim.engine import aircraft as air
     from bloonsim.match.actions import RejectReason
 
@@ -301,6 +321,20 @@ def tower_command(ms: "MatchState", gd: "GameData", ctx: "StepContext", player: 
     plane = t if t.kind == "aircraft" else next(
         (c for cid in t.children if (c := side.towers.get(cid)) is not None and c.kind == "aircraft"), None)
     st = air.state(plane) if plane is not None else None
+    if command == "redeploy" and st is not None:
+        try:
+            x, y = float(args[0]), float(args[1])
+        except (IndexError, TypeError, ValueError):
+            return RejectReason.INVALID_ARGUMENT
+        from bloonsim.engine.tasks import powers_sabotage as _sab
+
+        # the ability button: Deactivated Abilities (CAbilityButton::Process @0x10033c2b8) / abilities_blocked
+        blocked = (_sab.ui_feature_disabled(ms, player, _sab.FEATURE_ABILITIES)
+                   or bool(ms.players[player].stats.get("abilities_blocked")))
+        why = air.redeploy(side, gd, plane, st, target_tower_id, x, y, blocked)
+        return None if why is None else {
+            "no_ability": RejectReason.NO_ABILITY, "blocked": RejectReason.ABILITIES_BLOCKED,
+            "not_ready": RejectReason.ABILITY_NOT_READY}.get(why, RejectReason.INVALID_ARGUMENT)
     if st is None or command not in ("flight_mode", "move_target", "patrol", "flight_path"):
         ctx.report_unimplemented(f"TowerCommand:{command}")
         return RejectReason.UNSUPPORTED

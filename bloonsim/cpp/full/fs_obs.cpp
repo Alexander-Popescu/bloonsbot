@@ -40,7 +40,7 @@ const char* const OC_NAMES[OC_N] = {"Observation", "PlayerView", "BoardView", "T
 const std::vector<const char*> OC_FIELDS[OC_N] = {
     {"player", "tick", "time", "round", "round_phase", "next_round_in", "next_income_in", "me", "opponent", "my_board",
      "opponent_board", "send_menu", "events", "action_results", "match_over", "winner", "own_field_sends"},
-    {"index", "cash", "income", "lives", "powers", "loadout_towers"},
+    {"index", "cash", "income", "lives", "powers", "loadout_towers", "limited_towers"},
     {"side", "map_side", "towers", "bloons", "collectables", "incoming_sends"},
     {"id", "type_name", "x", "y", "p1", "p2", "kind", "targeting", "ability_ready", "sell_value", "angle",
      "flight_path"},
@@ -194,6 +194,13 @@ PyObject* loadout_towers(const Player& p) {
     return t;
 }
 
+// [limited] PlayerView.limited_towers: ((tower, left), ...) of Player::limited
+PyObject* limited_towers(const Player& p) {
+    std::vector<PyObject*> out;
+    for (auto& e : p.limited) out.push_back(Py_BuildValue("(OL)", pystr(e.first), e.second));
+    return tup(out);
+}
+
 // abilities.ability_status: (slot, seconds left) per ManuallyFired slot of a "tower"; [sim-chinook-ability] a tower
 // without one reports its aircraft's (abilities.aircraft_ability_slots; the first aircraft listing a slot)
 PyObject* ability_ready(const State& s, const Tower& t, std::string* why) {
@@ -230,7 +237,8 @@ PyObject* ability_ready(const State& s, const Tower& t, std::string* why) {
                 for (PyObject* o : out) Py_XDECREF(o);
                 return nullptr;
             }
-            double cd = mod_value(ut.mods, KM::AbilityCooldown, w->cooldown_time);
+            // abilities.ability_cooldown: the runtime CooldownTime (Misdirection's override) when there is one
+            double cd = mod_value(ut.mods, KM::AbilityCooldown, ws.has_cd_override ? ws.cd_override : w->cooldown_time);
             left = py_max0(f32(cd - ws.timer));
         }
         PyObject* pair = PyTuple_New(2);
@@ -711,7 +719,7 @@ PyObject* obs_build(const State& s, PyObject* const* args, Py_ssize_t nargs) {
     PyObject* my_powers = power_views(s, player, &why);
     if (!my_powers) return not_native(nullptr);
     PyObject* me = mk(OC_PLAYER, {o_i(player), o_f(me_p.cash), o_f(me_p.income), o_i(me_p.lives), my_powers,
-                                  loadout_towers(me_p)});
+                                  loadout_towers(me_p), limited_towers(me_p)});
     if (!me) return nullptr;
     PyObject* op_powers = nullptr;
     if (vis[V_POWER_STATE] != VIS_HIDDEN) {
@@ -723,7 +731,8 @@ PyObject* obs_build(const State& s, PyObject* const* args, Py_ssize_t nargs) {
                     gate(vis[V_INCOME], o_f(op_p.income), me_p.has_sync_income ? o_f(me_p.synced_income) : o_none()),
                     gate(vis[V_LIVES], o_i(op_p.lives), me_p.has_sync_lives ? o_i(me_p.synced_lives) : o_none()),
                     op_powers ? op_powers : o_none(),
-                    vis[V_LOADOUT] == VIS_HIDDEN ? o_none() : loadout_towers(op_p)});
+                    vis[V_LOADOUT] == VIS_HIDDEN ? o_none() : loadout_towers(op_p),
+                    vis[V_LOADOUT] == VIS_HIDDEN ? o_none() : limited_towers(op_p)});
     if (!opponent) {
         Py_DECREF(me);
         return nullptr;

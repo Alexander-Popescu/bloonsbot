@@ -728,6 +728,18 @@ static bool node_from(PyObject* d, TaskNode* n) {
             return dk_i64(d, "br_kind", &n->x.br_kind) && dk_f64(d, "br_amount", &n->x.br_amount);
         case TT_PLAYER_DAMAGE:  // [sim-cobra] static.py _c_player_damage
             return dk_i64(d, "pd_amount", &n->x.pd_amount) && dk_i64(d, "pd_min_health", &n->x.pd_min_health);
+        case TT_TRANSFER_GAME: {  // static.py _c_transfer_game: tg_cd per type_idx
+            PyObject* g = getk(d, "tg_cd");
+            if (!g) return false;
+            Seq cs(g);
+            if (!cs.ok()) return false;
+            for (Py_ssize_t i = 0; i < cs.size(); i++) {
+                double v;
+                if (!as_f64(cs[i], &v)) return false;
+                n->x.tg_cd.push_back(v);
+            }
+            return true;
+        }
         default: return col_node_from(d, n);  // fs_collectables.cpp (true for the other codes)
     }
 }
@@ -849,7 +861,8 @@ int data_add_spec(Data* D, PyObject* key, PyObject* d) {
 }
 
 // add_map(map_name, side_name, routes, spawn_nodes, spawn_pattern, send_node, lut)
-//   routes: [(node, xs bytes, ys bytes, cum bytes, n, ug [(lo, hi)], left_open, length)]
+//   routes: [(node, xs bytes, ys bytes, cum bytes, n, ug [(lo, hi)], left_open, length[, ox, oy[, lxs, lys[,
+//             gaps [(lo, hi)], ug_raw [(lo, hi)]]]])]
 bool data_add_map(Data* D, PyObject* args) {
     PyObject *mname, *sname, *routes, *spawn_nodes, *pattern, *lut, *shield = nullptr;
     long long send_node;
@@ -878,7 +891,7 @@ bool data_add_map(Data* D, PyObject* args) {
     i64 maxnode = -1;
     for (Py_ssize_t i = 0; i < rs.size(); i++) {
         Seq t(rs[i]);
-        if (!t.ok() || (t.size() != 8 && t.size() != 10 && t.size() != 12)) {
+        if (!t.ok() || (t.size() != 8 && t.size() != 10 && t.size() != 12 && t.size() != 14)) {
             PyErr_SetString(PyExc_ValueError, "route tuple");
             return false;
         }
@@ -887,14 +900,19 @@ bool data_add_map(Data* D, PyObject* args) {
         Route r;
         if (!buf_copy(t[1], &r.xs, n, "xs") || !buf_copy(t[2], &r.ys, n, "ys") || !buf_copy(t[3], &r.cum, n, "cum"))
             return false;
-        Seq ug(t[5]);
-        if (!ug.ok()) return false;
-        for (Py_ssize_t j = 0; j < ug.size(); j++) {
-            Seq iv(ug[j]);
-            double lo, hi;
-            if (!iv.ok() || iv.size() != 2 || !as_f64(iv[0], &lo) || !as_f64(iv[1], &hi)) return false;
-            r.ug.emplace_back((float)lo, (float)hi);
-        }
+        auto ivs = [](PyObject* o, std::vector<std::pair<float, float>>* out) {
+            Seq ug(o);
+            if (!ug.ok()) return false;
+            for (Py_ssize_t j = 0; j < ug.size(); j++) {
+                Seq iv(ug[j]);
+                double lo, hi;
+                if (!iv.ok() || iv.size() != 2 || !as_f64(iv[0], &lo) || !as_f64(iv[1], &hi)) return false;
+                out->emplace_back((float)lo, (float)hi);
+            }
+            return true;
+        };
+        if (!ivs(t[5], &r.ug)) return false;
+        if (t.size() == 14 && (!ivs(t[12], &r.gaps) || !ivs(t[13], &r.ug_raw))) return false;  // [ug-hold]
         if (!as_bool(t[6], &r.ug_left_open)) return false;
         double L;
         if (!as_f64(t[7], &L)) return false;
@@ -906,7 +924,7 @@ bool data_add_map(Data* D, PyObject* args) {
             r.oy = (float)oy;
         }
         r.build_bucket();  // [C4a] route_point's segment search table
-        if (t.size() == 12) {  // [package 3] side-local points
+        if (t.size() >= 12) {  // [package 3] side-local points
             if (!buf_copy(t[10], &r.lxs, n, "lxs") || !buf_copy(t[11], &r.lys, n, "lys")) return false;
         }
         maxnode = std::max(maxnode, node);
@@ -1066,7 +1084,7 @@ static PyObject* gone_to_py(const Bloons& b, int idx, std::vector<PyObject*>& ca
 
 static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*, int>>& gone_memo) {
     Seq t(o);
-    if (!t.ok() || t.size() != 28) { PyErr_SetString(PyExc_ValueError, "bloons tuple"); return false; }
+    if (!t.ok() || t.size() != 29) { PyErr_SetString(PyExc_ValueError, "bloons tuple"); return false; }
     i64 n;
     if (!as_i64(t[0], &n)) return false;
     b.n = n;
@@ -1105,15 +1123,19 @@ static bool bloons_from(PyObject* o, Bloons& b, std::vector<std::pair<PyObject*,
          sparse_from(t[25], b, b.engine_flags, [](PyObject* v, i64* out) { return as_i64(v, out); }, "engine_flags") &&
          sparse_from(t[26], b, b.regrow_history, [](PyObject* v, std::vector<i64>* out) { return ints_from(v, out); },
                      "regrow_history") &&
-         sparse_from(t[27], b, b.ug_hold, [](PyObject* v, UgHold* out) {  // [ug-hold] (hold, flag)
+         sparse_from(t[27], b, b.ug_hold, [](PyObject* v, UgHold* out) {  // [ug-hold] the inherited gap flag
+             bool f;
+             if (!as_bool(v, &f)) return false;
+             out->gap = f ? 1 : 0;
+             return true;
+         }, "ug_hold") &&
+         sparse_from(t[28], b, b.upgrade_to, [](PyObject* v, UpgradeTo* out) {  // [pw-bloon] (type index, health)
              Seq p(v);
              double h;
-             bool f;
-             if (!p.ok() || p.size() != 2 || !as_f64(p[0], &h) || !as_bool(p[1], &f)) return false;
-             out->hold = (float)h;
-             out->flag = f ? 1 : 0;
+             if (!p.ok() || p.size() != 2 || !as_i64(p[0], &out->ti) || !as_f64(p[1], &h)) return false;
+             out->health = (float)h;
              return true;
-         }, "ug_hold");
+         }, "upgrade_to");
     return ok;
 }
 
@@ -1133,7 +1155,12 @@ static PyObject* bloons_to(const Bloons& b, std::vector<PyObject*>& gone_cache) 
     PyObject* ef = sparse_to(b, b.engine_flags, [](i64 v) { return PyLong_FromLongLong(v); });
     PyObject* hist = sparse_to(b, b.regrow_history, [](const std::vector<i64>& v) { return ints_to_tuple(v); });
     PyObject* ugh = sparse_to(b, b.ug_hold, [](const UgHold& v) {  // [ug-hold]
-        return Py_BuildValue("(dO)", (double)v.hold, v.flag ? Py_True : Py_False);
+        PyObject* o = v.gap ? Py_True : Py_False;
+        Py_INCREF(o);
+        return o;
+    });
+    PyObject* upt = sparse_to(b, b.upgrade_to, [](const UpgradeTo& v) {  // [pw-bloon]
+        return Py_BuildValue("(Ld)", (long long)v.ti, (double)v.health);
     });
     if (b.n_purged > 0) {  // [C9-1] the kept rows in row order (export only); [C10-2] the live-row list
         const std::vector<i64>& keep = b.live;
@@ -1144,18 +1171,20 @@ static PyObject* bloons_to(const Bloons& b, std::vector<PyObject*>& gone_cache) 
             for (i64 k = 0; k < m; k++) out[(size_t)k] = v[(size_t)keep[(size_t)k]];
             return to_bytes(out, m);
         };
-        return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNNN)", m, g(b.id), g(b.alive), g(b.popped), g(b.type_idx),
+        return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNNNN)", m, g(b.id), g(b.alive), g(b.popped), g(b.type_idx),
                              g(b.spawned_type_idx), g(b.health), g(b.max_health), g(b.route), g(b.distance), g(b.x),
                              g(b.y), g(b.camo), g(b.regrow), g(b.regrow_timer), g(b.sent), g(b.natural),
-                             g(b.underground), g(b.spawn_round), g(b.freeplay), sts, ring, anc, ovf, ldt, ef, hist, ugh);
+                             g(b.underground), g(b.spawn_round), g(b.freeplay), sts, ring, anc, ovf, ldt, ef, hist, ugh,
+                             upt);
     }
     i64 n = b.n;
-    return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNNN)", n, to_bytes(b.id, n), to_bytes(b.alive, n), to_bytes(b.popped, n),
+    return Py_BuildValue("(LNNNNNNNNNNNNNNNNNNNNNNNNNNNN)", n, to_bytes(b.id, n), to_bytes(b.alive, n), to_bytes(b.popped, n),
                          to_bytes(b.type_idx, n), to_bytes(b.spawned_type_idx, n), to_bytes(b.health, n),
                          to_bytes(b.max_health, n), to_bytes(b.route, n), to_bytes(b.distance, n), to_bytes(b.x, n),
                          to_bytes(b.y, n), to_bytes(b.camo, n), to_bytes(b.regrow, n), to_bytes(b.regrow_timer, n),
                          to_bytes(b.sent, n), to_bytes(b.natural, n), to_bytes(b.underground, n),
-                         to_bytes(b.spawn_round, n), to_bytes(b.freeplay, n), sts, ring, anc, ovf, ldt, ef, hist, ugh);
+                         to_bytes(b.spawn_round, n), to_bytes(b.freeplay, n), sts, ring, anc, ovf, ldt, ef, hist, ugh,
+                         upt);
 }
 
 static bool int_list_types(const Data& d, PyObject* tup, std::vector<int>* out) {
@@ -1323,6 +1352,17 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
                ints_from(s[4], &l.totals) && as_f64(s[5], &l.elapsed) && as_bool(s[6], &task.alive) &&
                as_bool(s[7], &l.remove_on_round_end);
     }
+    if (PyUnicode_CompareWithASCIIString(tag, "transfer_game") == 0) {
+        // ("transfer_game", id, owner_tower, owner_player, bloon, bloon_side, pos, target, arrival, transferred, alive,
+        // remove_on_round_end): no reference
+        if (s.size() != 12) { PyErr_SetString(PyExc_ValueError, "transfer_game tuple"); return false; }
+        task.kind = TK_TRANSFER;
+        l.has_target = true;
+        return as_i64(s[1], &l.id) && as_i64(s[2], &l.owner_tower) && as_i64(s[3], &l.owner_player) &&
+               as_i64(s[4], &l.target_bloon) && as_i64(s[5], &l.bside) && pt_from(s[6], &l.px, &l.py) &&
+               pt_from(s[7], &l.tpx, &l.tpy) && pt_from(s[8], &l.ox, &l.oy) && as_bool(s[9], &l.transferred) &&
+               as_bool(s[10], &task.alive) && as_bool(s[11], &l.remove_on_round_end);
+    }
     // (+2: the modifier_snapshot, then [package 8] the embedded spec: None | (TaskSpec, node path in the spec))
     if (PyUnicode_CompareWithASCIIString(tag, "timer") == 0) { kind = TK_TIMER; want = 25; }
     else if (PyUnicode_CompareWithASCIIString(tag, "timerfire") == 0) { kind = TK_TIMERFIRE; want = 25; }
@@ -1418,7 +1458,8 @@ static bool live_from(const Data& d, const Seq& s, Task& task) {
 
 // the tag of a package-3 live tuple (else the tuple belongs to fs_collectables.cpp col_task_from)
 static bool is_live3_tag(PyObject* tag) {
-    static const char* tags[] = {"timer", "timerfire", "effect", "aoe", "chain", "sacrifice", "bloon_spawned_event"};
+    static const char* tags[] = {"timer", "timerfire", "effect", "aoe", "chain", "sacrifice", "bloon_spawned_event",
+                                 "transfer_game"};
     for (const char* x : tags)
         if (PyUnicode_CompareWithASCIIString(tag, x) == 0) return true;
     return false;
@@ -1429,6 +1470,10 @@ static PyObject* live_to(const Data& d, const Task& task) {
     if (task.kind == TK_SACRIFICE)
         return Py_BuildValue("(sLLLNdNN)", "sacrifice", l.id, l.owner_tower, l.owner_player, ints_to_list(l.totals),
                              l.elapsed, bool_py(task.alive), bool_py(l.remove_on_round_end));
+    if (task.kind == TK_TRANSFER)
+        return Py_BuildValue("(sLLLLLNNNNNN)", "transfer_game", l.id, l.owner_tower, l.owner_player, l.target_bloon,
+                             l.bside, pt_py(l.px, l.py), pt_py(l.tpx, l.tpy), pt_py(l.ox, l.oy),
+                             bool_py(l.transferred), bool_py(task.alive), bool_py(l.remove_on_round_end));
     const char* tag = task.kind == TK_TIMER ? "timer" : task.kind == TK_TIMERFIRE ? "timerfire"
                       : task.kind == TK_EFFECT ? "effect" : task.kind == TK_AOE ? "aoe"
                       : task.kind == TK_SPAWN_EVENT ? "bloon_spawned_event" : "chain";
@@ -1578,8 +1623,17 @@ static PyObject* task_to(const Data& d, const Task& task, const Bloons& b, std::
 
 static bool side_from(const Data& d, PyObject* o, Side& sd) {
     Seq t(o);
-    if (!t.ok() || t.size() != 14) { PyErr_SetString(PyExc_ValueError, "side tuple"); return false; }
+    if (!t.ok() || t.size() != 15) { PyErr_SetString(PyExc_ValueError, "side tuple"); return false; }
     if (!homing_from_py(t[13], sd)) return false;  // [package 2] SideState.homing (fs_projectiles.cpp)
+    {
+        Seq mm(t[14]);  // [redeploy] SideState.mask_mods (fs_aircraft.cpp)
+        if (!mm.ok()) return false;
+        for (Py_ssize_t i = 0; i < mm.size(); i++) {
+            MaskMod m;
+            if (!mask_mod_from(mm[i], &m)) return false;
+            sd.mask_mods.push_back(m);
+        }
+    }
     if (!as_i64(t[0], &sd.index)) return false;
     sd.map_name = intern(t[1]);
     sd.map_side = intern(t[2]);
@@ -1721,16 +1775,28 @@ static PyObject* side_to(const Data& d, const Side& sd, bool light) {
     for (size_t i = 0; i < sd.pending_tasks.size(); i++)
         PyList_SET_ITEM(pt, i, task_to(d, sd.pending_tasks[i], sd.bloons, gone_cache));
     for (PyObject* o : gone_cache) Py_XDECREF(o);
-    return Py_BuildValue("(LOONNNNNOONNNN)", sd.index, pystr(sd.map_name), pystr(sd.map_side), bl, sp,
+    PyObject* mm = PyTuple_New((Py_ssize_t)sd.mask_mods.size());  // [redeploy]
+    for (size_t i = 0; i < sd.mask_mods.size(); i++) PyTuple_SET_ITEM(mm, i, mask_mod_to(sd.mask_mods[i]));
+    return Py_BuildValue("(LOONNNNNOONNNNN)", sd.index, pystr(sd.map_name), pystr(sd.map_side), bl, sp,
                          mods, rnd, stats_to(sd.stats), sd.target_exclude, sd.damage_exclude, tw, tk, pt,
-                         homing_to_py(sd));
+                         homing_to_py(sd), mm);
 }
 
 static bool player_from(const Data& d, PyObject* o, Player& p) {
     Seq t(o);
-    if (!t.ok() || (t.size() != 18 && t.size() != 19)) { PyErr_SetString(PyExc_ValueError, "player tuple"); return false; }
+    if (!t.ok() || t.size() < 18 || t.size() > 20) { PyErr_SetString(PyExc_ValueError, "player tuple"); return false; }
     if (!as_i64(t[0], &p.index)) return false;
-    if (t.size() == 19) {  // [send-mirror] PlayerState.mirror_lag
+    if (t.size() == 20) {  // [limited] PlayerState.limited ((name, left), ...)
+        Seq lt(t[19]);
+        if (!lt.ok()) return false;
+        for (Py_ssize_t i = 0; i < lt.size(); i++) {
+            Seq e(lt[i]);
+            i64 n;
+            if (!e.ok() || e.size() != 2 || !as_i64(e[1], &n)) return false;
+            p.limited.push_back({intern(e[0]), n});
+        }
+    }
+    if (t.size() >= 19) {  // [send-mirror] PlayerState.mirror_lag
         Seq mf(t[18]);
         if (!mf.ok()) return false;
         for (Py_ssize_t i = 0; i < mf.size(); i++) {
@@ -1778,11 +1844,14 @@ static PyObject* player_to(const Player& p) {
     else { cur = Py_None; Py_INCREF(cur); }
     PyObject* mf = PyList_New((Py_ssize_t)p.mirror_lag.size());  // [send-mirror]
     for (size_t i = 0; i < p.mirror_lag.size(); i++) PyList_SET_ITEM(mf, i, PyLong_FromLongLong(p.mirror_lag[i]));
-    return Py_BuildValue("(LOddLdddNdLONNNdNNN)", p.index, p.loadout, p.cash, p.income, p.lives, p.income_timer,
+    PyObject* lt = PyTuple_New((Py_ssize_t)p.limited.size());  // [limited]
+    for (size_t i = 0; i < p.limited.size(); i++)
+        PyTuple_SET_ITEM(lt, i, Py_BuildValue("(OL)", pystr(p.limited[i].first), p.limited[i].second));
+    return Py_BuildValue("(LOddLdddNdLONNNdNNNN)", p.index, p.loadout, p.cash, p.income, p.lives, p.income_timer,
                          p.income_multiplier, p.game_time, pw, p.global_power_lock, p.send_unlock_reducers,
                          p.game_over ? Py_True : Py_False, opt_float_py(p.has_sync_cash, p.synced_cash),
                          opt_float_py(p.has_sync_income, p.synced_income), stats_to(p.stats), p.net_tick_timer,
-                         opt_int_py(p.has_sync_lives, p.synced_lives), cur, mf);
+                         opt_int_py(p.has_sync_lives, p.synced_lives), cur, mf, lt);
 }
 
 static bool pending_from(PyObject* o, PendingAction* a) {

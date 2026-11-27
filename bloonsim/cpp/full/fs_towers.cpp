@@ -135,8 +135,11 @@ void runnable_slots_into(Tower& t, const TowerSpec& ts, std::vector<i64>& res) {
 // runnable_slots_into clears it, and nothing but this call writes it while the slots run: process_tower is called only
 // from the process_towers loop, and nested scratch users lease their own vectors)
 FS_SPLIT static void process_tower(Ctx& c, Side& side, Tower& t, std::vector<i64>& slots) {
+    if (!t.enabled) {  // [redeploy] CBaseTower::Process: nothing while disabled; the CreateTower task's countdown runs
+        sub_tick_round_lifetime(side, t);
+        return;
+    }
     if (!sub_tick_lifetime(c, side, t)) return;  // package 7 tick_lifetime (fs_subtowers.cpp): removed, `t` is gone
-    if (!t.enabled) return;
     recombine_if_dirty(c, side, t);  // fs_modifiers.cpp (Village auras)
     // [pw-sabotage] CBaseTower::ProcessWeapon 0x1002b2ddb: no weapon Process while not functionally enabled
     // (ProcessWeapon returns 0; the sequence loop still runs)

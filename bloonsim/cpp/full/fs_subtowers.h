@@ -20,6 +20,7 @@ struct SubNode {
     // CreateTower (subtowers.create_subtower)
     int tower_type = -1;           // TowerType (interned); its specs are compiled by static.py (spec_for finds them)
     bool use_parent_level = false;  // UseParentTowerUpgradeLevel
+    bool has_parent = false;        // HasParentTower (CCreateTowerTask +0x200)
     bool has_round_life = false;    // TowerLifetime -> round_lifetime_left = f32(TowerLifetime)
     double round_life = 0.0;
     bool has_life = false;  // the base spec's Duration > 0 -> lifetime_left = f32(Duration) (towers.create_tower)
@@ -50,6 +51,7 @@ struct PendingAction;
 void init_keys_sub();
 // fs_towers.cpp process_tower: engine.towers.tick_lifetime; false when the tower expired (removed: do not touch it)
 bool sub_tick_lifetime(Ctx& c, Side& side, Tower& t);
+void sub_tick_round_lifetime(Side& side, Tower& t);  // towers.tick_round_lifetime
 // fs_towers.cpp process_towers: flags["pending_add"] (skipped by the loop) and the join after it (flag dropped, draw sort)
 bool sub_pending(const Tower& t);
 void sub_join_pending(Ctx& c, Side& side);

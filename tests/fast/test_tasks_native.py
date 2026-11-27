@@ -677,12 +677,22 @@ def test_cobra_player_damage_native(gd, cfull, native_all, lives):
         assert len(cash) == 1, _events(m, "collected")  # player 0's Cobra: the cash crate (a = 0)
 
 
-def test_cobra_bloon_boost_reducer_and_misdirection(gd, cfull, native_all):
+def test_cobra_bloon_boost_reducer_and_misdirection(gd, cfull, native_all, monkeypatch):
     """Cobra x/3 BoostReducer Bloon (Amount 10): Bloon Boost 30 -> 20 s, Tower Boost unchanged; Cobra x/4 Misdirection
-    (UseAbility after its 15 s start cooldown): AreaOfEffect > TransferGame, the reference's binary_only report
-    (UNIMPLEMENTED "TransferGame" once) natively."""
+    (UseAbility after its 15 s start cooldown): AreaOfEffect > TransferGame, each bloon flown to the other field and
+    released at its path start (docs/simulator/ida/misdirection.md). Digest-equal every tick; the reference moved
+    bloons both ways (else the test tests nothing)."""
+    from bloonsim.engine.tasks import special
     from bloonsim.match.actions import UseAbility
 
+    moved: collections.Counter = collections.Counter()
+    orig = special._transfer_bloon
+
+    def spy(ms_, gd_, ctx, task, src, row, dst):
+        moved[(src.index, dst.index)] += 1
+        return orig(ms_, gd_, ctx, task, src, row, dst)
+
+    monkeypatch.setattr(special, "_transfer_bloon", spy)
     ms = _cobra_state(gd, ("CobraMonkey@1/3", "CobraMonkey@2/4", "NinjaMonkey@2/2", "SuperMonkey@3/2"))
     for p in ms.players:
         for tr in p.powers:
@@ -695,7 +705,8 @@ def test_cobra_bloon_boost_reducer_and_misdirection(gd, cfull, native_all):
         assert 10.0 <= el["BloonPower_Boost"] < 10.02 and el["TowerPower_Boost"] > 21.0, el  # two x/3: 30 - 20
     used = [r for r in m.state.action_results if type(r.action).__name__ == "UseAbility" and r.accepted]
     assert {r.player for r in used} == {0, 1}, m.state.action_results
-    assert [e.data for e in _events(m, "unimplemented")] == [{"what": "TransferGame"}]
+    assert [e.data for e in _events(m, "unimplemented")] == []
+    assert moved[(0, 1)] and moved[(1, 0)], moved
 
 
 def test_cobra_zoo(gd, cfull, native_all):
@@ -722,8 +733,8 @@ def test_cobra_zoo_every_tick(gd, cfull, native_all):
     assert [p.send_unlock_reducers for p in m.state.players] == [1, 1]
     assert [p.lives for p in m.state.players] == [146, 146]
     used = [r.player for r in m.state.action_results if type(r.action).__name__ == "UseAbility" and r.accepted]
-    assert sorted(used) == [0, 1], m.state.action_results  # player 0 at +950, player 1 at +1200
-    assert [e.data for e in _events(m, "unimplemented")] == [{"what": "TransferGame"}]
+    assert sorted(used) == [0], m.state.action_results  # player 0 at +950 (player 1: no target in range)
+    assert [e.data for e in _events(m, "unimplemented")] == []
     for p in m.state.players:
         el = {tr.power: tr.elapsed for tr in p.powers}
         assert 20.0 <= el["TowerPower_Boost"] < 20.02 and 20.0 <= el["BloonPower_Boost"] < 20.02, el

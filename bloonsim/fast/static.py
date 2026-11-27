@@ -319,6 +319,8 @@ NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"bloon_adjustment", "boost_reducer", 
 #: flags dict and read natively by fs_projectiles.cpp tower_left_hand, fs_weapons.cpp launch_position and
 #: fs_actions.cpp do_command / apply_upgrade; bridge._tower_reason checks their types (int or bool)
 NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"hand", "launch_mirror"}
+#: [redeploy] tower +0x146 as a RedeployTower flight leaves it (engine.aircraft.can_upgrade_flag, fs_aircraft.cpp)
+NATIVE_TOWER_FLAGS = NATIVE_TOWER_FLAGS | {"can_upgrade"}
 #: [package 7] TowerState.flags keys of a CreateTower sub-tower (pending until its first TOWERS loop ends)
 NATIVE_SUBTOWER_FLAGS: frozenset[str] = NATIVE_TOWER_FLAGS | {"pending_add"}
 #: ProjectileState.private keys of a native projectile (spawn_projectile's keys, then payload / hit id / the world
@@ -347,7 +349,7 @@ WAVE2_TASK_TYPES: dict[str, str] = {
     "IncomeChange (Economy powers)": "fs_powers.cpp",
     "Movement MoveToTouch": "fs_projectiles.cpp",
     # [package 3] the fs_tasks.cpp ones are all native now: [sim-cobra] the Cobra tasks BloonAdjustment /
-    # BoostReducer / PlayerDamage (and TransferGame, a report); [C8-5] ChangeSubtaskEnabled (Heli x/4 aircraft:
+    # BoostReducer / PlayerDamage and TransferGame (Misdirection, live "transfer_game"); [C8-5] ChangeSubtaskEnabled (Heli x/4 aircraft:
     # runtime disabled_tasks, TT3_CHANGE_SUBTASK)
 }
 
@@ -889,7 +891,7 @@ def _node_powers(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], 
                  disable_powers=dis and bool(p.get("DisablePowers", False)),
                  disable_selling=dis and bool(p.get("DisableSellingTowers", False)),
                  multiplier=1.0 if dis else f32(float(p.get("Multiplier", 1.0))),
-                 source_mask=_source_mask(p) if t == "AddCashMult" else 0)
+                 source_mask=_source_mask(p) if t == "AddCashMult" else (1 if t == "UITowerCostMult" else 0))
     elif code == TT_PW_MONEY:
         rng = p.get("MoneyRange", [0, 0])
         d.update(lo=float(rng[0]), hi=float(rng[1]), money_mul=f32(float(p.get("MoneyMultiplier", 1.0))),
@@ -1031,15 +1033,22 @@ def _c_player_damage(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ..
              pd_min_health=int(p.get("MinHealth", 0)) & 0xFFFFFFFF)
 
 
-def _c_report(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
-    """tasks.special.binary_only for TransferGame (Cobra x/4 Misdirection): ``report_unimplemented(task.type)``, the
-    RedeployTower report node (fs_aircraft.cpp TT_AIR_REPORT reads only the node's type name)."""
+TT3_TRANSFER_GAME = 55  # fs_tasks.h TT_TRANSFER_GAME (50-53 are package 5's)
+
+
+def _c_transfer_game(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d: dict[str, Any]) -> None:
+    """engine.tasks.special.transfer_game (Cobra x/4 Misdirection): ``tg_cd`` = f32(CooldownTimes[type]) per type_idx,
+    -1.0 for a type without a key (the values are positive); its children are not run."""
+    cds = task.params.get("CooldownTimes") or {}
+    if any(not float(v) > 0.0 for v in cds.values()):
+        raise SpecUnsupported("TransferGame.CooldownTimes value")
     d["children"] = []
-    d["code"] = TT_AIR_REPORT
+    d.update(code=TT3_TRANSFER_GAME,
+             tg_cd=[f32(float(cds[n])) if n in cds else -1.0 for n in gd.bloon_order])
 
 
 NODE_COMPILERS.update({"BloonAdjustment": _c_bloon_adjustment, "BoostReducer": _c_boost_reducer,
-                       "PlayerDamage": _c_player_damage, "TransferGame": _c_report})
+                       "PlayerDamage": _c_player_damage, "TransferGame": _c_transfer_game})
 _LAUNCHED: "weakref.WeakKeyDictionary[Any, dict[str, frozenset[str]]]" = weakref.WeakKeyDictionary()
 
 
@@ -1147,7 +1156,8 @@ def _node_pkg7(gd: "GameData", weapon: Any, task: Any, path: tuple[int, ...], d:
     dur = rt.tower_fields.get("Duration", gd.towers[typ].raw.get("Duration"))
     tl = p.get("TowerLifetime")
     d.update(code=TT_CREATE_TOWER, sub={
-        "tower_type": typ, "use_parent_level": upl, "round_life": None if tl is None else f32(float(tl)),
+        "tower_type": typ, "use_parent_level": upl, "has_parent": bool(p.get("HasParentTower", False)),
+        "round_life": None if tl is None else f32(float(tl)),
         "life": f32(float(dur)) if dur is not None and float(dur) > 0 else None})
     return d
 
@@ -1523,7 +1533,9 @@ def ensure_map(gd: "GameData", data: Any, map_name: str, side: str, unknowns: An
                       float(rt.length), float(ox), float(oy),
                       # [package 3] the side-local points (RandomFire path search: core._find_nearest_path)
                       np.ascontiguousarray(rt.xs, dtype=np.float32).tobytes(),
-                      np.ascontiguousarray(rt.ys, dtype=np.float32).tobytes()))
+                      np.ascontiguousarray(rt.ys, dtype=np.float32).tobytes(),
+                      [(float(lo), float(hi)) for lo, hi in rt.gaps],  # [ug-hold]
+                      [(float(lo), float(hi)) for lo, hi in rt.underground_raw]))
     msd = gd.map(map_name).sides[side]
     pat = [tuple(int(i) for i in row) for row in msd.spawn_pattern] if msd.spawn_pattern else None
     lut = np.ascontiguousarray(route_length_lut(routes), dtype=np.float32)

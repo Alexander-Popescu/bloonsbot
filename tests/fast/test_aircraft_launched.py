@@ -180,8 +180,9 @@ def test_supply_drop_sale_with_pending_randomfire(gd, cfull, airset):
 
 
 def test_redeploy_flight_mode_native(gd, cfull, airset):
-    """The RedeployTower flight mode (no data tier offers it; set in the state): reported unimplemented, avoidance and a
-    zero generic move, natively and digest-equal."""
+    """The RedeployTower flight mode set in the state with no carried tower (id 0): the flight hovers (avoidance and a
+    zero generic move, UpdateMotion 0x10029e9c6), natively and digest-equal; [redeploy] the mode is ported, so nothing
+    is reported unimplemented."""
     from bloonsim.engine import aircraft as air
 
     def to_redeploy(st):
@@ -194,8 +195,9 @@ def test_redeploy_flight_mode_native(gd, cfull, airset):
 
     m, r = _zoo_pair(gd, "heli", mutate=to_redeploy)
     _lockstep(m, r, 300, 1)
-    assert "aircraft:RedeployTower" in m.state.reported.get("unimplemented", set())
-    assert "aircraft:RedeployTower" in r.state.reported.get("unimplemented", set())
+    assert "aircraft:RedeployTower" not in m.state.reported.get("unimplemented", set())
+    assert "aircraft:RedeployTower" not in r.state.reported.get("unimplemented", set())
+    assert any(air.state(t) is not None and air.state(t).mode == air.REDEPLOY for t in m.state.sides[0].towers.values())
 
 
 def test_compile_verdicts_6p(gd, cfull):

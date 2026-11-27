@@ -362,7 +362,17 @@ def _air_state_ok(st: Any) -> str | None:
         return "aircraft patrol types"
     if not all(v is None or type(v) is int for v in (st.pursuit, st.curve_target)):
         return "aircraft target types"
+    if type(st.carry_id) is not int or not _f2(st.drop) or type(st.wait) is not float or \
+            not all(type(v) is bool for v in (st.carrying, st.waiting, st.saved_flag)) or \
+            not (st.mask_mod is None or _mask_mod_ok(st.mask_mod)):
+        return "aircraft redeploy types"
     return None
+
+
+def _mask_mod_ok(m: Any) -> bool:
+    """[redeploy] a data.mask modifier tuple: ("circle", x, y, r, flags) / ("area", x, y, w, h, flags)."""
+    n = {"circle": 5, "area": 6}.get(m[0]) if type(m) is tuple and m else None
+    return n == len(m) and all(type(v) is float for v in m[1:-1]) and type(m[-1]) is int
 
 
 def _aircraft_reason(gd: "GameData", side: Any, t: Any, root: Any) -> FallbackReason | None:
@@ -413,7 +423,8 @@ def _air_pack(st: Any) -> tuple:
     return (st.mode, st.prev_mode, st.path_index, st.on_path, st.dist, st.vel, st.centre, st.terminate_at_end,
             st.move_target, st.patrol, st.patrol_idx, st.pursuit, st.use_target_path, st.curve_idx, st.curve_target,
             st.join_t, st.join_d, st.has_path, st.elapsed, st.remove, st.curves,
-            None if cp is None else (cp.pts, cp.cum))
+            None if cp is None else (cp.pts, cp.cum),
+            (st.carry_id, st.drop, st.carrying, st.waiting, st.wait, st.mask_mod, st.saved_flag))  # [redeploy]
 
 
 def _air_unpack(t: tuple) -> Any:
@@ -423,7 +434,9 @@ def _air_unpack(t: tuple) -> Any:
     return AirState(mode=t[0], prev_mode=t[1], path_index=t[2], on_path=t[3], dist=t[4], vel=t[5], centre=t[6],
                     terminate_at_end=t[7], move_target=t[8], patrol=t[9], patrol_idx=t[10], pursuit=t[11],
                     use_target_path=t[12], curve_idx=t[13], curves=t[20], curve_target=t[14], join_t=t[15],
-                    join_d=t[16], custom_path=cp, has_path=t[17], elapsed=t[18], remove=t[19])
+                    join_d=t[16], custom_path=cp, has_path=t[17], elapsed=t[18], remove=t[19], carry_id=t[22][0],
+                    drop=t[22][1], carrying=t[22][2], waiting=t[22][3], wait=t[22][4], mask_mod=t[22][5],
+                    saved_flag=t[22][6])
 
 
 def _ref_native(gd: "GameData", type_name: str) -> bool:
@@ -494,6 +507,11 @@ def _task_reason(gd: "GameData", task: Any) -> FallbackReason | None:
               and len(task.totals) == 5 and all(_i(x) for x in task.totals) and _f(task.elapsed) and _b(task.alive)
               and _b(task.remove_on_round_end))
         return None if ok else FallbackReason("task", "sacrifice field types", task.owner_tower)
+    if kind == "transfer_game":  # the Cobra's TransferState (no task reference; fs_io.cpp live_from)
+        ok = (_i(task.id) and _i(task.owner_tower) and _i(task.owner_player) and _i(task.bloon)
+              and _i(task.bloon_side) and _pt(task.pos) and _pt(task.target) and _pt(task.arrival)
+              and _b(task.transferred) and _b(task.alive) and _b(task.remove_on_round_end))
+        return None if ok else FallbackReason("task", "transfer_game field types", task.owner_tower)
     if kind in _MOD_TASK_KINDS:
         return None  # [package 4] TowerModifier live tasks (fs_modifiers.cpp); their towers are checked as towers
     if kind in _COL_KINDS:
@@ -592,6 +610,8 @@ def check_supported(ms: "MatchState", gd: "GameData") -> FallbackReason | None:
         for bid, pids in side.homing.items():
             if type(bid) is not int or type(pids) is not list or not all(type(x) is int for x in pids):
                 return R("homing", "homing entry types")
+        if not all(_mask_mod_ok(m) for m in side.mask_mods):  # [redeploy] fs_aircraft.cpp mask_mod_from
+            return R("tower_state", "mask modifier types")
         for t in side.towers.values():
             r = _tower_reason(gd, side, t)
             if r:
@@ -887,7 +907,8 @@ def _bloons_pack(b: Any) -> tuple:
             [(bid, [_status_pack(st) for st in sts.values()]) for bid, sts in b.statuses.items()],
             list(b.hit_ring.items()), list(b.moab_ancestors.items()), list(b.overflow.items()),
             list(b.last_damage_type.items()), list(b.engine_flags.items()), list(b.regrow_history.items()),
-            [(bid, (float(h), bool(f))) for bid, (h, f) in (getattr(b, "ug_hold", None) or {}).items()])  # [ug-hold]
+            [(bid, bool(g)) for bid, g in (getattr(b, "ug_hold", None) or {}).items()],  # [ug-hold]
+            [(bid, (int(ti), float(h))) for bid, (ti, h) in (getattr(b, "upgrade_to", None) or {}).items()])
 
 
 def _tower_pack(gd: "GameData", t: Any) -> tuple:
@@ -1088,6 +1109,9 @@ def _task_pack(gd: "GameData", p: Any) -> tuple:
     if p.kind == "sacrifice":  # package 3 (fs_io.cpp live_from)
         return ("sacrifice", p.id, p.owner_tower, p.owner_player, list(p.totals), p.elapsed, p.alive,
                 p.remove_on_round_end)
+    if p.kind == "transfer_game":
+        return ("transfer_game", p.id, p.owner_tower, p.owner_player, p.bloon, p.bloon_side, p.pos, p.target,
+                p.arrival, p.transferred, p.alive, p.remove_on_round_end)
     if p.kind in _MOD_TASK_KINDS:
         return _modtask_pack(p)
     if p.kind in _PW_TASK_KINDS:  # [package 8]
@@ -1122,7 +1146,8 @@ def _side_pack(side: Any, gd: "GameData") -> tuple:
             _stats_pack(side.stats), side.target_exclude_types, side.damage_exclude_types,
             [_tower_pack(gd, t) for t in side.towers.values()], [_task_pack(gd, t) for t in side.tasks.values()],
             [_task_pack(gd, t) for t in side.pending_tasks],
-            [(int(b), list(p)) for b, p in side.homing.items()])  # [package 2] homing observers
+            [(int(b), list(p)) for b, p in side.homing.items()],  # [package 2] homing observers
+            tuple(side.mask_mods))  # [redeploy] the map mask modifiers
 
 
 def _player_pack(p: Any) -> tuple:
@@ -1130,7 +1155,8 @@ def _player_pack(p: Any) -> tuple:
             [(t.power, t.max_uses, t.uses, t.elapsed) for t in p.powers], p.global_power_lock,
             p.send_unlock_reducers, bool(p.game_over), p.synced_opponent_cash, p.synced_opponent_income,
             _stats_pack(p.stats), p.net_tick_timer, p.synced_opponent_lives, p.cursor,
-            [int(x) for x in getattr(p, "mirror_lag", ())])  # [send-mirror]
+            [int(x) for x in getattr(p, "mirror_lag", ())],  # [send-mirror]
+            tuple((str(k), int(v)) for k, v in p.limited.items()))  # [limited] fs_actions.cpp do_place
 
 
 #: [C3] fs_actions.cpp PendingKind codes of the tower actions
@@ -1201,7 +1227,7 @@ def _tower_extra(sa: Any, gd: "GameData | None") -> tuple[int, tuple] | None:
     if t is A.CollectAt:  # package 5 fs_collectables col_collect_at / col_hover_collect / bank_withdraw
         return (PA_COLLECT, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
     if t is A.HoverCollect:
-        return (PA_HOVER, (float(a.x), float(a.y))) if _num(a.x) and _num(a.y) else None
+        return (PA_HOVER, (float(a.x), float(a.y), bool(a.claim))) if _num(a.x) and _num(a.y) else None
     if t is A.WithdrawBank:
         return (PA_WITHDRAW, (a.tower_id,)) if _int(a.tower_id) else None
     if t is A.CollectIds:  # [collects] fs_collectables col_collect_ids
@@ -1354,7 +1380,8 @@ def _bloons_unpack(b: Any, t: tuple) -> None:
     b.last_damage_type = dict(t[24])
     b.engine_flags = dict(t[25])
     b.regrow_history = dict(t[26])
-    b.ug_hold = {bid: (h, f) for bid, (h, f) in t[27]}  # [ug-hold]
+    b.ug_hold = dict(t[27])  # [ug-hold]
+    b.upgrade_to = {bid: (ti, h) for bid, (ti, h) in t[28]}  # [pw-bloon]
 
 
 def _side_unpack(side: Any, t: tuple, light: bool = False) -> None:
@@ -1379,6 +1406,7 @@ def _side_unpack(side: Any, t: tuple, light: bool = False) -> None:
     side.tasks = {p.id: p for p in (_task_unpack(x) for x in t[11])}
     side.pending_tasks = [_task_unpack(x) for x in t[12]]
     side.homing = {b: p for b, p in t[13]}
+    side.mask_mods = tuple(t[14])  # [redeploy]
     # [package 3] the pending RandomFires of one removed tower share one TowerState (engine.towers.remove_tower)
     shared: dict[int, Any] = {}
     for k in list(side.tasks.values()) + side.pending_tasks:
@@ -1424,6 +1452,11 @@ def _task_unpack(t: tuple) -> Any:
 
             return SacrificeState(id=t[1], owner_tower=t[2], owner_player=t[3], totals=t[4], elapsed=t[5],
                                   kind="sacrifice", alive=t[6], remove_on_round_end=t[7])
+        if t[0] == "transfer_game":
+            from bloonsim.engine.tasks.special import TransferState
+
+            return TransferState(id=t[1], owner_tower=t[2], owner_player=t[3], bloon=t[4], bloon_side=t[5], pos=t[6],
+                                 target=t[7], arrival=t[8], transferred=t[9], alive=t[10], remove_on_round_end=t[11])
         return _modtask_unpack(t) if t[0].startswith("tower_modifier") else _col_task_unpack(t)
     return ProjectileState(id=t[0], owner_tower=t[1], owner_player=t[2], task_ref=(t[3], t[4]), x=t[5], y=t[6],
                            prev_x=t[7], prev_y=t[8], heading=t[9], speed=t[10], kind="projectile", alive=t[11],
@@ -1451,6 +1484,7 @@ def _player_unpack(p: Any, t: tuple) -> None:
     p.synced_opponent_lives = t[16]
     p.cursor = t[17]  # [package 6] SetCursor position (fs_aircraft.cpp apply_cursor)
     p.mirror_lag = [int(x) for x in t[18]] if len(t) > 18 else []  # [send-mirror]
+    p.limited = {k: v for k, v in t[19]}  # [limited]
 
 
 def template_like(ms: "MatchState") -> "MatchState":

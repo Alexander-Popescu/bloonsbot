@@ -54,6 +54,17 @@ inline float F(double x) { return (float)x; }
 #if defined(__FLT_EVAL_METHOD__) && __FLT_EVAL_METHOD__ != 0
 #error "f32 / F need FLT_EVAL_METHOD 0 (no excess precision)"
 #endif
+// ClosestPointOnLine(a, b, p, clamp = true) @0x10085346c (engine.paths.closest_point_on_line): u = (b - a) / |b - a|
+// ((1, 1) when the length is 0), proj = (p - a).u; proj < 0 -> a, proj <= |b - a| -> a + u * proj, else b
+inline void closest_point_on_line(float ax, float ay, float bx, float by, float px, float py, float* cx, float* cy) {
+    float dx = bx - ax, dy = by - ay;
+    float ln = std::sqrt(dx * dx + dy * dy);
+    float ux = ln == 0.0f ? dx : dx / ln, uy = ln == 0.0f ? dy : dy / ln;
+    float proj = (px - ax) * ux + (py - ay) * uy;
+    if (proj < 0.0f) { *cx = ax; *cy = ay; return; }
+    if (proj <= ln) { *cx = ax + ux * proj; *cy = ay + uy * proj; return; }
+    *cx = bx; *cy = by;
+}
 constexpr float DT_F = 0.016666668f;  // constants.DT
 const double DT = (double)DT_F;
 
@@ -246,6 +257,7 @@ struct Route {
     std::vector<float> xs, ys, cum;  // xs/ys: world points (engine.paths RuntimeRoute.c_arrays)
     std::vector<std::pair<float, float>> ug;
     bool ug_left_open = false;
+    std::vector<std::pair<float, float>> gaps, ug_raw;  // [ug-hold] RuntimeRoute.gaps / underground_raw, (lo, hi]
     float length = 0.0f;
     float ox = 0.0f, oy = 0.0f;  // field origin: route_point returns world - origin (side-local)
     // [C4a] segment search start per ROUTE_BUCKET_W of distance: bucket[b] = the segment index of distance b * w
@@ -581,10 +593,15 @@ struct Sparse {
     bool has(i64 r) const { return st[r] != 0; }
 };
 
-// [ug-hold] BloonTable.ug_hold: a child keeps its parent's path (underground) flag until its distance passes `hold`
+// [ug-hold] BloonTable.ug_hold: the link-gap move flag a child took from its parent, kept until its first move
 struct UgHold {
-    float hold = 0.0f;
-    u8 flag = 0;
+    u8 gap = 0;
+};
+
+// [pw-bloon] BloonTable.upgrade_to: a spawn-modifier rank-up not done yet (CBloon +0x288): the new type and health
+struct UpgradeTo {
+    i64 ti = 0;
+    float health = 0.0f;
 };
 
 struct Bloons {
@@ -608,7 +625,8 @@ struct Bloons {
     Sparse<int> last_damage_type;  // interned damage type name ("" allowed)
     Sparse<i64> engine_flags;
     Sparse<std::vector<i64>> regrow_history;  // tuple
-    Sparse<UgHold> ug_hold;  // [ug-hold] (hold, flag)
+    Sparse<UgHold> ug_hold;  // [ug-hold] the inherited gap flag
+    Sparse<UpgradeTo> upgrade_to;  // [pw-bloon]
     std::vector<GoneTower> gone;  // removed towers still referenced by statuses (StatusInst::gone), fs_status.cpp
     // [C9-1] lazy compaction (fs_bloons.cpp purge_dead): a purged row is a dead row the reference's BloonTable.compact
     // has already dropped; it stays in the columns (alive 0, no sparse entries) until the real compaction runs
@@ -879,7 +897,7 @@ struct Task {
     Box<RoundDurTask> rd;  // TK_ROUND_DURATION
     Box<ColTask> c;  // kinds TK_COLLECTABLE / TK_HOVER_COLLECT / TK_RANDOMFIRE (fs_collectables.h)
     Box<PwTask> pw;  // package 8 power live kinds TK_PW_* (fs_powers.h; id() reads pw->id, which c.id mirrored before)
-    bool is_live3() const { return kind >= TK_TIMER && kind <= TK_SPAWN_EVENT; }
+    bool is_live3() const { return kind >= TK_TIMER && kind <= TK_TRANSFER; }
     bool is_pw() const { return kind >= TK_PW_PROFILE && kind <= TK_PW_WIPE; }
     i64 id() const {
         if (kind == TK_PROJECTILE) return p.id;
@@ -960,6 +978,7 @@ struct Side {
     // [package 2] SideState.homing: bloon id -> ids of the Target projectiles observing it (insertion order; an entry is
     // removed by the bloon's event, engine.projectiles.homing_event)
     std::vector<std::pair<i64, std::vector<i64>>> homing;
+    std::vector<MaskMod> mask_mods;  // [redeploy] SideState.mask_mods (CMapMask modifier list)
     Grid grid;  // scratch
     Tower* tower(i64 id) {
         for (auto& t : towers)
@@ -994,6 +1013,8 @@ struct Player {
     double cursor_x = 0, cursor_y = 0;
     std::vector<int> loadout_towers;  // [C3] MatchConfig.loadouts[index].towers (PlaceTower's loadout test)
     std::vector<i64> mirror_lag;      // [send-mirror] PlayerState.mirror_lag (match.sends.mirror_record)
+    // [limited] PlayerState.limited: (interned tower name, placements left) in loadout order (fs_actions.cpp do_place)
+    std::vector<std::pair<int, i64>> limited;
 };
 
 struct RoundTimer {
@@ -1062,6 +1083,7 @@ struct PendingAction {
     int spec = -1;             // PlaceTower: the (type, ()) spec index, -1 = a type fs_actions.cpp cannot create
     i64 transit = -1;          // [send-split] SendBloons / ActivatePower .transit_ticks (-1 = None: the network latency)
     std::vector<i64> ids;      // [collects] CollectIds.ids
+    bool claim = true;         // HoverCollect.claim
     // [send-split] match.network.transit_latency of transit (< 0: the network latency)
     double transit_latency() const { return transit < 0 ? -1.0 : ((double)(transit > 1 ? transit : 1) - 0.5) * DT; }
 };
@@ -1267,6 +1289,7 @@ bool owns_monkey_town(const State& s, int player);
 void process_bloons(Ctx& c);
 i64 add_bloon(Ctx& c, Side& side, int type_name, bool sent, bool camo, bool regrow);
 void route_point(const Route& r, float d, float* ox, float* oy, bool* ug);
+void hold_move_gap(Side& side, i64 row);  // [ug-hold] fs_bloons.cpp
 float bloon_speed(const Data& d, int ti, i64 round);
 double initial_health(const Data& d, int ti, i64 round, bool sent, bool freeplay);
 void reset_pattern_on_round_end(Side& side);

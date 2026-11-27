@@ -33,6 +33,7 @@ static const float CELL_W = 21.0f, CELL_H = 24.0f;  // constants.GRID_CELL_PX (5
 static const i64 GRID_COLS = 24, GRID_ROWS = 16;
 static const double SIDE_W = 240.0, SIDE_H = 320.0;
 static const i64 BF_INACTIVE = 0x2;  // BF_LOCKED, HIT_MEMORY_RING: fs_bloons.cpp
+static const i64 BF_PIERCE_ICE = 0x8, BF_PIERCE_ABSZERO = 0x10;  // status.BF_PIERCE_ICE (+0x2a0 Piercing, Ice-class)
 
 // [C4b] force-inline a hot lambda / helper (keeps the captured locals in registers instead of a closure in memory)
 #define FS_INLINE __attribute__((always_inline))
@@ -205,6 +206,7 @@ static inline void fire_direction(const TCtx& t, double* dx, double* dy) {
 }
 
 bool is_frozen(const Data& d, const Bloons& b, i64 row);
+i64 ice_piercing(const Data& d, const Bloons& b, i64 row);
 i64 immunity_mask(const Data& d, const Bloons& b, i64 row);
 bool task_can_damage_bloon(const Data& d, const Bloons& b, i64 row, int dtype);
 HitResult apply_damage(Ctx& c, Side& side, i64 row, i64 amount, int dtype, bool can_pop_all, bool has_src, i64 src);
@@ -332,7 +334,7 @@ double add_cash_source(Ctx& c, i64 player, double amount, int source);
 // until package 0b (cpp-actions) wires them: returns as the Python functions
 double col_collect_at(Ctx& c, i64 player, double x, double y);  // collectables.collect_at
 double col_collect_ids(Ctx& c, i64 player, const std::vector<i64>& ids);  // [collects] collectables.collect_ids
-bool col_hover_collect(Ctx& c, i64 player, double x, double y);  // collectables.hover_collect
+bool col_hover_collect(Ctx& c, i64 player, double x, double y, bool claim);  // collectables.hover_collect
 double bank_withdraw(Ctx& c, i64 player, i64 tower_id);           // collectables.withdraw_bank
 
 // ------------------------------------------------------------------------------------------------------------
@@ -349,6 +351,13 @@ u64 regen_high_bits(Side& side, i64 row);
 float regrow_rate(Side& side, i64 row, u64 high_bits = 0, bool split = false);
 bool needs_interleave(const Bloons& b);
 void status_on_delete(Ctx& c, Side& side, i64 row);
+// [misdir] CBloon::RemoveStatusEffect(mask), status.set_bloon_flags, the Misdirection marker (TransferGame)
+void status_remove_mask(Ctx& c, Side& side, i64 row, u64 mask);
+void status_set_flags(Bloons& b, i64 row, i64 on, i64 off);
+void status_add_misdirection(Bloons& b, i64 row);
+// [misdir] special._transfer_bloon (fs_bloons.cpp): the row moves from `src` to `dst` as Add(b, false, false) puts it
+// there, at the screen point (wx, wy); returns its new id, *ax / *ay = the start of its new path (screen)
+i64 transfer_bloon(Ctx& c, Side& src, i64 row, Side& dst, double wx, double wy, double* ax, double* ay);
 void status_on_pop(Ctx& c, Side& side, i64 prow, const std::vector<i64>& child_ids, bool del);
 void status_on_regrow(Ctx& c, Side& side, i64 old_row, i64 new_row);
 void status_remove_on_pop(Side& side, const std::vector<i64>& child_ids);

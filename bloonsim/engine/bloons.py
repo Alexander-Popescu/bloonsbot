@@ -154,12 +154,20 @@ class BloonTable:
     #: [RE-BLOONS] id -> CRegenStatusEffect type history (type_idx, oldest first); the back is the current type.
     #: Absent for bloons that never had Regen (or were built without one: the graph fallback is used).
     regrow_history: dict[int, tuple[int, ...]] = field(default_factory=dict)
-    #: [ug-hold] id -> (hold distance, path flag): a child keeps the path (underground) flag of its parent until its
-    #: distance passes the parent's (the parent's move cursor), then the route mask again (:func:`_apply_ug_hold`).
-    #: Interchange 230913 s0 6939-6940: a Black popped at 111.0 (past the underpass (95.8, 108.2]) puts its first
-    #: Pink at 102.6, inside it; the game's Ninja shuriken hits that Pink at 103.95 (the sim had it underground).
-    #: Sparse: only children whose route mask differs from the inherited flag somewhere on [own distance, hold].
-    ug_hold: dict[int, tuple[float, bool]] = field(default_factory=dict, metadata={"digest": "unless_default"})
+    #: [pw-bloon] id -> (type index, health) of a spawn-modifier rank-up not done yet: CBloon +0x288, set by
+    #: ``apply_rank_increase_to_bloon`` @0x100106da3 at spawn; the bloon keeps its type until the next BLOONS phase,
+    #: where ``CBloonManager::Process`` runs its Process (it moves as the old type) and then ``UpgradeBloon``
+    #: @0x10010bd22 (a new bloon, appended)
+    upgrade_to: dict[int, tuple[int, float]] = field(default_factory=dict, metadata={"digest": "unless_default"})
+    #: [ug-hold] id -> the link-gap move flag (0x200 of CBloon +0x354) a child took from its parent, kept until the
+    #: child's first move (:func:`_drop_ug_hold`). ``CBloonManager::PopBloon`` @0x10010b13c places each child with
+    #: its own ``UpdateMotion(0, 0)`` (+0x37c, the flags copy, from the child's own distance) and then copies the
+    #: parent's move result +0x344..+0x37b over the child's (flags +0x354 included); ``CBloon::IsUnderground``
+    #: @0x100173460 = not a MOAB, +0x37c & 2 (underground link) and not +0x355 & 2 (gap). Until the child moves it is
+    #: underground when its own located link is and the parent was not in a link gap (:func:`_pop`); its next
+    #: ``UpdateMotion`` writes both from its own position (the route mask). Every child on a route with underground
+    #: links has an entry until it moves: its distance can change without a move (a MoveOnCurve release offset).
+    ug_hold: dict[int, bool] = field(default_factory=dict, metadata={"digest": "unless_default"})
 
     def __setstate__(self, state: Any) -> None:
         """Unpickle / copy (a slotted object's state is ``(None, {slot: value})``); a table pickled before a field
@@ -209,7 +217,7 @@ class BloonTable:
             setattr(self, name, getattr(self, name)[: self.n][keep])
         self.n = int(keep.sum())
         for d in (self.statuses, self.hit_ring, self.moab_ancestors, self.overflow, self.last_damage_type,
-                  self.engine_flags, self.regrow_history, self.ug_hold):
+                  self.engine_flags, self.regrow_history, self.ug_hold, self.upgrade_to):
             if d:
                 for bid in dead_ids.tolist():
                     d.pop(bid, None)
@@ -353,17 +361,20 @@ def initial_health(gd: "GameData", type_name: str, round_index: int, *, sent: bo
     round < DifficultyMOABFullStrengthRound (``Add`` only, never children); Freeplay Ceramic = 38."""
     r = gd.rules
     d = gd.bloons[type_name]
-    h = f32(d.initial_health)
+    # CBloonFactory::Instantiate @0x100083d92: health = InitialHealth x CGameRules::GetBloonInitialHealthModifier
+    # @0x10029cca4 (type, current round): m = 1, MOAB-class past DifficultyMOABHealthRound m = f32(over x inc) + 1, then
+    # m x BloonInitialHealthModifier[type] for any type; CBloonManager::Add halves a sent MOAB-class bloon after that
+    m = f32(1.0)
     if d.is_moab_class:
         over = round_index - r.difficulty_moab_health_round
         if over > 0:
-            mult = f32(1.0 + f32(f32(float(over)) * f32(r.difficulty_moab_health_increase_per_round)))
-            h = f32(h * mult)
-        mods = r.bloon_initial_health_modifier
-        if mods and type_name in mods:
-            h = f32(h * f32(float(mods[type_name])))
-        if sent and round_index < r.difficulty_moab_full_strength_round:
-            h = f32(h * SENT_MOAB_HEALTH_FACTOR)
+            m = f32(1.0 + f32(f32(float(over)) * f32(r.difficulty_moab_health_increase_per_round)))
+    mods = r.bloon_initial_health_modifier
+    if mods and type_name in mods:
+        m = f32(m * f32(float(mods[type_name])))
+    h = f32(f32(d.initial_health) * m)
+    if d.is_moab_class and sent and round_index < r.difficulty_moab_full_strength_round:
+        h = f32(h * SENT_MOAB_HEALTH_FACTOR)
     if freeplay and type_name == "Ceramic":
         h = f32(FREEPLAY_CERAMIC_HEALTH)
     return h
@@ -459,15 +470,18 @@ def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: 
     bid = ctx.new_id()
     statuses: dict[int, object] = {}
     upgraded = False
+    up_to = None
     if side.spawn_modifiers:
         # [pw-bloon] the CBloonManager::Add modifier loop: filter, persists, rank-up, health, speed status
         from bloonsim.engine.tasks.powers_bloon import apply_at_spawn
 
+        h0 = health
         new_type, health, statuses, upgraded = apply_at_spawn(side, gd, ctx, type_name, sent=sent, health=health,
                                                               round_index=rnd)
         if upgraded:
-            type_name = new_type
-            ti = t.index[new_type]
+            # the rank-up is the pending +0x288 (BloonTable.upgrade_to); the bloon spawns as its own type
+            up_to = (t.index[new_type], float(health))
+            health = h0
     r = routes[node]
     x, y, ug_here = r.point_at(0.0)  # position_at + underground_mask at 0
     ug = bool(t.can_go_underground[ti]) and ug_here
@@ -477,6 +491,8 @@ def add_bloon(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: 
              natural=not sent, underground=ug, spawn_round=rnd, freeplay=freeplay)
     if statuses:
         b.statuses[bid] = statuses
+    if up_to is not None:
+        b.upgrade_to[bid] = up_to
     if regrow:
         # [RE-BLOONS] CRegenStatusEffect::Apply pushes the current type; [pw-bloon] a spawn-modifier rank-up empties it
         b.regrow_history[bid] = () if upgraded else (ti,)
@@ -585,6 +601,8 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         t = tables(gd)
         routes = field_routes(side, gd, ctx)
         leak, due, todo = _move_cpp(side, gd, ctx, t, routes, _route_lut(side, gd, ctx), n0)
+        if b.upgrade_to:
+            todo = _upgrade_due(b, n0, leak, due, todo)
         if todo.size:
             _resolve(ms, side, gd, ctx, t, routes, todo, leak, due)
     elif n0:
@@ -622,9 +640,13 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
                 mv_rows = mv_local + lo
                 b.distance[mv_rows] = (b.distance[mv_rows] + step[mv_local]).astype(np.float32)
                 _update_positions(side, routes, mv_rows, t.can_go_underground)
+                if b.ug_hold:
+                    _drop_ug_hold(b, mv_rows)
 
         front = 0
         due = np.zeros(n0, dtype=np.bool_)
+        if b.upgrade_to:
+            _upgrade_due(b, n0, leak, due, np.zeros(0, dtype=np.int64))
         eligible = None
         if b.regrow[:n0].any():
             eligible = active & b.regrow[:n0]
@@ -677,9 +699,18 @@ def process_bloons(ms: "MatchState", gd: "GameData", ctx: "StepContext") -> None
         todo = np.flatnonzero(leak[done:] | (active[done:] & b.popped[done:n0]) | due[done:]) + done
         if todo.size or pending:
             _resolve(ms, side, gd, ctx, t, routes, todo, leak, due, pending=pending, flush=True)
-    if b.ug_hold:
-        _apply_ug_hold(side, gd)
     _grid_hook(ms, side, gd, ctx)
+
+
+def _upgrade_due(b: "BloonTable", n0: int, leak: np.ndarray, due: np.ndarray, todo: np.ndarray) -> np.ndarray:
+    """[pw-bloon] Rows with a pending spawn-modifier rank-up (``upgrade_to``) come due like a regrow: after their
+    Process, ``CBloonManager::Process`` upgrades a bloon whose +0x288 is set (0x10010bb7a). Returns ``todo`` with them."""
+    rows = [int(np.searchsorted(b.id[:n0], bid)) for bid in b.upgrade_to]
+    rows = [i for i in rows if i < n0 and int(b.id[i]) in b.upgrade_to and b.alive[i] and not leak[i]]
+    if not rows:
+        return todo
+    due[rows] = True
+    return np.union1d(todo, np.asarray(rows, dtype=np.int64)).astype(np.int64)
 
 
 def _early_pop_rows(b: "BloonTable", n0: int) -> frozenset[int]:
@@ -796,6 +827,10 @@ def _move_cpp(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTab
         b, n0, leak, _route_pack(routes), speed_table(gd, rnd), t.zomg_idx, ZOMG_MIN_SPEED_FRACTION,
         late_speed_factor(rnd), ctx.dt, *ov, t.can_go_underground, not ctx.unknowns.regrow_timer_runs_at_spawned_type,
         REGROW_INTERVAL_S)
+    if b.ug_hold:  # [ug-hold] the rows bloons_move moved: alive, not leaking, not stopped
+        moved = b.alive[:n0] & ~leak
+        moved[ov[0][ov[2]]] = False
+        _drop_ug_hold(b, np.flatnonzero(moved))
     return leak, due, todo
 
 
@@ -947,39 +982,35 @@ def _ring(values: list[int], cap: int) -> list[int]:
     return values[-cap:] if len(values) > cap else values
 
 
-def _path_flag(b: BloonTable, r: "RuntimeRoute", row: int) -> tuple[float, bool]:
-    """[ug-hold] (hold, path flag) a bloon hands to its children: its own held flag while it is still within its hold,
-    else the route's underground mask at its distance (the type does not enter: a MOAB's path flag is handed down);
-    the hold is the furthest of its own hold and its distance."""
-    d = float(b.distance[row])
+def _move_gap(b: BloonTable, r: "RuntimeRoute", row: int) -> bool:
+    """[ug-hold] The link-gap move flag a bloon hands to its children: the inherited one while it has not moved,
+    else the route's gap at its distance."""
     h = b.ug_hold.get(int(b.id[row])) if b.ug_hold else None
-    if h is not None and d <= h[0]:
-        return float(h[0]), bool(h[1])
-    return d, bool(r.underground and r.point_at(d)[2])
+    return r.gap_at(float(b.distance[row])) if h is None else h
 
 
-def _hold_needed(r: "RuntimeRoute", cd: float, hold: float, flag: bool) -> bool:
-    """[ug-hold] Whether the route mask differs from ``flag`` somewhere on [cd, hold] (a child at ``cd``)."""
-    if cd > hold or not r.underground:
-        return False
-    if bool(r.point_at(cd)[2]) != flag:
-        return True
-    return any(cd <= lo <= hold or cd <= hi <= hold for lo, hi in r.underground)
-
-
-def _apply_ug_hold(side: "SideState", gd: "GameData") -> None:
-    """[ug-hold] End of the BLOONS phase: a held child within its hold keeps the inherited flag (the move wrote the
-    route mask), past it the entry is dropped (the mask stands)."""
+def hold_move_gap(side: "SideState", gd: "GameData", ctx: "StepContext", row: int) -> None:
+    """[ug-hold] Before a distance change that is not a move (``CMoveToPathStatusEffect::SelectTargetLocation``
+    @0x1001e2754, the ``CMoveOnCurveStatusEffect::Apply`` release offset): the bloon keeps the flags of its last
+    ``UpdateMotion``, so the gap flag at its old distance is held (an entry already held stays)."""
     b = side.bloons
-    can = tables(gd).can_go_underground
+    bid = int(b.id[row])
+    if bid in b.ug_hold:
+        return
+    r = field_routes(side, gd, ctx)[int(b.route[row])]
+    if r.underground:
+        b.ug_hold[bid] = r.gap_at(float(b.distance[row]))
+
+
+def _drop_ug_hold(b: BloonTable, moved: np.ndarray) -> None:
+    """[ug-hold] The entries of the rows that just moved (ascending row indices): their ``UpdateMotion`` wrote the
+    flags from their own position."""
     n = b.n
     for bid in list(b.ug_hold):
-        hold, flag = b.ug_hold[bid]
         r = int(np.searchsorted(b.id[:n], bid))
-        if r >= n or int(b.id[r]) != bid or not bool(b.alive[r]) or float(b.distance[r]) > hold:
+        k = int(np.searchsorted(moved, r))
+        if r < n and int(b.id[r]) == bid and k < moved.size and int(moved[k]) == r:
             del b.ug_hold[bid]
-            continue
-        b.underground[r] = flag and bool(can[int(b.type_idx[r])])
 
 
 def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, routes: dict[int, "RuntimeRoute"],
@@ -1059,7 +1090,7 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
     rnd = side.round.round
     route = int(b.route[row])
     r = routes[route]
-    p_hold, p_flag = _path_flag(b, r, row)  # [ug-hold]
+    p_gap = _move_gap(b, r, row) if r.underground else False  # [ug-hold]
     child_fp = bool(b.freeplay[row]) and ctx.unknowns.freeplay_status_inherited
     ring = b.hit_ring.get(pid)
     anc = list(b.moab_ancestors.get(pid, ()))
@@ -1079,12 +1110,11 @@ def _pop(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTables, 
         child_ids.append(cid)
         camo = bool(b.camo[row]) and not bool(t.camo_immune[c])
         rg = bool(b.regrow[row]) and not bool(t.regen_immune[c])
-        x, y, ug_here = r.point_at(cd)  # position_at + underground_mask at cd
-        if float(cd) <= p_hold:  # [ug-hold] behind (or at) the parent's cursor: the parent's path flag
-            ug_here = p_flag
-            if _hold_needed(r, float(cd), p_hold, p_flag):
-                b.ug_hold[cid] = (p_hold, p_flag)
-        ug = bool(t.can_go_underground[c]) and ug_here
+        x, y = r.position_at(cd)
+        ug = False
+        if r.underground:  # [ug-hold] its own located link's underground bit, the parent's gap flag
+            ug = bool(t.can_go_underground[c]) and r.raw_underground_at(float(cd)) and not p_gap
+            b.ug_hold[cid] = p_gap
         rows_out.append(dict(
             id=cid, alive=True, popped=hp_now <= 0, type_idx=c,
             spawned_type_idx=int(b.spawned_type_idx[row]) if rg else c,
@@ -1251,9 +1281,19 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
     spawned = int(b.spawned_type_idx[row])
     old = int(b.id[row])
     choice = ctx.unknowns.regrow_parent_choice
-    hist = b.regrow_history.get(old) if choice == "lineage" else None
+    up = b.upgrade_to.pop(old, None)  # [pw-bloon] a spawn-modifier rank-up (same UpgradeBloon)
+    hist = b.regrow_history.get(old) if (choice == "lineage" and up is None) else None
     new_hist: tuple[int, ...] | None = None
-    if hist is not None:
+    hp: float | None = None
+    if up is not None:
+        nxt, hp = up
+        spawned = nxt
+        h = b.regrow_history.get(old)
+        if h is not None:
+            # the Regen copy's Apply on the new bloon pushes its type (as a child's): park 163103 t11632, a Black child
+            # of such a Zebra regrows into a Zebra
+            new_hist = h if (h and h[-1] == nxt) else h + (nxt,)
+    elif hist is not None:
         # [RE-BLOONS] CONFIRMED (CRegenStatusEffect @0x1001eaa5e..0x1001eac93): a history of one type does nothing;
         # else pop_back and grow into the new back (+0x288)
         if len(hist) < 2:
@@ -1270,14 +1310,15 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
         return
     new = ctx.new_id()
     fp = bool(b.freeplay[row])
-    hp = initial_health(gd, t.order[nxt], side.round.round, sent=False, freeplay=fp)
+    if hp is None:
+        hp = initial_health(gd, t.order[nxt], side.round.round, sent=False, freeplay=fp)
     # [RE-BLOONS] CONFIRMED: CBloonManager::UpgradeBloon @0x10010bd22 builds a full-health bloon (Construct) and copies
     # the statuses with GetCopy, which resets the regen timer (+0xac = 0, CRegenStatusEffect::GetCopy @0x1001eab70):
     # the regrown bloon starts at 0.
     pending.append(dict(
         id=new, alive=True, popped=False, type_idx=nxt, spawned_type_idx=spawned, health=hp, max_health=hp,
         route=int(b.route[row]), distance=float(b.distance[row]), x=float(b.x[row]), y=float(b.y[row]),
-        camo=bool(b.camo[row]) and not bool(t.camo_immune[nxt]), regrow=True,
+        camo=bool(b.camo[row]) and not bool(t.camo_immune[nxt]), regrow=bool(b.regrow[row]),
         regrow_timer=0.0, sent=bool(b.sent[row]), natural=False,
         underground=bool(b.underground[row]) and bool(t.can_go_underground[nxt]),
         spawn_round=int(b.spawn_round[row]), freeplay=fp))
@@ -1299,7 +1340,8 @@ def _regrow(side: "SideState", gd: "GameData", ctx: "StepContext", t: BloonTable
     b.alive[row] = False
     _leave_natural_list(side, row)
     st = side.stats
-    st["regrows"] = st.get("regrows", 0) + 1
+    if up is None:
+        st["regrows"] = st.get("regrows", 0) + 1
     if side.homing:  # [WS9] CBloonUpgradedEvent: a homing projectile follows the new bloon (@0x100411686)
         from bloonsim.engine.projectiles import homing_event
 

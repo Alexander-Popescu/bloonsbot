@@ -181,6 +181,7 @@ def test_frozen_bloon_gains_piercing_immunity(gd, zoo):
     m, side, rows, ctx = zoo
     bid = int(side.bloons.id[rows["Red"]])
     side.bloons.statuses[bid] = {STATUS_FLAGS["Ice"]: _status("Ice", remaining=5.0)}
+    side.bloons.engine_flags[bid] = 0x8  # status.BF_PIERCE_ICE: what CIceStatusEffect::Apply sets
     assert immunity_mask(side, gd, rows["Red"]) & 0x1
     r = apply_damage(side, gd, ctx, rows["Red"], 1, "Piercing")
     assert (r.damaged, r.bounce) == (False, True)

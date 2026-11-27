@@ -322,17 +322,20 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         pr["filter"] = None
     m: dict[str, Any] = {"type": mtype}
     pr["mv"] = m
+
+    def passed_dir() -> tuple[float, float]:  # the direction vector FireAt hands to the movement's OnWeaponFired
+        if spread_dir is not None:
+            return spread_dir
+        if kw.get("heading") is None and not spread:
+            return fire_direction(tctx)
+        return f32(math.sin(p.heading)), f32(-math.cos(p.heading))
     if mtype == "Forward":
         if "Direction" in mv:
             d = mv["Direction"]
             p.heading = math.atan2(float(d[0]), -float(d[1]))
             fx, fy = f32(float(d[0])), f32(float(d[1]))
-        elif spread_dir is not None:
-            fx, fy = spread_dir
-        elif kw.get("heading") is None and not spread:
-            fx, fy = fire_direction(tctx)
         else:
-            fx, fy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
+            fx, fy = passed_dir()
         # [verify1] CForwardMovement::OnWeaponFired @0x1003f4e76: dir = the fixed Direction or the passed vector,
         # divided by sqrtf(x*x + y*y) when that is non-zero (float32); Process steps (speed * dir) * dt.
         ln = f32(math.sqrt(f32(f32(fx * fx) + f32(fy * fy))))
@@ -350,7 +353,7 @@ def spawn_projectile(side: "SideState", gd: "GameData", ctx: "StepContext", task
         # only when the target came from a spotter): travelled (+0x6c) = -1, spotter position (+0x78) and
         # GetDrawTargetRange^2 (+0x80); then the movement target (+0x48) = the fired-at bloon unless SeekNewTarget
         # (+0x75) or |angle(dir, bloon - pos)| > SeekAngle.
-        hx, hy = f32(math.sin(p.heading)), f32(-math.cos(p.heading))
+        hx, hy = passed_dir()
         hl = f32(math.sqrt(f32(f32(hx * hx) + f32(hy * hy))))
         m["dir"] = (f32(hx / hl), f32(hy / hl)) if hl != 0.0 else (hx, hy)
         m["target"] = None
@@ -1237,9 +1240,13 @@ def _move_target(side, gd, ctx, p, task, mv) -> None:  # noqa: ANN001
             row = row_of(side, found)
     dx, dy = m["dir"]
     if row is not None:
-        # turn (0x1004119d8-0x100411bd5): float32 throughout, atan2 in double -> float
+        # turn (0x1004119d8-0x100411bd5): float32 throughout, cur = MATHS::atan2 in double -> float
         lim = f32(f32(f32(f32(float(mv.get("TurnSpeed", 0.0))) * ctx.dt) * _PI_F) / f32(180.0))
-        want = f32(math.atan2(float(f32(float(b.y[row]) - p.y)), float(f32(float(b.x[row]) - p.x))))
+        # 0x100411a0e: atan2f(bloon GetXY - projectile GetXY), world positions, float32 (libm atan2f, which
+        # numpy's float32 arctan2 calls)
+        wx, wy, ox, oy = _wpos(side, p)
+        want = float(np.arctan2(np.float32(f32(f32(float(b.y[row]) + oy) - wy)),
+                                np.float32(f32(f32(float(b.x[row]) + ox) - wx))))
         cur = _w0(f32(math.atan2(float(dy), float(dx))))
         diff = _wrap_f(f32(want - cur))
         lo = max(f32(-lim), diff)  # maxss(-lim, diff)

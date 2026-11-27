@@ -618,6 +618,10 @@ def remove_tower(side: "SideState", ctx: "StepContext", tower_id: int) -> TowerS
     is listed in frame 12486 with ``removed`` = 1 and gone in 12487. Modelled with ``flags["sold"]`` (+0x184), which
     ``process_towers`` removes after the tower's own Process (audit item 11 / R3)."""
     t = side.towers.pop(tower_id)
+    if t.kind == "aircraft":
+        from bloonsim.engine.aircraft import on_remove
+
+        on_remove(side, t)  # [redeploy] CAircraft::OnRemove: a carried tower is set down at the drop point
     # CApplyTowerModifierTask::HandleEvent(CTowerRemovedEvent) @0x100399660: the source's removal takes its modifiers
     # off every tower at once (RemoveAllModifiers), before any later tower's Process
     from bloonsim.engine.modifiers import mark_all_dirty, on_tower_removed as _modifiers_on_removed
@@ -809,12 +813,20 @@ def tick_lifetime(side: "SideState", ctx: "StepContext", tower: TowerState) -> b
         if tower.lifetime_left <= 0.0:
             remove_tower(side, ctx, tower.id)
             return False
+    tick_round_lifetime(side, ctx, tower)
+    return True
+
+
+def tick_round_lifetime(side: "SideState", ctx: "StepContext", tower: TowerState) -> None:
+    """TowerLifetime comes only from a CreateTower task (FireAt @0x1003b8980 sets +0x328 / +0x32c). The task's
+    Process @0x1003b8db4 (TASKS, from the tick after the creation, while CRoundManager+0x40 is set, whether the tower
+    is enabled or not) and CBaseTower::Process @0x1002b2658 (only while enabled) count the same value down, the task
+    first; at <= 0 either only sets the remove flag +0x184 and the tower's Process still runs that tick (weapons
+    included), then CTowerManager::Process removes it."""
     if tower.round_lifetime_left is not None and _lifetime_runs(side, ctx):
         tower.round_lifetime_left = f32(tower.round_lifetime_left - ctx.dt)
         if tower.round_lifetime_left <= 0.0:
-            remove_tower(side, ctx, tower.id)
-            return False
-    return True
+            tower.flags["sold"] = True
 
 
 def process_tower(side: "SideState", gd: "GameData", ctx: "StepContext", tower: TowerState, *,
@@ -824,9 +836,12 @@ def process_tower(side: "SideState", gd: "GameData", ctx: "StepContext", tower: 
     from bloonsim.engine import modifiers
     from bloonsim.engine.weapons import process_weapon
 
-    if not tick_lifetime(side, ctx, tower):
-        return
     if not tower.enabled:
+        # CBaseTower::Process @0x1002b2658: nothing (its own lifetimes included) while CalculateIsEnabled(+0x120) is
+        # false (a tower a RedeployTower flight carries); its CreateTower task's TowerLifetime still counts down
+        tick_round_lifetime(side, ctx, tower)
+        return
+    if not tick_lifetime(side, ctx, tower):
         return
     try:
         modifiers.recombine_if_dirty(side, gd, ctx, tower)

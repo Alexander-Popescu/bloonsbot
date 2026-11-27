@@ -128,10 +128,11 @@ def _filter_ok(flt: Any, type_name: str) -> bool:
 # ------------------------------------------------------------------------------------------------------------------
 
 def apply_at_spawn(side: "SideState", gd: "GameData", ctx: "StepContext", type_name: str, *, sent: bool,
-                   health: float, round_index: int) -> tuple[str, float, dict[int, Any], bool]:
+                   health: float, round_index: int, rank_up: bool = True) -> tuple[str, float, dict[int, Any], bool]:
     """The spawn-modifier loop of ``CBloonManager::Add`` (module doc). ``health`` is the bloon's initial health
     (already halved for a sent MOAB-class type). Returns ``(type_name, health, statuses, upgraded)``; ``statuses``
-    holds the speed status keyed by bit. Mutates the modifiers' ``persists``."""
+    holds the speed status keyed by bit. Mutates the modifiers' ``persists``. ``rank_up`` False: the bloon carries
+    the Misdirection status (a Misdirected bloon's Add, step 4 skipped)."""
     from bloonsim.engine.status import StatusInstance
 
     statuses: dict[int, Any] = {}
@@ -149,7 +150,7 @@ def apply_at_spawn(side: "SideState", gd: "GameData", ctx: "StepContext", type_n
                 continue
             m.persists -= 1
         up = int(p.get("UpgradeBloon", 0) or 0)
-        if up > 0:
+        if up > 0 and rank_up:
             cur = rank_increase(cur, up, p.get("UpgradeBloonMax"))
         if m.health_multiplier != 1.0:
             health = f32(health * f32(m.health_multiplier))

@@ -494,10 +494,10 @@ def _is_temple_candidate(gd: "GameData", t: "TowerState") -> bool:
 
 
 def _can_upgrade_flag(gd: "GameData", t: "TowerState") -> bool:
-    """Tower +0x146 (tested by Can/UpgradeTowerFromTowerBoostActivation). INFERRED: true for a tower type with
-    upgrade levels (RoadSpikes, farmers, pineapples have none)."""
-    tdef = gd.towers.get(t.type_name)
-    return bool(tdef is not None and getattr(tdef, "legal_combos", None))
+    """Tower +0x146 (``engine.aircraft.can_upgrade_flag``)."""
+    from bloonsim.engine.aircraft import can_upgrade_flag
+
+    return can_upgrade_flag(gd, t)
 
 
 def _mega_seed(ms: "MatchState", ctx: "StepContext", player: int) -> int:

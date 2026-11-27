@@ -620,7 +620,10 @@ static void move_target(Ctx& c, Side& side, Projectile& p, Task& task) {
     double dx = m.tdx, dy = m.tdy;
     if (row >= 0) {
         double lim = f32(f32(f32(f32(ms.turn_speed) * DT) * PI_F) / 180.0);
-        double want = f32(std::atan2(f32((double)b.y[row] - p.y), f32((double)b.x[row] - p.x)));
+        // 0x100411a0e: atan2f(bloon GetXY - projectile GetXY), world positions, float32
+        double wx, wy, ox, oy;
+        get_wpos(side, p, &wx, &wy, &ox, &oy);
+        double want = std::atan2((float)f32(f32((double)b.y[row] + oy) - wy), (float)f32(f32((double)b.x[row] + ox) - wx));
         double cur = w0f(f32(std::atan2(dy, dx)));
         double diff = wrap_ff(f32(want - cur));
         double nl = f32(-lim);
@@ -1558,11 +1561,18 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
         p.mv.rbe_cur = 0;
         p.mv.rbe_min_trav = n.rbe_min_trav;
     }
+    // the direction vector FireAt hands to the movement's OnWeaponFired
+    auto passed_dir = [&](double* dx, double* dy) {
+        if (has_sd) { *dx = sdx; *dy = sdy; }
+        else if (!spread) fire_direction(t, dx, dy);
+        else { *dx = f32(std::sin(p.heading)); *dy = f32(-std::cos(p.heading)); }
+    };
     if (n.move == MV_TARGET) {
-        // [WS9] CTargetMovement::OnWeaponFired @0x1004117c2 (ES 5.6f)
+        // [WS9] CTargetMovement::OnWeaponFired @0x1004117c2 (ES 5.6f): dir = the passed vector / sqrtf(x*x + y*y)
         const MoveSpec& ms = *n.mvs;
         MvState& mv = p.mv;
-        double hx = f32(std::sin(p.heading)), hy = f32(-std::cos(p.heading));
+        double hx, hy;
+        passed_dir(&hx, &hy);
         double hl = f32(std::sqrt(f32(f32(hx * hx) + f32(hy * hy))));
         if (hl != 0.0) {
             mv.tdx = f32(hx / hl);
@@ -1633,14 +1643,8 @@ void spawn_projectile(Ctx& c, const TaskNode& n, TCtx& t) {
             p.heading = std::atan2(n.dir0, -n.dir1);
             fx = f32(n.dir0);
             fy = f32(n.dir1);
-        } else if (has_sd) {
-            fx = sdx;
-            fy = sdy;
-        } else if (!spread) {
-            fire_direction(t, &fx, &fy);
         } else {
-            fx = f32(std::sin(p.heading));
-            fy = f32(-std::cos(p.heading));
+            passed_dir(&fx, &fy);
         }
         // [verify1] CForwardMovement::OnWeaponFired @0x1003f4e76: dir = the fixed Direction or the passed vector,
         // divided by sqrtf(x*x + y*y) when non-zero (float32)
