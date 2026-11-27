@@ -1,0 +1,974 @@
+{
+ "name": "pro_full_DUDOUXD_0",
+ "map_name": "park",
+ "eco": [
+  {
+   "from_round": 0,
+   "reserve": 0.0,
+   "policy": {
+    "enabled": false,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  }
+ ],
+ "build": [
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t1",
+   "path": 0,
+   "position": [
+    215.82,
+    235.45
+   ],
+   "min_round": 1,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1150.0,
+   "book_slot": 0,
+   "position_side": "left"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t1",
+   "path": 0,
+   "position": null,
+   "min_round": 1,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 600.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "MonkeyAce",
+   "ref": "t2",
+   "path": 0,
+   "position": [
+    71.84,
+    168.82
+   ],
+   "min_round": 2,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 890.0,
+   "book_slot": 0,
+   "position_side": "left"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t1",
+   "path": 0,
+   "position": null,
+   "min_round": 3,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1530.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "Bloonchipper",
+   "ref": "t3",
+   "path": 0,
+   "position": [
+    101.08,
+    218.35
+   ],
+   "min_round": 4,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 751.5,
+   "book_slot": 0,
+   "position_side": "left"
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t4",
+   "path": 0,
+   "position": [
+    214.06,
+    279.83
+   ],
+   "min_round": 5,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1601.2,
+   "book_slot": 1,
+   "position_side": "left"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t4",
+   "path": 0,
+   "position": null,
+   "min_round": 5,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 576.2,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t4",
+   "path": 0,
+   "position": null,
+   "min_round": 6,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1408.6,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 6,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 414.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "Bloonchipper",
+   "ref": "t5",
+   "path": 0,
+   "position": [
+    88.39,
+    134.62
+   ],
+   "min_round": 7,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 609.2,
+   "book_slot": 1,
+   "position_side": "left"
+  },
+  {
+   "kind": "place",
+   "tower": "Bloonchipper",
+   "ref": "t6",
+   "path": 0,
+   "position": [
+    102.78,
+    104.77
+   ],
+   "min_round": 7,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 900.0,
+   "book_slot": 2,
+   "position_side": "left"
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t7",
+   "path": 0,
+   "position": [
+    170.63,
+    284.72
+   ],
+   "min_round": 7,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1386.4,
+   "book_slot": 2,
+   "position_side": "left"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t7",
+   "path": 0,
+   "position": null,
+   "min_round": 7,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 600.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t7",
+   "path": 0,
+   "position": null,
+   "min_round": 8,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1662.6,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 8,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 387.6,
+   "book_slot": null
+  },
+  {
+   "kind": "sell",
+   "tower": "",
+   "ref": "t7",
+   "path": 0,
+   "position": null,
+   "min_round": 11,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "sell",
+   "tower": "",
+   "ref": "t1",
+   "path": 0,
+   "position": null,
+   "min_round": 12,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "sell",
+   "tower": "",
+   "ref": "t4",
+   "path": 0,
+   "position": null,
+   "min_round": 13,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "sell",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 13,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  }
+ ],
+ "base": {
+  "towers": [
+   "BananaFarm",
+   "Bloonchipper",
+   "MonkeyAce"
+  ],
+  "eco_reserve": 0,
+  "rush_schedule": [],
+  "collect_bananas": true,
+  "seed": 0,
+  "extra": {},
+  "name": "pro_full_DUDOUXD_0",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
+  "eco": {
+   "enabled": true,
+   "start_round": 2,
+   "stop_round": 60,
+   "choice": "throughput",
+   "prefer": [],
+   "min_eco_per_dollar": 0.035,
+   "max_income": null,
+   "max_sends_per_decision": 5,
+   "pause_while_saving": true
+  },
+  "rushes": [
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4505",
+    "save_from_round": null,
+    "delay_s": 1.17,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4515",
+    "save_from_round": null,
+    "delay_s": 1.33,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4522",
+    "save_from_round": null,
+    "delay_s": 1.45,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4531",
+    "save_from_round": null,
+    "delay_s": 1.6,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4539",
+    "save_from_round": null,
+    "delay_s": 1.73,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4626",
+    "save_from_round": null,
+    "delay_s": 3.18,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4748",
+    "save_from_round": null,
+    "delay_s": 5.22,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4867",
+    "save_from_round": null,
+    "delay_s": 7.2,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@5033",
+    "save_from_round": null,
+    "delay_s": 9.97,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@5426",
+    "save_from_round": null,
+    "delay_s": 16.52,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@5440",
+    "save_from_round": null,
+    "delay_s": 16.75,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.1,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@5464",
+    "save_from_round": null,
+    "delay_s": 17.15,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@5586",
+    "save_from_round": null,
+    "delay_s": 19.18,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 6,
+    "sends": [
+     {
+      "bloonset": "BlackSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@7765",
+    "save_from_round": null,
+    "delay_s": 7.82,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 6,
+    "sends": [
+     {
+      "bloonset": "BlackSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@7774",
+    "save_from_round": null,
+    "delay_s": 7.97,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 6,
+    "sends": [
+     {
+      "bloonset": "BlackSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@7783",
+    "save_from_round": null,
+    "delay_s": 8.12,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 6,
+    "sends": [
+     {
+      "bloonset": "BlackSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@7802",
+    "save_from_round": null,
+    "delay_s": 8.43,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 6,
+    "sends": [
+     {
+      "bloonset": "BlackSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 3
+     }
+    ],
+    "name": "pro_eco@8395",
+    "save_from_round": null,
+    "delay_s": 18.32,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.15,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 6,
+    "sends": [
+     {
+      "bloonset": "BlackSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@8413",
+    "save_from_round": null,
+    "delay_s": 18.62,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 6,
+    "sends": [
+     {
+      "bloonset": "BlackSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@8582",
+    "save_from_round": null,
+    "delay_s": 21.43,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.1,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 7,
+    "sends": [
+     {
+      "bloonset": "BlackSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@9238",
+    "save_from_round": null,
+    "delay_s": 8.0,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.05,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 7,
+    "sends": [
+     {
+      "bloonset": "BlackSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@9250",
+    "save_from_round": null,
+    "delay_s": 8.2,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 7,
+    "sends": [
+     {
+      "bloonset": "BlackSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@9259",
+    "save_from_round": null,
+    "delay_s": 8.35,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 7,
+    "sends": [
+     {
+      "bloonset": "BlackSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@9270",
+    "save_from_round": null,
+    "delay_s": 8.53,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 8,
+    "sends": [
+     {
+      "bloonset": "WhiteSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 6
+     }
+    ],
+    "name": "pro@10599",
+    "save_from_round": null,
+    "delay_s": 0.9,
+    "min_cash": 0.0,
+    "max_wait_s": 5.0,
+    "window_s": 5.83,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 13,
+    "sends": [
+     {
+      "bloonset": "RainbowGroup1",
+      "camo": false,
+      "regrow": true,
+      "count": 18
+     }
+    ],
+    "name": "pro@15328",
+    "save_from_round": null,
+    "delay_s": 1.1,
+    "min_cash": 0.0,
+    "max_wait_s": 5.0,
+    "window_s": 8.5,
+    "bloon_boost": false,
+    "sell_refs": []
+   }
+  ],
+  "tower_boost": {
+   "enabled": true,
+   "danger_fraction": 0.55,
+   "min_rbe": 25,
+   "on_leak": true,
+   "leak_memory_s": 2.0,
+   "keep_one_until_round": 14,
+   "emergency_lives": 40,
+   "min_towers": 1,
+   "path_fraction": 0.85,
+   "insurance_rounds": []
+  },
+  "red_hot_spikes": {
+   "enabled": true,
+   "danger_fraction": 0.8,
+   "min_rbe": 23,
+   "on_leak": true,
+   "leak_memory_s": 2.0,
+   "keep_one_until_round": 12,
+   "emergency_lives": 30,
+   "min_towers": 1,
+   "path_fraction": 0.85,
+   "insurance_rounds": [
+    13
+   ]
+  },
+  "defence": {
+   "enabled": true,
+   "leak_lives": 1,
+   "leak_window_s": 6,
+   "danger_fraction": 0.45,
+   "danger_rbe": 30,
+   "alert_s": 10,
+   "pause_eco": true,
+   "pull_rounds": 4,
+   "low_lives": 0,
+   "economy_towers": [
+    "BananaFarm"
+   ]
+  },
+  "bananas": {
+   "settle_px": 3.0,
+   "click_radius": 40.0,
+   "expiry_margin_s": 1.5,
+   "reclick_ticks": 30
+  },
+  "power_names": {
+   "tower_boost": "TowerPower_Boost",
+   "bloon_boost": "BloonPower_Boost",
+   "red_hot_spikes": "TrackPower_RedHotSpikes"
+  },
+  "think_every_ticks": 6,
+  "queue_limit": 4,
+  "sends_per_decision": 1,
+  "price_margin": 0.0,
+  "grid_step": 4.0,
+  "opening_book": true
+ },
+ "meta": {
+  "pro": {
+   "match_id": "DUDOUXD",
+   "slot": 0,
+   "name": "FaZe_SwEaT",
+   "rank": null,
+   "side": "left",
+   "map": "park",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "BananaFarm",
+    "Bloonchipper",
+    "MonkeyAce"
+   ],
+   "reactive_steps": 10,
+   "steps": {
+    "recorded": 34,
+    "reactive": 10,
+    "outside_loadout": 1,
+    "dependent": 4,
+    "other": 0,
+    "kept": 19,
+    "reactive_share": 0.2941
+   },
+   "rush_events": {
+    "own": 4,
+    "eco_only": 2,
+    "rushes": 2,
+    "rounds": [
+     8,
+     13
+    ],
+    "opponent": 1,
+    "opponent_eco_only": 2,
+    "eco_sends": 29,
+    "eco_entries": 24
+   },
+   "opp_rush_windows": [
+    [
+     12348,
+     14179
+    ]
+   ],
+   "params": {
+    "min_cash_cap": 1.5,
+    "never_round": 999,
+    "eco_rushes": false,
+    "rush_window_ticks": 1800,
+    "rush_max_wait_s": 5.0,
+    "rush_window_slack_s": 2.0,
+    "eco_schedule": true,
+    "eco_send_max_wait_s": 3.0
+   },
+   "dataset": {
+    "dir": "real_matches",
+    "manifest_sha256": "4697fac498836ef6e2c25968d41b1d8fb08fdc6a4ef7709fab14882b5f47d32f"
+   }
+  }
+ }
+}

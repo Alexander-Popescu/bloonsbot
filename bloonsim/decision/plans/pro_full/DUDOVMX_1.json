@@ -1,0 +1,8302 @@
+{
+ "name": "pro_full_DUDOVMX_1",
+ "map_name": "park",
+ "eco": [
+  {
+   "from_round": 0,
+   "reserve": 0.0,
+   "policy": {
+    "enabled": false,
+    "start_round": 2,
+    "stop_round": 60,
+    "choice": "throughput",
+    "prefer": [],
+    "min_eco_per_dollar": 0.035,
+    "max_income": null,
+    "max_sends_per_decision": 5,
+    "pause_while_saving": true
+   }
+  }
+ ],
+ "build": [
+  {
+   "kind": "place",
+   "tower": "DartlingGun",
+   "ref": "t1",
+   "path": 0,
+   "position": [
+    111.06,
+    307.82
+   ],
+   "min_round": 1,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1125.0,
+   "book_slot": 0,
+   "position_side": "right"
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t2",
+   "path": 0,
+   "position": [
+    23.18,
+    79.27
+   ],
+   "min_round": 2,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1150.0,
+   "book_slot": 0,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t1",
+   "path": 1,
+   "position": null,
+   "min_round": 3,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 929.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 4,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 600.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 5,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1616.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t1",
+   "path": 0,
+   "position": null,
+   "min_round": 5,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 191.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t3",
+   "path": 0,
+   "position": [
+    23.97,
+    36.73
+   ],
+   "min_round": 6,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1193.5,
+   "book_slot": 1,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t3",
+   "path": 0,
+   "position": null,
+   "min_round": 6,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 600.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t3",
+   "path": 0,
+   "position": null,
+   "min_round": 7,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1811.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t1",
+   "path": 0,
+   "position": null,
+   "min_round": 7,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1206.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t4",
+   "path": 0,
+   "position": [
+    68.88,
+    36.18
+   ],
+   "min_round": 8,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1650.0,
+   "book_slot": 2,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t4",
+   "path": 0,
+   "position": null,
+   "min_round": 8,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 600.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "DartlingGun",
+   "ref": "t5",
+   "path": 0,
+   "position": [
+    180.64,
+    31.27
+   ],
+   "min_round": 9,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1125.0,
+   "book_slot": 1,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t5",
+   "path": 1,
+   "position": null,
+   "min_round": 9,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 919.5,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t4",
+   "path": 0,
+   "position": null,
+   "min_round": 10,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1919.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "GlueGunner",
+   "ref": "t6",
+   "path": 0,
+   "position": [
+    124.15,
+    164.36
+   ],
+   "min_round": 10,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 487.5,
+   "book_slot": 0,
+   "position_side": "right"
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t7",
+   "path": 0,
+   "position": [
+    166.09,
+    159.76
+   ],
+   "min_round": 11,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1650.0,
+   "book_slot": 3,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t7",
+   "path": 1,
+   "position": null,
+   "min_round": 11,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t7",
+   "path": 1,
+   "position": null,
+   "min_round": 12,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 3920.5,
+   "book_slot": null
+  },
+  {
+   "kind": "sell",
+   "tower": "",
+   "ref": "t2",
+   "path": 0,
+   "position": null,
+   "min_round": 12,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "sell",
+   "tower": "",
+   "ref": "t3",
+   "path": 0,
+   "position": null,
+   "min_round": 12,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "sell",
+   "tower": "",
+   "ref": "t4",
+   "path": 0,
+   "position": null,
+   "min_round": 12,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t7",
+   "path": 1,
+   "position": null,
+   "min_round": 12,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 4200.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t7",
+   "path": 1,
+   "position": null,
+   "min_round": 12,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 5680.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t5",
+   "path": 0,
+   "position": null,
+   "min_round": 14,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t5",
+   "path": 0,
+   "position": null,
+   "min_round": 15,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1500.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t6",
+   "path": 1,
+   "position": null,
+   "min_round": 16,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 180.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t6",
+   "path": 1,
+   "position": null,
+   "min_round": 16,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 900.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t6",
+   "path": 1,
+   "position": null,
+   "min_round": 16,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 2945.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t6",
+   "path": 0,
+   "position": null,
+   "min_round": 16,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 225.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t6",
+   "path": 0,
+   "position": null,
+   "min_round": 16,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 450.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t8",
+   "path": 0,
+   "position": [
+    25.0,
+    77.88
+   ],
+   "min_round": 17,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1650.0,
+   "book_slot": 4,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t8",
+   "path": 1,
+   "position": null,
+   "min_round": 17,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t8",
+   "path": 1,
+   "position": null,
+   "min_round": 17,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1230.5,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t8",
+   "path": 1,
+   "position": null,
+   "min_round": 17,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t8",
+   "path": 1,
+   "position": null,
+   "min_round": 17,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 8038.5,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t9",
+   "path": 0,
+   "position": [
+    23.42,
+    36.73
+   ],
+   "min_round": 17,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1650.0,
+   "book_slot": 5,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t9",
+   "path": 1,
+   "position": null,
+   "min_round": 17,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "DartlingGun",
+   "ref": "t17",
+   "path": 0,
+   "position": [
+    60.88,
+    282.67
+   ],
+   "min_round": 24,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1125.0,
+   "book_slot": 2,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t17",
+   "path": 0,
+   "position": null,
+   "min_round": 25,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t17",
+   "path": 0,
+   "position": null,
+   "min_round": 25,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1500.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t17",
+   "path": 1,
+   "position": null,
+   "min_round": 25,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1275.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "GlueGunner",
+   "ref": "t18",
+   "path": 0,
+   "position": [
+    113.24,
+    184.97
+   ],
+   "min_round": 25,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 487.5,
+   "book_slot": 1,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t18",
+   "path": 0,
+   "position": null,
+   "min_round": 25,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 225.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t18",
+   "path": 0,
+   "position": null,
+   "min_round": 25,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 450.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t18",
+   "path": 0,
+   "position": null,
+   "min_round": 25,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 3750.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t18",
+   "path": 0,
+   "position": null,
+   "min_round": 25,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 9000.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t18",
+   "path": 1,
+   "position": null,
+   "min_round": 25,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 180.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t18",
+   "path": 1,
+   "position": null,
+   "min_round": 25,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 900.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t19",
+   "path": 0,
+   "position": [
+    196.27,
+    52.24
+   ],
+   "min_round": 26,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1650.0,
+   "book_slot": 6,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t19",
+   "path": 1,
+   "position": null,
+   "min_round": 26,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t19",
+   "path": 1,
+   "position": null,
+   "min_round": 26,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 5250.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t19",
+   "path": 1,
+   "position": null,
+   "min_round": 26,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 4200.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t19",
+   "path": 1,
+   "position": null,
+   "min_round": 26,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 8550.0,
+   "book_slot": null
+  },
+  {
+   "kind": "sell",
+   "tower": "",
+   "ref": "t17",
+   "path": 0,
+   "position": null,
+   "min_round": 26,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t20",
+   "path": 0,
+   "position": [
+    166.33,
+    159.76
+   ],
+   "min_round": 26,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1650.0,
+   "book_slot": 7,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t20",
+   "path": 1,
+   "position": null,
+   "min_round": 26,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t20",
+   "path": 1,
+   "position": null,
+   "min_round": 27,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 5250.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t20",
+   "path": 1,
+   "position": null,
+   "min_round": 27,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 4200.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t20",
+   "path": 1,
+   "position": null,
+   "min_round": 27,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 8550.0,
+   "book_slot": null
+  },
+  {
+   "kind": "sell",
+   "tower": "",
+   "ref": "t1",
+   "path": 0,
+   "position": null,
+   "min_round": 27,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t21",
+   "path": 0,
+   "position": [
+    192.52,
+    272.24
+   ],
+   "min_round": 27,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1650.0,
+   "book_slot": 8,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t21",
+   "path": 1,
+   "position": null,
+   "min_round": 27,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t21",
+   "path": 1,
+   "position": null,
+   "min_round": 27,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 5250.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t21",
+   "path": 1,
+   "position": null,
+   "min_round": 27,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 4200.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t21",
+   "path": 1,
+   "position": null,
+   "min_round": 27,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 8550.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "DartlingGun",
+   "ref": "t22",
+   "path": 0,
+   "position": [
+    222.82,
+    138.18
+   ],
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1125.0,
+   "book_slot": 3,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t22",
+   "path": 0,
+   "position": null,
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t22",
+   "path": 1,
+   "position": null,
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1275.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t22",
+   "path": 0,
+   "position": null,
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1500.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "DartlingGun",
+   "ref": "t23",
+   "path": 0,
+   "position": [
+    220.64,
+    163.39
+   ],
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1125.0,
+   "book_slot": 4,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t23",
+   "path": 0,
+   "position": null,
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t23",
+   "path": 1,
+   "position": null,
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1275.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t23",
+   "path": 0,
+   "position": null,
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1500.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "DartlingGun",
+   "ref": "t24",
+   "path": 0,
+   "position": [
+    216.76,
+    194.42
+   ],
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1125.0,
+   "book_slot": 5,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t24",
+   "path": 0,
+   "position": null,
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t24",
+   "path": 1,
+   "position": null,
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1275.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t24",
+   "path": 0,
+   "position": null,
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1500.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "DartlingGun",
+   "ref": "t25",
+   "path": 0,
+   "position": [
+    204.88,
+    216.97
+   ],
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1125.0,
+   "book_slot": 6,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t25",
+   "path": 0,
+   "position": null,
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t25",
+   "path": 1,
+   "position": null,
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1275.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t25",
+   "path": 0,
+   "position": null,
+   "min_round": 28,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1500.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t22",
+   "path": 0,
+   "position": null,
+   "min_round": 29,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 9000.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t22",
+   "path": 0,
+   "position": null,
+   "min_round": 29,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 75000.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t22",
+   "path": 1,
+   "position": null,
+   "min_round": 29,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1200.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t23",
+   "path": 0,
+   "position": null,
+   "min_round": 29,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 9000.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t23",
+   "path": 0,
+   "position": null,
+   "min_round": 30,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 61639.5,
+   "book_slot": null
+  },
+  {
+   "kind": "sell",
+   "tower": "",
+   "ref": "t18",
+   "path": 0,
+   "position": null,
+   "min_round": 30,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 0.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "BananaFarm",
+   "ref": "t26",
+   "path": 0,
+   "position": [
+    106.45,
+    153.45
+   ],
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1650.0,
+   "book_slot": 9,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t26",
+   "path": 1,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 375.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t26",
+   "path": 1,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 5250.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t26",
+   "path": 1,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 4200.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t26",
+   "path": 1,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 8550.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t24",
+   "path": 0,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 9000.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t25",
+   "path": 0,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 9000.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t25",
+   "path": 1,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1200.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t24",
+   "path": 1,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 1200.0,
+   "book_slot": null
+  },
+  {
+   "kind": "place",
+   "tower": "GlueGunner",
+   "ref": "t27",
+   "path": 0,
+   "position": [
+    89.97,
+    225.94
+   ],
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 487.5,
+   "book_slot": 2,
+   "position_side": "right"
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t27",
+   "path": 1,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 180.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t27",
+   "path": 1,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 900.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t27",
+   "path": 1,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 3300.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t27",
+   "path": 1,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 3750.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t27",
+   "path": 0,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 225.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t27",
+   "path": 0,
+   "position": null,
+   "min_round": 31,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 450.0,
+   "book_slot": null
+  },
+  {
+   "kind": "upgrade",
+   "tower": "",
+   "ref": "t24",
+   "path": 0,
+   "position": null,
+   "min_round": 32,
+   "by_round": 999,
+   "spot": "coverage",
+   "mode": "",
+   "timing": "any",
+   "max_attempts": 4,
+   "min_cash": 56466.3,
+   "book_slot": null
+  }
+ ],
+ "base": {
+  "towers": [
+   "BananaFarm",
+   "DartlingGun",
+   "GlueGunner"
+  ],
+  "eco_reserve": 0,
+  "rush_schedule": [],
+  "collect_bananas": true,
+  "seed": 0,
+  "extra": {},
+  "name": "pro_full_DUDOVMX_1",
+  "description": "The decision player's own mechanics: no build order, no scheduled rush (no hand-built strategy).",
+  "eco": {
+   "enabled": true,
+   "start_round": 2,
+   "stop_round": 60,
+   "choice": "throughput",
+   "prefer": [],
+   "min_eco_per_dollar": 0.035,
+   "max_income": null,
+   "max_sends_per_decision": 5,
+   "pause_while_saving": true
+  },
+  "rushes": [
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4040",
+    "save_from_round": null,
+    "delay_s": 6.67,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4051",
+    "save_from_round": null,
+    "delay_s": 6.85,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4062",
+    "save_from_round": null,
+    "delay_s": 7.03,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4071",
+    "save_from_round": null,
+    "delay_s": 7.18,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 4,
+    "sends": [
+     {
+      "bloonset": "PinkSpaced1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@4195",
+    "save_from_round": null,
+    "delay_s": 9.25,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 12,
+    "sends": [
+     {
+      "bloonset": "WhiteGroup1",
+      "camo": true,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@13796",
+    "save_from_round": null,
+    "delay_s": 5.85,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 12,
+    "sends": [
+     {
+      "bloonset": "WhiteGroup1",
+      "camo": true,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@13806",
+    "save_from_round": null,
+    "delay_s": 6.02,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 13,
+    "sends": [
+     {
+      "bloonset": "ZebraGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 9
+     }
+    ],
+    "name": "pro@15335",
+    "save_from_round": null,
+    "delay_s": 17.02,
+    "min_cash": 0.0,
+    "max_wait_s": 5.0,
+    "window_s": 4.73,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 21,
+    "sends": [
+     {
+      "bloonset": "MOABGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     },
+     {
+      "bloonset": "LeadGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 7
+     }
+    ],
+    "name": "pro@26402",
+    "save_from_round": null,
+    "delay_s": 5.47,
+    "min_cash": 0.0,
+    "max_wait_s": 5.0,
+    "window_s": 6.2,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 6
+     }
+    ],
+    "name": "pro_eco@43682",
+    "save_from_round": null,
+    "delay_s": 5.45,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.28,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43706",
+    "save_from_round": null,
+    "delay_s": 5.85,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43720",
+    "save_from_round": null,
+    "delay_s": 6.08,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43729",
+    "save_from_round": null,
+    "delay_s": 6.23,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43747",
+    "save_from_round": null,
+    "delay_s": 6.53,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43755",
+    "save_from_round": null,
+    "delay_s": 6.67,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43769",
+    "save_from_round": null,
+    "delay_s": 6.9,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43779",
+    "save_from_round": null,
+    "delay_s": 7.07,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43793",
+    "save_from_round": null,
+    "delay_s": 7.3,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43802",
+    "save_from_round": null,
+    "delay_s": 7.45,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43814",
+    "save_from_round": null,
+    "delay_s": 7.65,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43828",
+    "save_from_round": null,
+    "delay_s": 7.88,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43840",
+    "save_from_round": null,
+    "delay_s": 8.08,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43851",
+    "save_from_round": null,
+    "delay_s": 8.27,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43863",
+    "save_from_round": null,
+    "delay_s": 8.47,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43873",
+    "save_from_round": null,
+    "delay_s": 8.63,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43889",
+    "save_from_round": null,
+    "delay_s": 8.9,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43902",
+    "save_from_round": null,
+    "delay_s": 9.12,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43913",
+    "save_from_round": null,
+    "delay_s": 9.3,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43924",
+    "save_from_round": null,
+    "delay_s": 9.48,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43934",
+    "save_from_round": null,
+    "delay_s": 9.65,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43948",
+    "save_from_round": null,
+    "delay_s": 9.88,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43958",
+    "save_from_round": null,
+    "delay_s": 10.05,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43969",
+    "save_from_round": null,
+    "delay_s": 10.23,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43981",
+    "save_from_round": null,
+    "delay_s": 10.43,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@43996",
+    "save_from_round": null,
+    "delay_s": 10.68,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44006",
+    "save_from_round": null,
+    "delay_s": 10.85,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44018",
+    "save_from_round": null,
+    "delay_s": 11.05,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44028",
+    "save_from_round": null,
+    "delay_s": 11.22,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44042",
+    "save_from_round": null,
+    "delay_s": 11.45,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44053",
+    "save_from_round": null,
+    "delay_s": 11.63,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44068",
+    "save_from_round": null,
+    "delay_s": 11.88,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44077",
+    "save_from_round": null,
+    "delay_s": 12.03,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44089",
+    "save_from_round": null,
+    "delay_s": 12.23,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44100",
+    "save_from_round": null,
+    "delay_s": 12.42,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44115",
+    "save_from_round": null,
+    "delay_s": 12.67,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44127",
+    "save_from_round": null,
+    "delay_s": 12.87,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44138",
+    "save_from_round": null,
+    "delay_s": 13.05,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44154",
+    "save_from_round": null,
+    "delay_s": 13.32,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44164",
+    "save_from_round": null,
+    "delay_s": 13.48,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44174",
+    "save_from_round": null,
+    "delay_s": 13.65,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44185",
+    "save_from_round": null,
+    "delay_s": 13.83,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44200",
+    "save_from_round": null,
+    "delay_s": 14.08,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44211",
+    "save_from_round": null,
+    "delay_s": 14.27,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44224",
+    "save_from_round": null,
+    "delay_s": 14.48,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44233",
+    "save_from_round": null,
+    "delay_s": 14.63,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44247",
+    "save_from_round": null,
+    "delay_s": 14.87,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44255",
+    "save_from_round": null,
+    "delay_s": 15.0,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44268",
+    "save_from_round": null,
+    "delay_s": 15.22,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44281",
+    "save_from_round": null,
+    "delay_s": 15.43,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44290",
+    "save_from_round": null,
+    "delay_s": 15.58,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44308",
+    "save_from_round": null,
+    "delay_s": 15.88,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44317",
+    "save_from_round": null,
+    "delay_s": 16.03,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44326",
+    "save_from_round": null,
+    "delay_s": 16.18,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44341",
+    "save_from_round": null,
+    "delay_s": 16.43,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44354",
+    "save_from_round": null,
+    "delay_s": 16.65,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44367",
+    "save_from_round": null,
+    "delay_s": 16.87,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44379",
+    "save_from_round": null,
+    "delay_s": 17.07,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44388",
+    "save_from_round": null,
+    "delay_s": 17.22,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44405",
+    "save_from_round": null,
+    "delay_s": 17.5,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44416",
+    "save_from_round": null,
+    "delay_s": 17.68,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44426",
+    "save_from_round": null,
+    "delay_s": 17.85,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44437",
+    "save_from_round": null,
+    "delay_s": 18.03,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44452",
+    "save_from_round": null,
+    "delay_s": 18.28,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44461",
+    "save_from_round": null,
+    "delay_s": 18.43,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 30,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@44474",
+    "save_from_round": null,
+    "delay_s": 18.65,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 6
+     }
+    ],
+    "name": "pro_eco@46421",
+    "save_from_round": null,
+    "delay_s": 9.08,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.27,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46450",
+    "save_from_round": null,
+    "delay_s": 9.57,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46457",
+    "save_from_round": null,
+    "delay_s": 9.68,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46474",
+    "save_from_round": null,
+    "delay_s": 9.97,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46485",
+    "save_from_round": null,
+    "delay_s": 10.15,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46494",
+    "save_from_round": null,
+    "delay_s": 10.3,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46507",
+    "save_from_round": null,
+    "delay_s": 10.52,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46518",
+    "save_from_round": null,
+    "delay_s": 10.7,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46533",
+    "save_from_round": null,
+    "delay_s": 10.95,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46545",
+    "save_from_round": null,
+    "delay_s": 11.15,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46554",
+    "save_from_round": null,
+    "delay_s": 11.3,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46571",
+    "save_from_round": null,
+    "delay_s": 11.58,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46578",
+    "save_from_round": null,
+    "delay_s": 11.7,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46592",
+    "save_from_round": null,
+    "delay_s": 11.93,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46604",
+    "save_from_round": null,
+    "delay_s": 12.13,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46615",
+    "save_from_round": null,
+    "delay_s": 12.32,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@46633",
+    "save_from_round": null,
+    "delay_s": 12.62,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.1,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46650",
+    "save_from_round": null,
+    "delay_s": 12.9,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46663",
+    "save_from_round": null,
+    "delay_s": 13.12,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46672",
+    "save_from_round": null,
+    "delay_s": 13.27,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46686",
+    "save_from_round": null,
+    "delay_s": 13.5,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46697",
+    "save_from_round": null,
+    "delay_s": 13.68,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46712",
+    "save_from_round": null,
+    "delay_s": 13.93,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46726",
+    "save_from_round": null,
+    "delay_s": 14.17,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46733",
+    "save_from_round": null,
+    "delay_s": 14.28,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46745",
+    "save_from_round": null,
+    "delay_s": 14.48,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46759",
+    "save_from_round": null,
+    "delay_s": 14.72,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46771",
+    "save_from_round": null,
+    "delay_s": 14.92,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46782",
+    "save_from_round": null,
+    "delay_s": 15.1,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46797",
+    "save_from_round": null,
+    "delay_s": 15.35,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46806",
+    "save_from_round": null,
+    "delay_s": 15.5,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46821",
+    "save_from_round": null,
+    "delay_s": 15.75,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46832",
+    "save_from_round": null,
+    "delay_s": 15.93,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46844",
+    "save_from_round": null,
+    "delay_s": 16.13,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46856",
+    "save_from_round": null,
+    "delay_s": 16.33,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46868",
+    "save_from_round": null,
+    "delay_s": 16.53,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@46885",
+    "save_from_round": null,
+    "delay_s": 16.82,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.07,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46899",
+    "save_from_round": null,
+    "delay_s": 17.05,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46913",
+    "save_from_round": null,
+    "delay_s": 17.28,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46924",
+    "save_from_round": null,
+    "delay_s": 17.47,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46937",
+    "save_from_round": null,
+    "delay_s": 17.68,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46948",
+    "save_from_round": null,
+    "delay_s": 17.87,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46960",
+    "save_from_round": null,
+    "delay_s": 18.07,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46974",
+    "save_from_round": null,
+    "delay_s": 18.3,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46984",
+    "save_from_round": null,
+    "delay_s": 18.47,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@46995",
+    "save_from_round": null,
+    "delay_s": 18.65,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47012",
+    "save_from_round": null,
+    "delay_s": 18.93,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47022",
+    "save_from_round": null,
+    "delay_s": 19.1,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@47041",
+    "save_from_round": null,
+    "delay_s": 19.42,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.07,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47060",
+    "save_from_round": null,
+    "delay_s": 19.73,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47074",
+    "save_from_round": null,
+    "delay_s": 19.97,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47083",
+    "save_from_round": null,
+    "delay_s": 20.12,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47094",
+    "save_from_round": null,
+    "delay_s": 20.3,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47107",
+    "save_from_round": null,
+    "delay_s": 20.52,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47120",
+    "save_from_round": null,
+    "delay_s": 20.73,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47135",
+    "save_from_round": null,
+    "delay_s": 20.98,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47142",
+    "save_from_round": null,
+    "delay_s": 21.1,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47153",
+    "save_from_round": null,
+    "delay_s": 21.28,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47168",
+    "save_from_round": null,
+    "delay_s": 21.53,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47180",
+    "save_from_round": null,
+    "delay_s": 21.73,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47189",
+    "save_from_round": null,
+    "delay_s": 21.88,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47205",
+    "save_from_round": null,
+    "delay_s": 22.15,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47215",
+    "save_from_round": null,
+    "delay_s": 22.32,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47229",
+    "save_from_round": null,
+    "delay_s": 22.55,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47238",
+    "save_from_round": null,
+    "delay_s": 22.7,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47254",
+    "save_from_round": null,
+    "delay_s": 22.97,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47266",
+    "save_from_round": null,
+    "delay_s": 23.17,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47275",
+    "save_from_round": null,
+    "delay_s": 23.32,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47292",
+    "save_from_round": null,
+    "delay_s": 23.6,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47299",
+    "save_from_round": null,
+    "delay_s": 23.72,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47313",
+    "save_from_round": null,
+    "delay_s": 23.95,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47324",
+    "save_from_round": null,
+    "delay_s": 24.13,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47337",
+    "save_from_round": null,
+    "delay_s": 24.35,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47350",
+    "save_from_round": null,
+    "delay_s": 24.57,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47360",
+    "save_from_round": null,
+    "delay_s": 24.73,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47373",
+    "save_from_round": null,
+    "delay_s": 24.95,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47388",
+    "save_from_round": null,
+    "delay_s": 25.2,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47396",
+    "save_from_round": null,
+    "delay_s": 25.33,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47407",
+    "save_from_round": null,
+    "delay_s": 25.52,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47420",
+    "save_from_round": null,
+    "delay_s": 25.73,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47431",
+    "save_from_round": null,
+    "delay_s": 25.92,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47443",
+    "save_from_round": null,
+    "delay_s": 26.12,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47458",
+    "save_from_round": null,
+    "delay_s": 26.37,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47469",
+    "save_from_round": null,
+    "delay_s": 26.55,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47483",
+    "save_from_round": null,
+    "delay_s": 26.78,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47491",
+    "save_from_round": null,
+    "delay_s": 26.92,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@47509",
+    "save_from_round": null,
+    "delay_s": 27.22,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.1,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47526",
+    "save_from_round": null,
+    "delay_s": 27.5,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47541",
+    "save_from_round": null,
+    "delay_s": 27.75,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47551",
+    "save_from_round": null,
+    "delay_s": 27.92,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47561",
+    "save_from_round": null,
+    "delay_s": 28.08,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47576",
+    "save_from_round": null,
+    "delay_s": 28.33,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47585",
+    "save_from_round": null,
+    "delay_s": 28.48,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@47603",
+    "save_from_round": null,
+    "delay_s": 28.78,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.08,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47618",
+    "save_from_round": null,
+    "delay_s": 29.03,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47632",
+    "save_from_round": null,
+    "delay_s": 29.27,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47643",
+    "save_from_round": null,
+    "delay_s": 29.45,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47655",
+    "save_from_round": null,
+    "delay_s": 29.65,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47665",
+    "save_from_round": null,
+    "delay_s": 29.82,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47679",
+    "save_from_round": null,
+    "delay_s": 30.05,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47694",
+    "save_from_round": null,
+    "delay_s": 30.3,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47702",
+    "save_from_round": null,
+    "delay_s": 30.43,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47717",
+    "save_from_round": null,
+    "delay_s": 30.68,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@47734",
+    "save_from_round": null,
+    "delay_s": 30.97,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.1,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@47761",
+    "save_from_round": null,
+    "delay_s": 31.42,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.05,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47778",
+    "save_from_round": null,
+    "delay_s": 31.7,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47791",
+    "save_from_round": null,
+    "delay_s": 31.92,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47802",
+    "save_from_round": null,
+    "delay_s": 32.1,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47813",
+    "save_from_round": null,
+    "delay_s": 32.28,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47825",
+    "save_from_round": null,
+    "delay_s": 32.48,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47839",
+    "save_from_round": null,
+    "delay_s": 32.72,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@47857",
+    "save_from_round": null,
+    "delay_s": 33.02,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.1,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47875",
+    "save_from_round": null,
+    "delay_s": 33.32,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 32,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47888",
+    "save_from_round": null,
+    "delay_s": 33.53,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47901",
+    "save_from_round": null,
+    "delay_s": 0.02,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47910",
+    "save_from_round": null,
+    "delay_s": 0.17,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47923",
+    "save_from_round": null,
+    "delay_s": 0.38,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47936",
+    "save_from_round": null,
+    "delay_s": 0.6,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47951",
+    "save_from_round": null,
+    "delay_s": 0.85,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47958",
+    "save_from_round": null,
+    "delay_s": 0.97,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47974",
+    "save_from_round": null,
+    "delay_s": 1.23,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47983",
+    "save_from_round": null,
+    "delay_s": 1.38,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@47995",
+    "save_from_round": null,
+    "delay_s": 1.58,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48013",
+    "save_from_round": null,
+    "delay_s": 1.88,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48022",
+    "save_from_round": null,
+    "delay_s": 2.03,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48033",
+    "save_from_round": null,
+    "delay_s": 2.22,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48045",
+    "save_from_round": null,
+    "delay_s": 2.42,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48054",
+    "save_from_round": null,
+    "delay_s": 2.57,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48069",
+    "save_from_round": null,
+    "delay_s": 2.82,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48080",
+    "save_from_round": null,
+    "delay_s": 3.0,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48090",
+    "save_from_round": null,
+    "delay_s": 3.17,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48106",
+    "save_from_round": null,
+    "delay_s": 3.43,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48114",
+    "save_from_round": null,
+    "delay_s": 3.57,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48126",
+    "save_from_round": null,
+    "delay_s": 3.77,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48140",
+    "save_from_round": null,
+    "delay_s": 4.0,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48150",
+    "save_from_round": null,
+    "delay_s": 4.17,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48164",
+    "save_from_round": null,
+    "delay_s": 4.4,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48173",
+    "save_from_round": null,
+    "delay_s": 4.55,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48188",
+    "save_from_round": null,
+    "delay_s": 4.8,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48202",
+    "save_from_round": null,
+    "delay_s": 5.03,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48211",
+    "save_from_round": null,
+    "delay_s": 5.18,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48220",
+    "save_from_round": null,
+    "delay_s": 5.33,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48231",
+    "save_from_round": null,
+    "delay_s": 5.52,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48245",
+    "save_from_round": null,
+    "delay_s": 5.75,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48255",
+    "save_from_round": null,
+    "delay_s": 5.92,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48269",
+    "save_from_round": null,
+    "delay_s": 6.15,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48280",
+    "save_from_round": null,
+    "delay_s": 6.33,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48292",
+    "save_from_round": null,
+    "delay_s": 6.53,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48304",
+    "save_from_round": null,
+    "delay_s": 6.73,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48315",
+    "save_from_round": null,
+    "delay_s": 6.92,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48331",
+    "save_from_round": null,
+    "delay_s": 7.18,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48342",
+    "save_from_round": null,
+    "delay_s": 7.37,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48359",
+    "save_from_round": null,
+    "delay_s": 7.65,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48366",
+    "save_from_round": null,
+    "delay_s": 7.77,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48380",
+    "save_from_round": null,
+    "delay_s": 8.0,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48392",
+    "save_from_round": null,
+    "delay_s": 8.2,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48406",
+    "save_from_round": null,
+    "delay_s": 8.43,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48415",
+    "save_from_round": null,
+    "delay_s": 8.58,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48428",
+    "save_from_round": null,
+    "delay_s": 8.8,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48439",
+    "save_from_round": null,
+    "delay_s": 8.98,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48453",
+    "save_from_round": null,
+    "delay_s": 9.22,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48465",
+    "save_from_round": null,
+    "delay_s": 9.42,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48477",
+    "save_from_round": null,
+    "delay_s": 9.62,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48488",
+    "save_from_round": null,
+    "delay_s": 9.8,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48498",
+    "save_from_round": null,
+    "delay_s": 9.97,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48515",
+    "save_from_round": null,
+    "delay_s": 10.25,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48523",
+    "save_from_round": null,
+    "delay_s": 10.38,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48538",
+    "save_from_round": null,
+    "delay_s": 10.63,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48547",
+    "save_from_round": null,
+    "delay_s": 10.78,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48558",
+    "save_from_round": null,
+    "delay_s": 10.97,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48572",
+    "save_from_round": null,
+    "delay_s": 11.2,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48583",
+    "save_from_round": null,
+    "delay_s": 11.38,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48598",
+    "save_from_round": null,
+    "delay_s": 11.63,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48610",
+    "save_from_round": null,
+    "delay_s": 11.83,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48621",
+    "save_from_round": null,
+    "delay_s": 12.02,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48635",
+    "save_from_round": null,
+    "delay_s": 12.25,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48644",
+    "save_from_round": null,
+    "delay_s": 12.4,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48656",
+    "save_from_round": null,
+    "delay_s": 12.6,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48668",
+    "save_from_round": null,
+    "delay_s": 12.8,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48680",
+    "save_from_round": null,
+    "delay_s": 13.0,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48691",
+    "save_from_round": null,
+    "delay_s": 13.18,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48705",
+    "save_from_round": null,
+    "delay_s": 13.42,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48717",
+    "save_from_round": null,
+    "delay_s": 13.62,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48728",
+    "save_from_round": null,
+    "delay_s": 13.8,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48738",
+    "save_from_round": null,
+    "delay_s": 13.97,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48752",
+    "save_from_round": null,
+    "delay_s": 14.2,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48767",
+    "save_from_round": null,
+    "delay_s": 14.45,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48775",
+    "save_from_round": null,
+    "delay_s": 14.58,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48787",
+    "save_from_round": null,
+    "delay_s": 14.78,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48802",
+    "save_from_round": null,
+    "delay_s": 15.03,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48813",
+    "save_from_round": null,
+    "delay_s": 15.22,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48823",
+    "save_from_round": null,
+    "delay_s": 15.38,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48834",
+    "save_from_round": null,
+    "delay_s": 15.57,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48849",
+    "save_from_round": null,
+    "delay_s": 15.82,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48861",
+    "save_from_round": null,
+    "delay_s": 16.02,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48872",
+    "save_from_round": null,
+    "delay_s": 16.2,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48884",
+    "save_from_round": null,
+    "delay_s": 16.4,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48895",
+    "save_from_round": null,
+    "delay_s": 16.58,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48910",
+    "save_from_round": null,
+    "delay_s": 16.83,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@48924",
+    "save_from_round": null,
+    "delay_s": 17.07,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.07,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48939",
+    "save_from_round": null,
+    "delay_s": 17.32,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48952",
+    "save_from_round": null,
+    "delay_s": 17.53,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48962",
+    "save_from_round": null,
+    "delay_s": 17.7,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48977",
+    "save_from_round": null,
+    "delay_s": 17.95,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@48986",
+    "save_from_round": null,
+    "delay_s": 18.1,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49000",
+    "save_from_round": null,
+    "delay_s": 18.33,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49013",
+    "save_from_round": null,
+    "delay_s": 18.55,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49022",
+    "save_from_round": null,
+    "delay_s": 18.7,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49035",
+    "save_from_round": null,
+    "delay_s": 18.92,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49051",
+    "save_from_round": null,
+    "delay_s": 19.18,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49065",
+    "save_from_round": null,
+    "delay_s": 19.42,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49075",
+    "save_from_round": null,
+    "delay_s": 19.58,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49086",
+    "save_from_round": null,
+    "delay_s": 19.77,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49101",
+    "save_from_round": null,
+    "delay_s": 20.02,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49113",
+    "save_from_round": null,
+    "delay_s": 20.22,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49124",
+    "save_from_round": null,
+    "delay_s": 20.4,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49135",
+    "save_from_round": null,
+    "delay_s": 20.58,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49148",
+    "save_from_round": null,
+    "delay_s": 20.8,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49158",
+    "save_from_round": null,
+    "delay_s": 20.97,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@49177",
+    "save_from_round": null,
+    "delay_s": 21.28,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.1,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49197",
+    "save_from_round": null,
+    "delay_s": 21.62,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49208",
+    "save_from_round": null,
+    "delay_s": 21.8,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49221",
+    "save_from_round": null,
+    "delay_s": 22.02,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49232",
+    "save_from_round": null,
+    "delay_s": 22.2,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49387",
+    "save_from_round": null,
+    "delay_s": 24.78,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 6
+     }
+    ],
+    "name": "pro_eco@49396",
+    "save_from_round": null,
+    "delay_s": 24.93,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.25,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49426",
+    "save_from_round": null,
+    "delay_s": 25.43,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49438",
+    "save_from_round": null,
+    "delay_s": 25.63,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49449",
+    "save_from_round": null,
+    "delay_s": 25.82,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49463",
+    "save_from_round": null,
+    "delay_s": 26.05,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49473",
+    "save_from_round": null,
+    "delay_s": 26.22,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49489",
+    "save_from_round": null,
+    "delay_s": 26.48,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49498",
+    "save_from_round": null,
+    "delay_s": 26.63,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49510",
+    "save_from_round": null,
+    "delay_s": 26.83,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 5
+     }
+    ],
+    "name": "pro_eco@49690",
+    "save_from_round": null,
+    "delay_s": 29.83,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.22,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 2
+     }
+    ],
+    "name": "pro_eco@49711",
+    "save_from_round": null,
+    "delay_s": 30.18,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.05,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49728",
+    "save_from_round": null,
+    "delay_s": 30.47,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49741",
+    "save_from_round": null,
+    "delay_s": 30.68,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49750",
+    "save_from_round": null,
+    "delay_s": 30.83,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49761",
+    "save_from_round": null,
+    "delay_s": 31.02,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49775",
+    "save_from_round": null,
+    "delay_s": 31.25,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49788",
+    "save_from_round": null,
+    "delay_s": 31.47,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49798",
+    "save_from_round": null,
+    "delay_s": 31.63,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49810",
+    "save_from_round": null,
+    "delay_s": 31.83,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49820",
+    "save_from_round": null,
+    "delay_s": 32.0,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49836",
+    "save_from_round": null,
+    "delay_s": 32.27,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49846",
+    "save_from_round": null,
+    "delay_s": 32.43,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49857",
+    "save_from_round": null,
+    "delay_s": 32.62,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49872",
+    "save_from_round": null,
+    "delay_s": 32.87,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49883",
+    "save_from_round": null,
+    "delay_s": 33.05,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49898",
+    "save_from_round": null,
+    "delay_s": 33.3,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49907",
+    "save_from_round": null,
+    "delay_s": 33.45,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49919",
+    "save_from_round": null,
+    "delay_s": 33.65,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49930",
+    "save_from_round": null,
+    "delay_s": 33.83,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49942",
+    "save_from_round": null,
+    "delay_s": 34.03,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49953",
+    "save_from_round": null,
+    "delay_s": 34.22,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49965",
+    "save_from_round": null,
+    "delay_s": 34.42,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49977",
+    "save_from_round": null,
+    "delay_s": 34.62,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@49991",
+    "save_from_round": null,
+    "delay_s": 34.85,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@50001",
+    "save_from_round": null,
+    "delay_s": 35.02,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@50013",
+    "save_from_round": null,
+    "delay_s": 35.22,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@50025",
+    "save_from_round": null,
+    "delay_s": 35.42,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   },
+   {
+    "round": 33,
+    "sends": [
+     {
+      "bloonset": "PinkGroup1",
+      "camo": false,
+      "regrow": false,
+      "count": 1
+     }
+    ],
+    "name": "pro_eco@50039",
+    "save_from_round": null,
+    "delay_s": 35.65,
+    "min_cash": 0.0,
+    "max_wait_s": 3.0,
+    "window_s": 3.0,
+    "bloon_boost": false,
+    "sell_refs": []
+   }
+  ],
+  "tower_boost": {
+   "enabled": true,
+   "danger_fraction": 0.55,
+   "min_rbe": 25,
+   "on_leak": true,
+   "leak_memory_s": 2.0,
+   "keep_one_until_round": 14,
+   "emergency_lives": 40,
+   "min_towers": 1,
+   "path_fraction": 0.85,
+   "insurance_rounds": []
+  },
+  "red_hot_spikes": {
+   "enabled": true,
+   "danger_fraction": 0.8,
+   "min_rbe": 23,
+   "on_leak": true,
+   "leak_memory_s": 2.0,
+   "keep_one_until_round": 12,
+   "emergency_lives": 30,
+   "min_towers": 1,
+   "path_fraction": 0.85,
+   "insurance_rounds": [
+    13
+   ]
+  },
+  "defence": {
+   "enabled": true,
+   "leak_lives": 1,
+   "leak_window_s": 6,
+   "danger_fraction": 0.45,
+   "danger_rbe": 30,
+   "alert_s": 10,
+   "pause_eco": true,
+   "pull_rounds": 4,
+   "low_lives": 0,
+   "economy_towers": [
+    "BananaFarm"
+   ]
+  },
+  "bananas": {
+   "settle_px": 3.0,
+   "click_radius": 40.0,
+   "expiry_margin_s": 1.5,
+   "reclick_ticks": 30
+  },
+  "power_names": {
+   "tower_boost": "TowerPower_Boost",
+   "bloon_boost": "BloonPower_Boost",
+   "red_hot_spikes": "TrackPower_RedHotSpikes"
+  },
+  "think_every_ticks": 6,
+  "queue_limit": 4,
+  "sends_per_decision": 1,
+  "price_margin": 0.0,
+  "grid_step": 4.0,
+  "opening_book": true
+ },
+ "meta": {
+  "pro": {
+   "match_id": "DUDOVMX",
+   "slot": 1,
+   "name": "R3xxz",
+   "rank": null,
+   "side": "right",
+   "map": "park",
+   "mode": "Arena",
+   "ruleset": "Default",
+   "towers": [
+    "BananaFarm",
+    "DartlingGun",
+    "GlueGunner"
+   ],
+   "reactive_steps": 76,
+   "steps": {
+    "recorded": 187,
+    "reactive": 76,
+    "outside_loadout": 1,
+    "dependent": 5,
+    "other": 0,
+    "kept": 105,
+    "reactive_share": 0.4064
+   },
+   "rush_events": {
+    "own": 4,
+    "eco_only": 2,
+    "rushes": 2,
+    "rounds": [
+     13,
+     21
+    ],
+    "opponent": 14,
+    "opponent_eco_only": 23,
+    "eco_sends": 366,
+    "eco_entries": 336
+   },
+   "opp_rush_windows": [
+    [
+     20932,
+     24662
+    ],
+    [
+     23463,
+     27058
+    ],
+    [
+     27581,
+     29442
+    ],
+    [
+     28061,
+     32258
+    ],
+    [
+     49477,
+     51308
+    ],
+    [
+     49835,
+     51652
+    ],
+    [
+     50385,
+     52185
+    ],
+    [
+     51155,
+     53027
+    ],
+    [
+     52304,
+     54104
+    ],
+    [
+     53112,
+     54912
+    ],
+    [
+     53304,
+     55104
+    ],
+    [
+     53677,
+     55477
+    ],
+    [
+     54111,
+     55911
+    ],
+    [
+     54434,
+     56018
+    ]
+   ],
+   "params": {
+    "min_cash_cap": 1.5,
+    "never_round": 999,
+    "eco_rushes": false,
+    "rush_window_ticks": 1800,
+    "rush_max_wait_s": 5.0,
+    "rush_window_slack_s": 2.0,
+    "eco_schedule": true,
+    "eco_send_max_wait_s": 3.0
+   },
+   "dataset": {
+    "dir": "real_matches",
+    "manifest_sha256": "4697fac498836ef6e2c25968d41b1d8fb08fdc6a4ef7709fab14882b5f47d32f"
+   }
+  }
+ }
+}
