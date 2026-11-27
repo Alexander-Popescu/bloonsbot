@@ -53,11 +53,13 @@ class Params:
     FARM_COLLECT: float = 0.98
     #: a defence holds only if it would still hold with this many times the lives the fork loses
     DEFEND_MARGIN: float = 1.25
-    #: farms standing at 2/0 before the first farm tier above 2/0 (:func:`farms_first`)
+    #: farms standing at 2/0 before the plan's eco steps and farm tiers above 2/0 go on (``PlanPlayer._more``)
     FARMS_AT_2: int = 4
     #: (round, income) points of the least income an eco step sends to (:func:`eco_target`): linear between points,
     #: flat after the last, none before the first
     ECO_BY_ROUND: tuple = ((6, 300), (8, 350), (10, 400), (12, 550), (15, 800), (20, 900), (25, 1300))
+    #: an eco step ``react.licensed`` refused is not asked again for this many ticks (``PlanPlayer._step``)
+    ECO_RETRY_TICKS: int = 300
     # ---- react ----
     #: the least a hold fork looks ahead (ticks); it runs on while a sent bloon is left (``run``'s ``sent``)
     HOLD_TICKS: int = 1200
@@ -265,6 +267,8 @@ class Plan:
 
     economy: tuple[Step, ...] = ()
     defence: tuple[Step, ...] = ()
+    #: ``Params.ECO_BY_ROUND`` of the player whose plan this is (:func:`farms_first`; (): none, :func:`eco_target`)
+    curve: tuple = ()
 
     @property
     def all(self) -> tuple[Step, ...]:
@@ -273,7 +277,7 @@ class Plan:
     def of(self, steps: Sequence[Step]) -> "Plan":
         """This plan with :attr:`all` replaced by ``steps`` (the same lengths)."""
         n = len(self.economy)
-        return Plan(tuple(steps[:n]), tuple(steps[n:]))
+        return Plan(tuple(steps[:n]), tuple(steps[n:]), self.curve)
 
 
 def step_from(d: dict[str, Any]) -> Step:
@@ -312,25 +316,24 @@ def load(map_name: str, side: str, doc: dict[str, Any] | None = None) -> Plan:
 
 
 def farms_first(plan: Plan, pr: "Params" = None) -> Plan:
-    """``plan`` with its farm tier steps above 2 moved behind every other economy step (their order kept), and before
-    them new farms (buy, 1/0, 2/0) until ``pr.FARMS_AT_2`` farm buys stand in it. A new farm's spot is the plan's
-    first farm spot moved right by 30 px per farm (:func:`fit` moves it to the legal spot nearest that)."""
+    """``plan`` with its farm tier steps above 2 (:func:`high_farm`) moved behind every other economy step (their order
+    kept); its ``curve`` is ``pr.ECO_BY_ROUND``."""
+    pr = DEFAULT if pr is None else pr
+    return Plan(tuple([s for s in plan.economy if not high_farm(s)] + [s for s in plan.economy if high_farm(s)]),
+                plan.defence, tuple(pr.ECO_BY_ROUND))
+
+
+def high_farm(s: Step) -> bool:
+    """A farm tier step above 2."""
     from bloonsim.economy.sells import ECO_TOWERS
 
-    pr = DEFAULT if pr is None else pr
-    high = lambda s: s.kind == "upgrade" and s.tower in ECO_TOWERS and int(s.tier or 0) > 2  # noqa: E731
-    low = [s for s in plan.economy if not high(s)]
-    buys = [s for s in low if s.kind == "buy" and s.tower in ECO_TOWERS]
-    extra: list[Step] = []
-    for k in range(1, max(0, pr.FARMS_AT_2 - len(buys)) + 1) if buys else ():
-        q = (buys[0].spot[0] + 30.0 * k, buys[0].spot[1])
-        extra += [Step("buy", buys[0].tower, q)] + [Step("upgrade", buys[0].tower, q, 0, t) for t in (1, 2)]
-    return Plan(tuple(low + extra + [s for s in plan.economy if high(s)]), plan.defence)
+    return s.kind == "upgrade" and s.tower in ECO_TOWERS and int(s.tier or 0) > 2
 
 
-def eco_target(s: Step, state: Any, pr: "Params" = None) -> float:
-    """The income eco step ``s`` sends to on ``state``: the larger of its own and ``pr.ECO_BY_ROUND`` at the round."""
-    pts, rnd = (DEFAULT if pr is None else pr).ECO_BY_ROUND, int(state.round.current or 0)
+def eco_target(s: Step, state: Any, pts: tuple = ()) -> float:
+    """The income eco step ``s`` sends to on ``state``: the larger of its own and the curve ``pts`` (a plan's
+    ``curve``, ``Params.ECO_BY_ROUND``) at the round."""
+    rnd = int(state.round.current or 0)
     v = 0.0
     for (r0, i0), (r1, i1) in zip(pts, pts[1:]):
         if r0 <= rnd <= r1:
@@ -374,7 +377,7 @@ def done(plan: Plan, i: int, state: Any, me: int, dropped: frozenset | set = fro
     if i in dropped:
         return True
     if s.kind == "eco":
-        return float(state.players[int(me)].income) + 1e-6 >= eco_target(s, state)
+        return float(state.players[int(me)].income) + 1e-6 >= eco_target(s, state, plan.curve)
     t = tower_at(state, me, s.tower, s.spot)
     return t is not None and (s.kind == "buy" or tuple(t.upgrade_seq).count(int(s.path or 0)) >= int(s.tier or 0))
 
@@ -458,9 +461,9 @@ def eco_set(state: Any, me: int, gd: Any) -> str | None:
 _ECO: dict[tuple, str | None] = {}
 
 
-def actions(s: Step, state: Any, me: int, gd: Any) -> tuple:
+def actions(s: Step, state: Any, me: int, gd: Any, curve: tuple = ()) -> tuple:
     """The actions that play ``s`` on ``state``: one, or every send of :func:`eco_set` an eco step's income still
-    needs and the send queue takes ((): its tower does not stand, no eco set)."""
+    needs (:func:`eco_target` with ``curve``) and the send queue takes ((): its tower does not stand, no eco set)."""
     from bloonsim.match.actions import PlaceTower, SendBloons, UpgradeTower
 
     if s.kind == "buy":
@@ -472,7 +475,7 @@ def actions(s: Step, state: Any, me: int, gd: Any) -> tuple:
         if name is None:
             return ()
         up = float(quote(state, gd, int(me), name, False, False).income_change)
-        need = eco_target(s, state) - float(state.players[int(me)].income)
+        need = eco_target(s, state, curve) - float(state.players[int(me)].income)
         n = min(math.ceil(need / up - 1e-9) if up > 0 else 1, _room(state, me))  # the engine refuses past the queue
         return tuple(SendBloons(name) for _ in range(max(1, n)))
     t = tower_at(state, me, s.tower, s.spot)
@@ -518,7 +521,7 @@ def next(plan: Plan, state: Any, me: int, gd: Any, dropped: set) -> tuple[int, t
         for i in line:
             if done(plan, i, state, me, dropped):
                 continue
-            acts = actions(steps[i], state, me, gd)
+            acts = actions(steps[i], state, me, gd, plan.curve)
             c = cost(acts, state, me, gd) if acts else math.inf
             if c == math.inf:  # an eco send the game does not allow yet (``cost``): passed over until allowed
                 if steps[i].kind != "eco":
