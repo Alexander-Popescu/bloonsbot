@@ -12,8 +12,8 @@ decision whose orders hold the defence answer cancels the running transaction (`
    not holding and has an answer, the answer is issued first and counted as on its way; when the position holds and
    nothing of ours is on its way, the kill check (``PlanPlayer._kill_live``: the kill job's search and its
    ``react.kill_holds`` re-check on the job's thread); when the position does not hold and no answer holds, the kill
-   check too, and a kill it passes is played (its sales and sends, ``PlanPlayer._send``, at each decision until it
-   is out or he is dead) instead of the answer;
+   check too; a kill it passes is played (its sales and sends, ``PlanPlayer._send``, at each decision until it is
+   out or he is dead; the network picks nothing meanwhile), instead of the answer when none holds;
 3. up to :data:`~net_lib.env.MAX_PICKS` picks of the network on ``Env.obs`` / ``Env.mask`` (the greedy move;
    weights None: a move drawn uniformly from the unmasked ones), each move's actions ``Env.act``'s, counted as on
    their way before the next pick, until "wait". A pick is dropped and the next one taken (the move masked for this
@@ -170,10 +170,11 @@ class NetLivePlayer(PlanPlayer):
         if (len(rows) == 1 and not self._pending) or stuck:  # our side holds as it is, nothing of ours on its way
             k = self._kill(st, me, tick, self._kill_rows) if self.kill_job is None else self._kill_live(st, me, tick)
         self.kills += k is not None
-        if k is not None and stuck:  # the kill's own sales and sends are played instead of an answer that fails
+        if k is not None:  # a guaranteed kill: its own sales and sends are played (instead of an answer that fails)
             self._sales, self._stream = list(k[0]), list(k[1])
-            self._note(f"t{tick}: kill started (no answer holds): {len(k[1])} actions, {len(k[0])} sales, our lives "
-                       f"{int(st.players[me].lives)}, his {R._his(st, me, self.his_extra_lives)}")
+            self._note(f"t{tick}: kill started ({'no answer holds' if stuck else 'guaranteed'}): {len(k[1])} actions, "
+                       f"{len(k[0])} sales, our lives {int(st.players[me].lives)}, his "
+                       f"{R._his(st, me, self.his_extra_lives)}")
             acts = self._answer = self._send(st, me)
         self.weighing = rows + self._kill_rows
         return acts, k is not None
