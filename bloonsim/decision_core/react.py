@@ -140,7 +140,8 @@ def bananas(ms: Any, me: int) -> list[tuple[float, float]]:
 
 
 def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence[Any] = (), stream: Sequence[Any] = (),
-        by: int | None = None, counter: Sequence[Any] = (), start: int = 0, need: float | None = None,
+        by: int | None = None, counter: Sequence[Any] = (), counter_lag: int = 0, start: int = 0,
+        need: float | None = None,
         lag: int = 0, foe: bool = False,
         steps: P.Plan = P.Plan(), sold: Any = (), ticks: int | None = None,
         towers: Sequence[str] | None = None, goal: int | None = None, least: int = 0, late: Sequence[Any] = (),
@@ -154,7 +155,8 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     rest were lost to the round's own bloons). With ``goal`` the fork ends once that is reached and ``least`` ticks have run.
     ``ours`` / ``his``: actions landing after the enact delay (ours ``start`` ticks later); ``late``: ours, issued at
     the first chunk our cash covers them; ``stream``: player ``by``'s sends and Bloon Boost, from ``start`` plus
-    ``lag`` ticks on, each send issued when the queue takes it; ``counter``: the other player's, from now; every
+    ``lag`` ticks on, each send issued when the queue takes it; ``counter``: the other player's, from
+    ``counter_lag`` ticks from now; every
     send of either stream when its sender's cash pays it too. ``foe``:
     the stream's target uses every defensive power he holds (:func:`powers`; ours: the bot's) as soon as the engine
     takes it while sent bloons are on his track. With a stream the fork ends
@@ -219,7 +221,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     # (sender, sends left, from)
     flows = [] if by is None else [(by, list(stream), t0 + int(start) + int(lag) + DELAY_TICKS)]
     if counter:
-        flows.append((1 - by, list(counter), t0 + DELAY_TICKS))
+        flows.append((1 - by, list(counter), t0 + int(counter_lag) + DELAY_TICKS))
     hurt, was = 0, lives0[1]  # his losses summed by chunk: a life pickup that cuts his lives to the game's limit is none
     lost, ml, died = 0, lives0[0], None  # ours the same way; died: the ticks to our death
 
@@ -920,12 +922,17 @@ def _race(state: Any, me: int, gd: Any, stream: Sequence[Any], need: float, lag:
     """The one race of a kill's start (:func:`kill`, :func:`kill_holds`): (the lives we lose, the lives he loses,
     stopped once he has lost ``need``, its inputs and results in words). The fork of the real position: the kill's
     ``sales`` now, our ``stream`` from ``lag`` ticks on, the strongest rush his money pays by ``until`` ticks from
-    now (our last send's issue, :func:`_counter`: his farms sold now) sent at us from now as his cash pays each
-    send, nothing else bought."""
+    now (our last send's issue, :func:`_counter`: his farms sold now) sent at us as his cash pays each send,
+    from our first send (``lag``) plus his answer's latency (:func:`_answer`'s) with ``pr.RACE_AFTER_OURS``, else
+    from now, nothing else bought."""
+    from bloonsim.opponent.types import band_of
+
     him = 1 - int(me)
     words, counter = _counter(state, me, gd, sales, until, pr)
+    wait = int(lag) + int(_human().latency_q(band_of(int(state.sides[him].round.round)), None, 0.5)) \
+        if pr.RACE_AFTER_OURS else 0
     lost, hurt, n = run(state, me, gd, ours=sales, his=_sold(_farm_sales(state, him, gd)) if counter else (),
-                        stream=stream, by=int(me), lag=lag, counter=counter,
+                        stream=stream, by=int(me), lag=lag, counter=counter, counter_lag=wait,
                         need=need, foe=True, ticks=lag + pr.RUSH_TICKS, pr=pr)[:3]
     lives = int(state.players[int(me)].lives)
     return lost, hurt, (f"{words or 'none his cash pays'}: at t{int(state.tick)}, our lives {lives}, his cash "

@@ -89,6 +89,9 @@ class Params:
     #: ticks from a kill's decision to its first send in the forks (live, each sale is clicked and verified, then
     #: the send panel is opened, before the first send)
     KILL_LAG: int = 450
+    #: in a kill's race (``react._race``) his counter-rush starts at our first send (:data:`KILL_LAG` out) plus his
+    #: answer's latency (``react._answer``'s); False: at once, from the kill's decision
+    RACE_AFTER_OURS: bool = True
     #: his answer to a kill in the forks (``react._answer``): one order every this many ticks after his first (a
     #: player's order: about 0.85 s, live act.jsonl)
     ANSWER_PACE_TICKS: int = 51
