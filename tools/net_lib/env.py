@@ -128,7 +128,9 @@ class Env:
         self._mbase: tuple | None = None  # ((id(state), tick), the state's part of :meth:`mask`)
         self._prices: dict[tuple, float | None] = {}  # :meth:`_price`
         self._spot: dict[tuple, Any] = {}  # (type, our board) -> PlaceTower | None
-        self._q: dict[tuple, dict] = {}  # (our round) -> {(set, camo, regrow): cost | None}
+        self._board: tuple = (None, ())  # ((id(state), tick, me), our board in :meth:`spot`'s key)
+        self._ready: tuple = (None, {})  # ((id(state), tick, me), {power: power_refused_now is None})
+        self._q: dict[tuple, dict] = {}  # (our round) -> {(set, camo, regrow) / send or all-in move: cost | None}
         self.t = {"obs": 0.0, "mask": 0.0, "act": 0.0}
 
     # ---- moves ----
@@ -183,8 +185,11 @@ class Env:
         from bloonsim.league.script import place_action
 
         sd = st.sides[me]
-        key = (str(sd.map_name), str(sd.map_side), t,
-               tuple((i, x.type_name, round(float(x.x)), round(float(x.y))) for i, x in sorted(sd.towers.items())))
+        tk = (id(st), int(st.tick), int(me))
+        if self._board[0] != tk:
+            self._board = (tk, tuple((i, x.type_name, round(float(x.x)), round(float(x.y)))
+                                     for i, x in sorted(sd.towers.items())))
+        key = (str(sd.map_name), str(sd.map_side), t, self._board[1])
         if key not in self._spot:
             from bloonsim.decision_core import plan as P
 
@@ -231,10 +236,21 @@ class Env:
         self.t["obs"] += time.perf_counter() - t0
         return x
 
+    def ready(self, st: Any, me: int, p: str) -> bool:
+        """``lab.answers.power_refused_now`` of power ``p`` is None (kept for the state's tick)."""
+        from bloonsim.lab.answers import power_refused_now
+
+        tk = (id(st), int(st.tick), int(me))
+        if self._ready[0] != tk:
+            self._ready = (tk, {})
+        d = self._ready[1]
+        if p not in d:
+            d[p] = power_refused_now(st, self.gd, me, p) is None
+        return d[p]
+
     def _obs(self, st: Any, me: int) -> np.ndarray:
         from bloonsim.decision_core import plan as P
         from bloonsim.constants import SEND_QUEUE_SIZE
-        from bloonsim.lab.answers import power_refused_now
 
         x = np.zeros(self.n_obs, dtype=np.float32)
         tick, he = int(st.tick), 1 - int(me)
@@ -247,13 +263,17 @@ class Env:
                   min(int(ph.lives), LIVES_CAP) / 150.0)
         n_t, k = len(self.types), 8
         for p in (me, he):
-            v = np.zeros((n_t, 4))
+            rows = [[0.0, 0.0, 0.0, 0.0] for _ in range(n_t)]
             for tw in st.sides[p].towers.values():
                 j = self.tidx.get(tw.type_name)
                 if j is None or getattr(tw, "kind", "tower") != "tower":
                     continue
-                seq = tuple(tw.upgrade_seq)
-                v[j] += (1.0, seq.count(0), seq.count(1), float(tw.total_spent))
+                seq, r = tuple(tw.upgrade_seq), rows[j]
+                r[0] += 1.0
+                r[1] += seq.count(0)
+                r[2] += seq.count(1)
+                r[3] += float(tw.total_spent)
+            v = np.array(rows)
             v[:, 0] /= 10.0
             v[:, 1:3] /= 20.0
             v[:, 3] = np.log1p(v[:, 3]) / 12.0
@@ -276,7 +296,7 @@ class Env:
         x[k] = P._room(st, me) / float(SEND_QUEUE_SIZE)
         k += 1
         for p in BOT_POWERS:
-            x[k] = power_refused_now(st, self.gd, me, p) is None
+            x[k] = self.ready(st, me, p)
             k += 1
         x[k], x[k + 1] = self.rush is not None, length / 4000.0
         k += 2
@@ -287,7 +307,8 @@ class Env:
 
     # ---- the mask ----
     def _quotes(self, st: Any, me: int) -> dict:
-        """{(set, camo, regrow): its price, None when not on sale} for our round (prices do not depend on it)."""
+        """{(set, camo, regrow): its price, None when not on sale} for our round (prices do not depend on it); each
+        send and all-in move: the price of its set, of the cheapest set of its modifiers."""
         from bloonsim.match.sends import quote
 
         key = int(st.sides[me].round.round)
@@ -297,6 +318,11 @@ class Env:
                 for c, g in ((False, False), (True, False), (False, True)):
                     q = quote(st, self.gd, me, s, c, g)
                     out[(s, c, g)] = float(q.cost) if q.unlocked and q.modifiers_allowed and float(q.cost) > 0 else None
+                out[("send", s)] = out[(s, False, False)]
+            for k in ALL_IN:
+                f = (k == "camo", k == "regrow")
+                out[("all_in", k)] = min((v for (s, *g), v in out.items() if len(g) == 2 and tuple(g) == f
+                                          and v is not None), default=None)
             self._q = {key: out}
         return self._q[key]
 
@@ -311,12 +337,13 @@ class Env:
         """Per move: True when the engine would take it now (module docstring), with the cash, queue room and powers
         our actions on their way leave."""
         from bloonsim.decision_core import react as R
-        from bloonsim.lab.answers import power_refused_now, price_actions
+        from bloonsim.lab.answers import price_actions
         from bloonsim.match.actions import UpgradeTower
 
         t0 = time.perf_counter()
         if self._mbase is None or self._mbase[0] != (id(st), int(st.tick)):
-            # per move, what the state alone says: its price (None: impossible) and the action it would issue
+            # per move, what the state alone says: its price (None: impossible) and the action it would issue (an
+            # upgrade: the tower's id)
             q, base = self._quotes(st, me), []
             farms = R._farm_sales(st, me, self.gd)
             for mv in self.moves:
@@ -325,19 +352,16 @@ class Env:
                     a = self.spot(st, me, mv[1])
                     c = None if a is None else self._price(st, me, (a.tower, a.x, a.y), a)
                 elif k == "up":
-                    tid = self._tower(st, me, mv[1], mv[2])
+                    a = tid = self._tower(st, me, mv[1], mv[2])
                     tw = st.sides[me].towers.get(tid)
                     c = None if tid is None else self._price(st, me, (tid, tuple(tw.upgrade_seq), mv[3]),
                                                              UpgradeTower(tid, mv[3]))
                 elif k == "sell_farm":
                     c, a = (0.0, tuple(f[0] for f in farms)) if farms else (None, None)
-                elif k == "send":
-                    c = q[(mv[1], False, False)]
-                elif k == "all_in":
-                    f = (mv[1] == "camo", mv[1] == "regrow")
-                    c = min((v for (s, *g), v in q.items() if tuple(g) == f and v is not None), default=None)
+                elif k in ("send", "all_in"):
+                    c = q[mv]
                 elif k == "power":
-                    ok = power_refused_now(st, self.gd, me, mv[1]) is None and self._power(st, me, mv[1]) is not None
+                    ok = self.ready(st, me, mv[1]) and self._power(st, me, mv[1]) is not None
                     c = 0.0 if ok else None
                 base.append((c, a))
             self._mbase = ((id(st), int(st.tick)), base)
@@ -357,7 +381,7 @@ class Env:
             if k == "place":  # not where a placement of ours is on its way
                 ok = ok and not any(type(b).__name__ == "PlaceTower" and b == a for b in fl)
             elif k == "up":  # not a tower whose sale is on its way; after its upgrades on their way: the next tier
-                tid = self._tower(st, me, mv[1], mv[2])
+                tid = a
                 ok = ok and tid not in sold
                 prev = [b for b in fl if type(b).__name__ == "UpgradeTower" and int(b.tower_id) == tid]
                 if ok and prev:
