@@ -95,6 +95,12 @@ this before training"): the morning's self-play learner beat its copy start 197-
 would have cost hours. Self-play starts from a random network with the early lives bonus (stage 4). The text below
 is kept for the record; the copy's code stays (`tools/net.py collect / train / shadow / gate`).
 
+**2 RESTORED 2026-11-26 23:20, small.** Three self-play runs from a random network (about 34,000 games) beat the
+scripted opponents (32 kills, 0 deaths of 36) and lost every one of about 1,500 games against today's bot, dying in
+rounds 11-12 with no trend, also with the death-timing reward and 10% bot games, and 8 of 8 with stage 5's checks.
+So the run starts from a copy: 400 of the bot's games (7 seed scripts to 3 real-league rushers), one training, no
+correction rounds; its test is the bot check at the start of self-play (`selfplay --weights`).
+
 **2 (as first written). Copy today's bot (1 day).** Today's bot plays 5,000 games, first against the scripted rushers, then also
 against the human opponents of stage 3 as they become ready; a network of two layers of 256 learns its moves;
 twice, the network plays and is corrected on the positions it reaches.
