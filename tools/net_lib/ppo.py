@@ -17,7 +17,8 @@ or of the seed league (``league_lib/seed_league.json``; both ``arena.play`` to i
 opponent (``data.PASSIVE``, to round ``env.ROUND_CAP``); a game against a network
 ends at the start of round ``env.ROUND_CAP + 1`` (alive then: 0); maps: the plan maps; the seed draws slot and
 side. All networks sample. Reward: +1 when the
-opponent dies, -1 when we die, 0 otherwise; plus (lives taken - lives lost) / 150 between decisions times
+opponent dies, -1 when we die, 0 otherwise (a death also -:func:`shaping` x (1 - its round / the game's round
+cap)); plus (lives taken - lives lost) / 150 between decisions times
 :func:`shaping` of the games learned from (1 to :data:`SHAPING_FULL`, linearly to 0 at :data:`SHAPING_END`). The
 real league's scripts play with ``defend`` off (:func:`pools`).
 
@@ -62,7 +63,7 @@ SHAPING_FULL, SHAPING_END = 50_000, 100_000
 def shaping(games: int) -> float:
     return min(1.0, max(0.0, (SHAPING_END - games) / (SHAPING_END - SHAPING_FULL)))
 #: real-loadout opponents (the humans and the real league's scripts) are 45 % of the games
-MIX = (("self", 0.27), ("bot", 0.03), ("past", 0.15), ("human", 0.2), ("real", 0.25), ("script", 0.05),
+MIX = (("self", 0.20), ("bot", 0.10),("past", 0.15), ("human", 0.2), ("real", 0.25), ("script", 0.05),
        ("passive", 0.05))
 
 
@@ -257,16 +258,19 @@ def game(job: dict) -> dict:
     t0 = time.time()
     if job["how"] == "net":
         b = {"kind": "net", "name": "opp", "weights": job["opp"], "sample": job["sample"]}
-        res = play(a, b, job["map"], job["seed"], ROUND_CAP, _AR[0])
+        res, cap = play(a, b, job["map"], job["seed"], ROUND_CAP, _AR[0]), ROUND_CAP
         res["why"] = "death" if res["winner"] is not None else "cap"
     elif job["how"] == "seat":
-        res = A.seat_game(a, job["opp"], job["seed"])
+        from bloonsim.league.game import seat_facts
+
+        res, cap = A.seat_game(a, job["opp"], job["seed"]), int(seat_facts(job["opp"])["last_round"])
     else:
-        res = A.play(a, job["opp"], job["map"], job["seed"], int(job["opp"].get("max_round") or 30))
+        cap = int(job["opp"].get("max_round") or 30)
+        res = A.play(a, job["opp"], job["map"], job["seed"], cap)
     z = {0: 1, 1: -1}.get(res.get("winner"), 0) if res.get("why") == "death" else 0
     st = res.get("stats") or [None, None]
     keep = [0, 1] if job.get("both") else [0]
-    return {"g": job.get("g"), "kind": job["kind"], "z": z, "why": res.get("why"), "round": res.get("round"),
+    return {"g": job.get("g"), "kind": job["kind"], "z": z, "why": res.get("why"), "round": res.get("round"), "cap": cap,
             "lives": res.get("lives"), "errors": (res.get("errors") or [])[:1], "seconds": time.time() - t0,
             "steps": [(st[i] or {}).get("steps") for i in keep]}
 
@@ -283,6 +287,8 @@ def episodes(res: dict, bonus: float) -> list[dict]:
         nxt = np.vstack([lv[1:], fin[None]])
         r = bonus * ((lv[:, 1] - nxt[:, 1]) - (lv[:, 0] - nxt[:, 0])) / 150.0
         r[-1] += res["z"] if i == 0 else -res["z"]
+        if (res["z"] < 0) if i == 0 else (res["z"] > 0):  # this side died: an earlier death costs more
+            r[-1] -= bonus * (1.0 - min(int(res["round"] or 0), int(res["cap"])) / max(1, int(res["cap"])))
         done = np.zeros(len(r), bool)
         done[-1] = True
         out.append({"x": s["x"], "m": s["m"], "a": s["a"], "lp": s["lp"], "r": r.astype(np.float32), "done": done})
@@ -516,7 +522,8 @@ def run(name: str, start: str | None, minutes: float, workers: int, maps5: list[
         _log(f"run {name} ({OUT}): from update {st['updates']}, games {st['games']}, {st['train_s'] / 3600:.2f} h trained, "
              f"{minutes} min, {workers} workers; {len(pl[1])} training humans, {len(pl[2])} held out; entropy "
              f"coefficient {ENT}; lives bonus weight 1 to {SHAPING_FULL} games, falling linearly to 0 at {SHAPING_END} "
-             f"(now {shaping(st['games']):.2f}); real league scripts defend off")
+             f"(now {shaping(st['games']):.2f}); a death's extra reward -(lives bonus weight) x (1 - round of death / "
+             f"the game's round cap); real league scripts defend off")
         last, every, t10 = [], [], time.time()  # the games since the last progress line, those of this run
         done: list[dict] = []
         sent, back_n = [0], [0]  # games submitted (main thread), games returned (the pool's result thread)
