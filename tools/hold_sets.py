@@ -36,6 +36,11 @@ THREATS = {
     "r20": (20, []), "r25": (25, []), "r28": (28, []),
     "cer30": (20, [("CeramicSpaced1", True, True, 30)]),
     "lead20": (20, [("LeadGroup1", True, False, 20)]),
+    "rb12": (13, [("RainbowGroup1", False, True, 12)]),
+    "rb20": (13, [("RainbowGroup1", False, True, 20)]),
+    "rbzc": (13, [("RainbowGroup1", True, True, 8), ("ZebraGroup1", True, False, 5)]),
+    "wh24": (13, [("WhiteGroup1", False, True, 24)]),
+    "cer30r18": (18, [("CeramicSpaced1", True, True, 30)]),
 }
 MOABS = ("MOAB", "BFB", "ZOMG")
 #: the stand-in of the bot's round-20 board: 6 Apprentices and 3 Chippers at 2/1
@@ -50,6 +55,15 @@ BOARDS = {
 }
 BOARDS["J F+B"] = BOARDS["F 1 Chip 4/2"] + BOARDS["B 4 App 0/3"]
 BOARDS["K G+B+D"] = BOARDS["G 2 Chip 4/2"] + BOARDS["B 4 App 0/3"] + BOARDS["D 1 App 2/4"]
+#: the stand-in of the bot's round-13 board: 3 Apprentices 1/1 and 1 Chipper 1/0, and the additions tried on it
+S13 = [(A, 0, (0, 1))] * 3 + [(C, 0, (0,))]
+T21, T22 = (0, 0, 1), (0, 0, 1, 1)
+BOARDS13 = {
+    "1 1 Chip 2/1": [(C, 0, T21)], "2 2 Chip 2/1": [(C, 0, T21)] * 2, "3 1 Chip 2/3": [(C, 0, T23)],
+    "4 1 App 2/3": [(A, 0, T23)], "5 2 App 0/3": [(A, 0, T03)] * 2,
+    "6 1 App 2/2 + 2 Chip 2/1": [(A, 0, T22)] + [(C, 0, T21)] * 2,
+    "7 3 Chip 2/1 + 1 App 2/2": [(C, 0, T21)] * 3 + [(A, 0, T22)],
+}
 
 
 class World:
@@ -138,10 +152,26 @@ class World:
             cnt[x] = cnt.get(x, 0) + 1
         return cnt, float(b.health[:n][m].sum()), sum(x.upper() in MOABS for x in names)
 
-    def lost(self, threat: str, board, boost: bool = False, trace: bool = False) -> tuple[float, float, object]:
+    def cast(self, r, power: str) -> None:
+        """Our ``power`` ("boost": Tower Boost; "rhs": Red Hot Spikes at the map's track point for it) now."""
+        from bloonsim.match.actions import ActivatePower
+        from bloonsim.opponent.instant import track_point
+
+        if power == "boost":
+            a = ActivatePower("TowerPower_Boost")
+        else:
+            sd = r.state.sides[ME]
+            xy = track_point(self.gd, sd.map_name, sd.map_side, "TrackPower_RedHotSpikes")
+            a = ActivatePower("TrackPower_RedHotSpikes", float(xy[0]), float(xy[1]))
+        r.submit(ME, a, at_tick=int(r.tick))
+
+    def lost(self, threat: str, board, power: str | None = None,
+             trace: bool = False) -> tuple[float, float, object]:
         """(lives lost, board price, seconds from the first sent MOAB-class on the track to the last one gone;
-        None: none seen)."""
-        from bloonsim.match.actions import ActivatePower, SendBloons
+        None: none seen). ``power`` ("boost" / "rhs") cast at the first sample with a sent MOAB-class bloon on the
+        track (a threat without one: any sent bloon). His sends go out as the queue takes them, past the round's
+        end too, until all are out."""
+        from bloonsim.match.actions import SendBloons
 
         rnd, sends = THREATS[threat]
         r, price = self.build(rnd, board)
@@ -149,20 +179,29 @@ class World:
             return math.inf, math.inf, None
         l0, s0 = int(r.lives(ME)), int(r.sent_leaked(ME))
         todo = [SendBloons(b, camo=c, regrow=g) for b, c, g, n in sends for _ in range(n)]
-        while todo and int(r.round) == rnd:
+        moab = any(b.upper().startswith(MOABS) for b, *_x in sends)
+        cap, first, last, t0, cast = int(r.tick) + 9000, None, None, int(r.tick), power is None
+        while todo and int(r.tick) < cap:
             seq = r.submit(HIM, todo[0], at_tick=int(r.tick)).seq
             r.step(1)
             if any(s == seq and ok for s, ok, _w in r.poll_results()):
                 todo.pop(0)
-        cap, first, last, t0 = int(r.tick) + 9000, None, None, int(r.tick)
+            if not cast and not moab and r.sent_alive(ME):
+                self.cast(r, power)
+                cast = True
+        cap = int(r.tick) + 9000
         while not r.over and int(r.tick) < cap:
             r.step(30)
-            if sends and any(b.upper().startswith(MOABS) for b, *_x in sends):
+            if not cast and not moab and r.sent_alive(ME):
+                self.cast(r, power)
+                cast = True
+            if moab:
                 cnt, hp, nm = self.sent_now(r)
                 if nm and first is None:
                     first = int(r.tick)
-                    if boost:
-                        r.submit(ME, ActivatePower("TowerPower_Boost"), at_tick=int(r.tick))
+                    if not cast:
+                        self.cast(r, power)
+                        cast = True
                 if nm:
                     last = int(r.tick)
                 if trace:
@@ -201,7 +240,12 @@ def main(argv=None) -> int:
     ap.add_argument("--trace", action="store_true", help="vs 1 BFB: the empty board and 4 Apprentices 0/3")
     ap.add_argument("--boards", default=None, help="board names (prefix letters, comma-separated); default all")
     ap.add_argument("--on", default="alone,standin")
+    ap.add_argument("--r13", action="store_true", help="the round-13 stand-in (S13) and its additions (BOARDS13)")
+    ap.add_argument("--powers", default="", help="also each chosen board with these powers (boost,rhs)")
     a = ap.parse_args(argv)
+    global STANDIN, BOARDS
+    if a.r13:
+        STANDIN, BOARDS = S13, dict(BOARDS13, **{"0 S13 only": []})
     w = World(a.map, a.side)
     if a.trace:
         for name, b in (("empty", []), ("4 App 0/3", BOARDS["B 4 App 0/3"])):
@@ -211,16 +255,16 @@ def main(argv=None) -> int:
     if a.cross:
         print(json.dumps(dict(map=a.map, bfb_s=w.cross("BFBSpaced1"), zomg_s=w.cross("ZOMGSpaced1"))), flush=True)
     want = None if a.boards is None else set(a.boards.split(","))
-    runs = [(k, b, False) for k, b in BOARDS.items()] + [(k + " +boost", BOARDS[k], True)
-                                                         for k in ("F 1 Chip 4/2", "B 4 App 0/3", "J F+B")]
+    runs = [(k, b, None) for k, b in BOARDS.items()] + [(f"{k} +{pw}", b, pw) for pw in a.powers.split(",") if pw
+                                                        for k, b in BOARDS.items()]
     base = {th: w.lost(th, STANDIN)[1] for th in a.threats.split(",")}
-    for k, b, boost in runs:
-        if want is not None and k.split()[0] not in want:
+    for k, b, pw in runs:
+        if want is not None and k.split()[0] not in want or (pw and want is None):
             continue
         for on in a.on.split(","):
             row = dict(board=k, on=on)
             for th in a.threats.split(","):
-                l, p, s = w.lost(th, (STANDIN if on == "standin" else []) + b, boost=boost)
+                l, p, s = w.lost(th, (STANDIN if on == "standin" else []) + b, power=pw)
                 row[th] = l if s is None else f"{l:g} ({s}s)"
                 row["price"] = round(p - (base[th] if on == "standin" else 0)) if p < math.inf else None
             print(json.dumps(row), flush=True)
