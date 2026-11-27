@@ -69,9 +69,9 @@ PASSIVE = {"name": "passive30", "kind": "script", "loadout": ["BananaFarm", "Blo
 #: the kinds of game in each block of 100 (``g % 100``), longest first: passive 3, the real league's economy scripts
 #: (``eco_*``) 4, its rushers (``rush_*``) 18, the seed scripts 75
 MIX = (("passive", 3), ("eco", 4), ("rush", 18), ("seed", 75))
-#: seconds a game of each kind takes on one process (measured 2026-11-26 on 2 processes; passive: not measured, the
-#: upper end of 95-550 s on 8); a game is not started with less than 1.3 times its kind's left before the run's end
-SECONDS = {"passive": 600, "eco": 520, "rush": 140, "seed": 46}
+#: seconds a game of each kind takes on one process (measured 2026-11-26 on 2-5 processes); a game is not started with
+#: less than 1.1 times its kind's left before the run's end
+SECONDS = {"passive": 700, "eco": 520, "rush": 140, "seed": 46}
 
 
 def kind_of(g: int) -> tuple[str, int]:
@@ -229,12 +229,12 @@ _ENV: list[Any] = []
 
 
 def run_one(args: tuple) -> None:
-    """Game ``g`` into ``out_dir`` unless stored, past ``end`` (epoch seconds) or with less than 1.3 times its
+    """Game ``g`` into ``out_dir`` unless stored, past ``end`` (epoch seconds) or with less than 1.1 times its
     kind's :data:`SECONDS` left before ``hard`` (the run's limit; a game cut there is played again by the next run);
     the process keeps one Env."""
     g, out_dir, weights, end, hard = args
     out_dir = Path(out_dir)
-    if (out_dir / f"g{g:05d}.npz").exists() or time.time() > min(end, hard - 1.3 * SECONDS[kind_of(g)[0]]):
+    if (out_dir / f"g{g:05d}.npz").exists() or time.time() > min(end, hard - 1.1 * SECONDS[kind_of(g)[0]]):
         return
     if not _ENV:
         from ladder_lib.search import arena

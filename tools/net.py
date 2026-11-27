@@ -473,7 +473,7 @@ def shadowcheck(g: int, weights: str | None, every: bool = False) -> None:
 def collect(games: range, workers: int, minutes: float, out: Path, weights: str | None, passive: bool) -> None:
     """``net_lib.data.run_one`` for the games not stored yet (``passive``: only the passive ones) on ``workers``
     processes, one shared queue, the longest kinds first (``data.MIX``); no game started after ``minutes`` or with
-    less than 1.3 times its kind's seconds left of the 14 minutes of a ``bg.py`` run; the planned games by kind and
+    less than 1.1 times its kind's seconds left of the 14 minutes of a ``bg.py`` run; the planned games by kind and
     their estimate (``data.SECONDS``); then the store's totals."""
     import multiprocessing as mp
 

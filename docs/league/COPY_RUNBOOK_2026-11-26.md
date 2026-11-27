@@ -75,17 +75,20 @@ unknown) before the end, else the run ends at once.
 | passive (to round 30) | 0 | not measured (2-minute cap); the code's note: 95-550 s on 8 processes |
 | correction games (untrained network, dies in rounds 3-4) | 10 | 0.2-0.6 |
 
-Estimate with `data.SECONDS` (seed 46, rush 140, eco 520, passive 600 s):
+Passive, measured in the gate check: today's bot against the passive opponent to round 30, about 700 s (5
+processes running).
+
+Estimate with `data.SECONDS` (seed 46, rush 140, eco 520, passive 700 s):
 
 | step | games | process-seconds | on 8 processes |
 |---|---|---|---|
-| collect | 1,500 (45 / 60 / 270 / 1,125) | 27,000 + 31,200 + 37,800 + 51,750 = 147,750 | 5.1 h |
-| each correction round | 250 (9 / 12 / 54 / 175) | 27,250 | 0.95 h (less while the network dies early) |
-| gate, both players | 2 x 120 | 2 x 14,740 = 29,480 | 1.0 h |
+| collect | 1,500 (45 / 60 / 270 / 1,125) | 31,500 + 31,200 + 37,800 + 51,750 = 152,250 | 5.3 h |
+| each correction round | 250 (9 / 12 / 54 / 175) | 28,150 | 1.0 h (less while the network dies early) |
+| gate, both players | 2 x 120 | 2 x 15,140 = 30,280 | 1.05 h |
 
-Copy stage in all: about 8 hours on 8 processes, plus training (seconds to minutes). The estimate is from 2
-processes; 8 may run slower per game. The passive figure is not measured: a passive game over 830 s on 8 processes
-would be cut every chunk (watch for passive games never stored after the first chunks).
+Copy stage in all: about 8.5 hours on 8 processes, plus training (seconds to minutes). The estimate is from 2-5
+processes; 8 may run slower per game. A passive game starts only in the first 60 s of a chunk (770 s needed): a
+passive game over 830 s on 8 processes would be cut every chunk (watch for passive games never stored).
 
 ## Stop rules
 
