@@ -17,6 +17,8 @@ Every live match, one line per session folder under `game_data/live_sessions/` t
 <!-- ledger:begin -->
 | session | date | core | map | result | round | loss label |
 |---|---|---|---|---|---|---|
+| `arena_20261127_net8` | 2026-11-27 | net corrR_6 (kill check, defence answer, no own farm sale, both kill fixes) | leaky_pipes | loss (lives 0 to 89; orders 379, 373 ok) | 28 | actuation |
+| `arena_20261127_net7` | 2026-11-27 | net corrR_6 (kill check, defence answer, no own farm sale, both kill fixes) | temple | win (lives 116 to 0; orders 116, 116 ok) | 14 | - |
 | `arena_20261127_net6` | 2026-11-27 | net corrR_6 (kill check, defence answer, no own farm sale, both kill fixes) | marsh | win (lives 128 to 0; orders 107, 106 ok) | 13 | - |
 | `arena_20261127_net5` | 2026-11-27 | net corrR_5 (kill check, defence answer, no own farm sale, kill when no answer holds) | shapes | loss (lives 0 to 150; orders 558, 526 ok) | 35 | actuation |
 | `arena_20261127_net4` | 2026-11-27 | net corrR_5 (kill check, defence answer, no own farm sale) | moon_landing | loss (lives 0 to 150; orders 258, 254 ok) | 21 | perception |
