@@ -4,7 +4,7 @@
 **Schedule** (:func:`schedule`): in each block of 10 games, by ``g % 10`` (:data:`MIX`), 1 against today's bot
 (``arena.BOT``; a seed script when the bot itself plays), 3 against the rushers of ``league_lib/real_league.json``, 6
 against the scripts of ``league_lib/seed_league.json``; a correction game's (``weights`` given) in each block of 20,
-by ``g % 20`` (:data:`NET_MIX`): 1 :data:`PASSIVE`, 2 today's bot, 5 rushers, 12 seed scripts; within a kind the opponents, then the M maps with
+by ``g % 20`` (:data:`NET_MIX`): 3 :data:`PASSIVE`, 2 today's bot, 4 rushers, 11 seed scripts; within a kind the opponents, then the M maps with
 a plan file (sorted), then the arena seed (slot, side) rotate. The played seat is spec ``a``.
 
 **Record** (:func:`record`): one arena game (``league_lib.arena.play``). At the seat's first call at or after each
@@ -73,8 +73,8 @@ PASSIVE = {"name": "passive30", "kind": "script", "loadout": ["BananaFarm", "Blo
 #: economy-script games)
 MIX = (("bot", 1), ("rush", 3), ("seed", 6))
 #: the correction games' kinds (the network plays: ``weights`` given) in each block of 20 (``g % 20``): :data:`PASSIVE`
-#: 1 (to its round 30), today's bot 2, the rushers 5, the seed scripts 12
-NET_MIX = (("passive", 1), ("bot", 2), ("rush", 5), ("seed", 12))
+#: 3 (to its round 30), today's bot 2, the rushers 4, the seed scripts 11
+NET_MIX = (("passive", 3), ("bot", 2), ("rush", 4), ("seed", 11))
 #: seconds a game of each kind takes on one process (measured 2026-11-26 on 2-5 processes); a game is not started with
 #: less than 1.1 times its kind's left before the run's end
 SECONDS = {"passive": 700, "eco": 520, "bot": 105, "rush": 140, "seed": 46}
