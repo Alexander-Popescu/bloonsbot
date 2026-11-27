@@ -63,8 +63,8 @@ SHAPING_FULL, SHAPING_END = 50_000, 100_000
 def shaping(games: int) -> float:
     return min(1.0, max(0.0, (SHAPING_END - games) / (SHAPING_END - SHAPING_FULL)))
 #: real-loadout opponents (the humans and the real league's scripts) are 45 % of the games
-MIX = (("self", 0.27), ("bot", 0.03), ("past", 0.15), ("human", 0.2), ("real", 0.25), ("script", 0.05),
-       ("passive", 0.05))
+MIX = (("self", 0.15), ("bot", 0.03), ("past", 0.10), ("human", 0.2), ("real", 0.17), ("script", 0.05),
+       ("passive", 0.30))
 
 
 # ---- the network's training math ----
