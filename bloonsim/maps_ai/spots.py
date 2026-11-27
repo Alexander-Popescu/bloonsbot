@@ -462,6 +462,11 @@ def tier_ranges(gd: "GameData", tower: str) -> dict[tuple[int, int], float]:
 # The field
 # =====================================================================================================
 
+def _d2(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Squared distances (len(a), len(b)) between two point arrays (|a|^2 + |b|^2 - 2 a.b, at least 0)."""
+    return np.maximum((a * a).sum(axis=1)[:, None] + (b * b).sum(axis=1)[None, :] - 2.0 * (a @ b.T), 0.0)
+
+
 def cache_dir(gd: "GameData") -> Path:
     base = os.environ.get(CACHE_ENV)
     root = Path(base) if base else Path(__file__).with_name("cache")
@@ -562,8 +567,7 @@ class SpotField:
                 Wt = rt.step * np.stack([np.ones_like(rt.frac), rt.frac, rt.turn, rt.frac * rt.turn], axis=1)
                 Wk = rt.step * np.stack([np.ones_like(rt.frac), rt.turn], axis=1)
                 for i in range(0, len(self.points), 1024):
-                    c = self.points[i:i + 1024]
-                    d2 = ((c[:, None, :] - rt.points[None, :, :]) ** 2).sum(axis=2)
+                    d2 = _d2(self.points[i:i + 1024], rt.points)
                     d = np.sqrt(d2)
                     for r in need:
                         inr = d2 <= r * r
@@ -615,8 +619,7 @@ class SpotField:
                 P = np.concatenate(pts)
                 out = np.empty(len(self.points))
                 for i in range(0, len(self.points), 2048):
-                    c = self.points[i:i + 2048]
-                    out[i:i + 2048] = np.sqrt(((c[:, None, :] - P[None, :, :]) ** 2).sum(axis=2).min(axis=1))
+                    out[i:i + 2048] = np.sqrt(_d2(self.points[i:i + 2048], P).min(axis=1))
                 self._path_dist = out.reshape(self.shape).astype(np.float32).astype(np.float64)  # as on disk
             self._dirty = True
         return self._path_dist

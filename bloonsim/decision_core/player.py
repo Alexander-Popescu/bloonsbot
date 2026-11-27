@@ -399,7 +399,7 @@ class PlanPlayer:
         self.opening = R.round_lives(self._round, st)
         if self.steps is None:
             sd = st.sides[me]
-            self.steps = P.farms_first(P.load(str(sd.map_name), str(sd.map_side), self.plan_doc), self.pr)
+            self.steps = P.plan_for(self.gd, sd, self.plan_doc, self.pr)
             self._note(f"plan {sd.map_name} {sd.map_side}: {len(self.steps.economy)} economy, "
                        f"{len(self.steps.defence)} defence steps")
             # a step of a tower the match's loadout lacks (a lobby pick that did not take) is never playable

@@ -1507,7 +1507,7 @@ def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable
             out(f"practice: stopped before the match: {e} (screen {e.state})")
             return EXIT_NAV
         block["entered"] = True
-        block["loadout_seen"] = game.loadout
+        block["loadout_seen"], block["loadout_ok"] = game.loadout, game.loadout_ok
         rc = _session(a, probe=False, opener=opener, confirm=confirm, out=out,
                       window_finder=window_finder or game.find_window, sink=sink)
         ended = sink[-1].get("ended") if sink else None
@@ -1845,7 +1845,7 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
                 once.update(started=True, started_session=a.session, started_utc=_utc(time.time()))
             _write_json(str(once_path), once)
         block["entered"] = True
-        block["loadout_seen"] = game.loadout
+        block["loadout_seen"], block["loadout_ok"] = game.loadout, game.loadout_ok
         rc = _session(a, probe=False, opener=opener, confirm=session_confirm, out=out,
                       window_finder=window_finder or game.match_window, sink=sink)
         last = sink[-1] if sink else {}

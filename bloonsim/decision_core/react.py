@@ -373,10 +373,11 @@ def _spots(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str,
     """A new ``typ``'s spots: the first :data:`NEW_SPOTS` of ``placement.measured_spots`` (best measured first)
     that ``can_place`` on the board and overlap no spot of ``keep`` ((tower, spot) of the plan's open buy steps);
     none: the legal spot nearest the best measured spot that leaves them all legal (``nearest_legal`` with ``keep``
-    as occupied), if there is one; a map side ``spot_strength.json`` does not hold: the legal spot nearest the
-    field's centre (``league.script``'s rule)."""
+    as occupied), if there is one; a map side ``spot_strength.json`` does not hold: the same from the type's spots
+    of ``map_spots.spots`` (a type it has none of: the legal spot nearest the field's centre)."""
     from bloonsim import constants as C
     from bloonsim.data.mask import footprints_overlap
+    from bloonsim.decision_core.map_spots import spots as map_spots
     from bloonsim.engine.placement import footprint_of
     from bloonsim.engine.targeting import field_origin
     from bloonsim.lab.answers import _spot_env
@@ -388,7 +389,8 @@ def _spots(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str,
         spots = measured_spots(gd, str(sd.map_name), str(sd.map_side), typ)
         best = spots[0] if spots else None
     except ValueError:  # no measured spots for this map side
-        spots, best = [], (C.SIDE_WIDTH / 2.0, C.SIDE_HEIGHT / 2.0)
+        spots = list(map_spots(gd, sd).defence.get(typ, ()))
+        best = spots[0] if spots else (C.SIDE_WIDTH / 2.0, C.SIDE_HEIGHT / 2.0)
     out: list[tuple[float, float]] = []
     for q in spots:
         if can_place(env, typ, q[0], q[1]) and not any(footprints_overlap(footprint_of(gd, t), s, fp, q, org)
@@ -1181,28 +1183,27 @@ def kill_holds(state: Any, me: int, gd: Any, his_towers: Sequence[str], sales: S
 
 def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFAULT,
             see: bool = True) -> tuple[Any, list[str]]:
-    """(the ``answer`` of :func:`run`, the words it fills) by which ``him`` defends as a recorded human does
-    (the fitted defender type of :func:`_human`): from the first chunk at or after
-    ``at`` ticks into the fork in which a bloon we sent is on his track, his first order the type's median latency
-    for the round band later (``see`` False: at that first chunk, bloons of ours or not) and then one order every
-    :data:`ANSWER_PACE_TICKS` ticks: the first answer of his list (:func:`answers` on the fork's board, no sale, no
-    tower ordered on in the same chunk) that the type's median spend share of what he has had (his cash now plus
-    what he has spent) less what he has spent pays, else the sale of one of his farms (its cash counts once the
-    sale has landed; a kill's forks give him this answer only where the fork without it takes more than his lives:
-    below half, where a recorded human sells); his income comes as the fork pays it. The list is made again only when his towers or the camo on his side (:func:`_camo`) changed,
-    or his cash now pays one it did not pay when listed. One the engine refuses is not tried again. His powers are
-    not used here: he uses them when the bloons are on his track (:func:`run` with ``foe``)."""
+    """(the ``answer`` of :func:`run`, the words it fills) by which ``him`` defends with all he has: from the first
+    chunk at or after ``at`` ticks into the fork in which a bloon we sent is on his track, his first order the
+    median latency of the fitted defender type (:func:`_human`) for the round band later (``see`` False: at that
+    first chunk, bloons of ours or not) and then one order every :data:`ANSWER_PACE_TICKS` ticks. With his first
+    order he sells his farms, least in it first, while their sales pay at most :data:`KILL_FARM_SHARE` of what all
+    of them pay (that cash counts once the sales have landed). Each order is the costliest answer of his list
+    (:func:`answers` on the fork's board, no sale, no tower ordered on in the same chunk) that his cash pays; his
+    income comes as the fork pays it. The list is made again only when his towers or the camo on his side
+    (:func:`_camo`) changed, or his cash now pays one it did not pay when listed. One the engine refuses is not
+    tried again. His powers (Tower Boost among them) are not used here: he uses them when the bloons are on his
+    track (:func:`run` with ``foe``)."""
     from bloonsim.match.actions import SellTower
     from bloonsim.opponent.types import band_of
 
     human = _human()
-    frac = human.spend_draw(0.5)
     refused: list[tuple] = []
     said: list[str] = []
     last: list = []  # (the actions, the words, the tick) of the orders submitted after the last chunk
     have: list = []  # (his board and camo, his answers listed on it)
     due: list[int] = []  # the tick of his next order, from the chunk he first sees our bloons
-    spent = [0.0]
+    orders: list[int] = []  # the tick of his first order, once given
 
     def buy(r: Any, t: int) -> None:
         if t < at:
@@ -1217,30 +1218,32 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFA
                    and x.action in acts]
             (refused.append(acts) if any(not x.accepted for x in res) else said.append(label))
         last.clear()
-        held = float(ms.players[him_].cash)
-        cash, used = min(held, frac * (held + spent[0]) - spent[0]), set()  # the share of what he has had
+        cash, used = float(ms.players[him_].cash), set()
         sd = ms.sides[him_]
         key = (tuple((i, tuple(t.upgrade_seq)) for i, t in sorted(sd.towers.items())), _camo(sd))
         if not have or have[0] != key or any((a.sells or a.short) and a.cost <= cash + 1e-6 for a in have[1]):
             have[:] = key, answers(ms, him_, gd, towers, only=(), pr=pr)  # listed again: his board or what he affords moved
-        farms = [(i, w) for i, _v, w in _farm_sales(ms, him_, gd)]
         while due[0] < now + pr.CHUNK_TICKS:  # the orders due before the next chunk, one at a time
             when = max(now, due[0])
             due[0] += pr.ANSWER_PACE_TICKS
-            a = next((a for a in have[1] if not (a.sells or a.short or a.actions in refused or a.cost > cash + 1e-6)
-                      and _key(a) not in used), None)
-            if a is not None:
-                used.add(_key(a))
-                cash -= a.cost
-                spent[0] += a.cost
-                acts, label = a.actions, a.label
-            elif farms:
-                i, w = farms.pop(0)
-                acts, label = (SellTower(i),), f"sells {w}"
-            else:
+            if not orders:  # his farms sold with his first order
+                orders.append(when)
+                farms, got = _farm_sales(ms, him_, gd), 0.0
+                cap = pr.KILL_FARM_SHARE * sum(v for _i, v, _w in farms) + 1e-6
+                sells = [(i, w) for i, v, w in farms if (got := got + v) <= cap]
+                if sells:
+                    last.append((tuple(SellTower(i) for i, _w in sells), "sells " + ", ".join(w for _i, w in sells),
+                                 when))
+                    for y in last[-1][0]:
+                        r.submit(him_, y, when)
+            a = max((a for a in have[1] if not (a.sells or a.short or a.actions in refused or a.cost > cash + 1e-6)
+                     and _key(a) not in used), key=lambda a: a.cost, default=None)
+            if a is None:
                 continue
-            last.append((acts, label, when))
-            for y in acts:
+            used.add(_key(a))
+            cash -= a.cost
+            last.append((a.actions, a.label, when))
+            for y in a.actions:
                 r.submit(him_, y, when)
 
     return buy, said

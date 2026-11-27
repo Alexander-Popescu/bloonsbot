@@ -2,7 +2,7 @@
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/smoke.py [--skip-game] [--skip-live]
 
-1. ``import bloonsim``;
+1. ``import bloonsim``; the bot's plan and the map spots of both sides of :data:`MAPS` (``step_maps``);
 2. one round-1 ladder game on the first ladder seat (``ladder.py one``, about 20 s, under
    ``game_data/league/smoke/ladder``); with ``--full`` instead one fast-tier league game (5 minutes) on the first fixture of the schedule with this working tree as the version, as its own
    process started as the runner starts games (``tools/league.py game``, ``PYTHONHASHSEED=0``), its row written to
@@ -33,6 +33,8 @@ if str(ROOT) not in sys.path:
 
 #: the live loop's replay runs this many engine ticks after its first frame
 LIVE_TICKS = 180
+#: the maps whose plan and spots the smoke check builds (``step_maps``)
+MAPS = ("marsh", "leaky_pipes", "temple", "interchange")
 
 
 def _fail(e: BaseException) -> str:
@@ -48,6 +50,25 @@ def step_import() -> tuple[bool, str]:
     why = compiled_problem()
     return not why, why or (f"bloonsim from {Path(bloonsim.__file__).parent}, compiled engines loaded, "
                             f"{n} searched parameters match plan.Params")
+
+
+def step_maps() -> tuple[bool, str]:
+    """The bot's plan (``plan.plan_for``) and the spots (``map_spots.spots``) of both sides of each of
+    :data:`MAPS`: every plan has steps, every side farm spots and spots of each defence type."""
+    from bloonsim.data.gamedata import load_game_data
+    from bloonsim.decision_core import plan as P
+    from bloonsim.decision_core.map_spots import spots
+    from bloonsim.engine.state import SideState
+
+    gd, bad, rows = load_game_data(), [], []
+    for m in MAPS:
+        for i, side in enumerate(("left", "right")):
+            sd = SideState(index=i, map_name=m, map_side=side)
+            s, pl = spots(gd, sd), P.plan_for(gd, sd)
+            if not pl.all or not s.farms or not all(s.defence.values()):
+                bad.append(f"{m} {side}")
+            rows.append(f"{m} {side} {len(s.farms)} farms")
+    return not bad, (f"no plan or spots: {bad}; " if bad else "") + ", ".join(rows)
 
 
 def step_game(core: str | None = None, tag: str | None = None, fixture: str | None = None,
@@ -171,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.core and Path(a.core).is_file():  # a JSON file of the fields (no quoting on the command line)
         a.core = Path(a.core).read_text(encoding="utf-8").strip()
-    steps = [("import", step_import)]
+    steps = [("import", step_import), ("maps", step_maps)]
     if not a.skip_game:
         steps.append(("game", lambda: step_game(a.core, a.tag, a.fixture, a.full)))
     if not a.skip_live:

@@ -922,6 +922,8 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
     ui_poll_s: float = 0.01
     ui_wait_s: float = 0.5
     select_wait_s: float = 0.5
+    #: tower clicks repeated when no panel opened within ``select_wait_s`` (then the order is aborted)
+    select_retries: int = 2
     #: after a placement: how long to look for the placed tower's panel (then Escape); a later panel is closed by the
     #: next action's guard
     place_panel_wait_s: float = 0.25
@@ -1770,17 +1772,24 @@ class UIActionPlanner(MemoryActionPlanner, _UIPlans):
             if self._wait(lambda s: not self._panels(s), self.ui_wait_s) is None:
                 raise UIAbort(f"{what}: a tower panel stayed up after Escape", sent=True)
         gp = fm.to_game(tv.x, tv.y)
-        snap, _w, _p = self._clear(io, None, gp, what)
-        self._pace("hud_field", what)
         wp = self.window_pt(gp)
-        io.click(*wp)
-        self._posted()
-        self._note(step=what, tower_id=int(tv.id), type=tv.type_name, field=_pt((tv.x, tv.y)), slot=fm.slot,
-                   game=_pt(gp), window=_pt(wp), tick=getattr(snap, "tick", None))
-        s = self._wait(lambda s: bool(self._panels(s)), self.select_wait_s)
-        if s is None:
-            raise UIAbort(f"{what}: no tower panel within {self.select_wait_s:g} s after clicking tower {tv.id} "
-                          f"({tv.type_name}) at game {gp[0]:.1f},{gp[1]:.1f}", sent=True)
+        for attempt in range(1 + self.select_retries):  # each try: a new snapshot, the click, the wait
+            snap, _w, _p = self._clear(io, None, gp, what)
+            if attempt and self._panels(snap):  # the last click's panel came after the wait: checked as it is
+                s = snap
+                break
+            self._pace("hud_field", what)
+            io.click(*wp)
+            self._posted()
+            self._note(step=what, tower_id=int(tv.id), type=tv.type_name, field=_pt((tv.x, tv.y)), slot=fm.slot,
+                       game=_pt(gp), window=_pt(wp), tick=getattr(snap, "tick", None), attempt=attempt + 1)
+            s = self._wait(lambda s: bool(self._panels(s)), self.select_wait_s)
+            if s is not None:
+                break
+        else:
+            raise UIAbort(f"{what}: no tower panel within {self.select_wait_s:g} s after each of "
+                          f"{1 + self.select_retries} clicks on tower {tv.id} ({tv.type_name}) at game "
+                          f"{gp[0]:.1f},{gp[1]:.1f}", sent=True)
         pn = self._panels(s)[0]
         ident = self.panel_identity(s, pn)
         ok = self.panel_is(ident, tv)
