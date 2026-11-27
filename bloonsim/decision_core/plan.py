@@ -329,6 +329,24 @@ def load(map_name: str, side: str, doc: dict[str, Any] | None = None) -> Plan:
                       for s in old if not eco(s)))
 
 
+def from_spots(gd: Any, sd: Any, pr: Params = DEFAULT) -> Plan:
+    """The plan of a map side without one in its plan file (``sd``: the side's ``SideState``): the first
+    ``FARMS_AT_2`` farm spots of ``map_spots.spots``, each bought and upgraded to 2/0; no defence steps (the
+    reaction places its towers at ``map_spots``' defence spots, ``react._spots``)."""
+    from bloonsim.decision_core.map_spots import FARM, spots
+
+    return Plan(tuple(s for q in spots(gd, sd).farms[:pr.FARMS_AT_2] for s in (
+        Step("buy", FARM, q), Step("upgrade", FARM, q, 0, 1), Step("upgrade", FARM, q, 0, 2))))
+
+
+def plan_for(gd: Any, sd: Any, doc: dict[str, Any] | None = None, pr: Params = DEFAULT) -> Plan:
+    """The plan the player plays on the map side of ``sd`` (a ``SideState``): :func:`load` (``doc``: a plan file's
+    content given instead of the file); a side with no steps there and no ``doc``: :func:`from_spots`; then
+    :func:`farms_first`."""
+    plan = load(str(sd.map_name), str(sd.map_side), doc)
+    return farms_first(from_spots(gd, sd, pr) if not plan.all and doc is None else plan, pr)
+
+
 def farms_first(plan: Plan, pr: "Params" = None) -> Plan:
     """``plan`` with its farm tier steps above 2 (:func:`high_farm`) moved behind every other economy step (their order
     kept); its ``curve`` is ``pr.ECO_BY_ROUND``."""
@@ -567,5 +585,5 @@ def words(plan: Plan, i: int) -> str:
 
 __all__ = ["DEFAULT", "DEFEND_MARGIN", "END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR",
            "Params", "Plan", "params_from",
-           "SPOT_PX", "Step", "actions", "claim", "clock", "cost", "dead", "done", "eco_set", "economy", "fit", "load", "next",
+           "SPOT_PX", "Step", "actions", "claim", "clock", "cost", "dead", "done", "eco_set", "economy", "fit", "from_spots", "load", "next", "plan_for",
            "open_steps", "past", "payouts", "respot", "save", "score", "spare", "step_from", "table_start", "horizon", "tower_at", "words"]
