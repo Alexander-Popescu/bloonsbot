@@ -1037,7 +1037,7 @@ def _botlive_game(job: tuple) -> dict:
     from bloonsim.league import game as G
     from league_lib import arena as A
 
-    w, map_name, seed = job
+    w, map_name, seed, holding_kill = job
     rec: dict = {"answers": []}
 
     def make_player(spec, gd, sd):  # noqa: ANN001, ANN202 - the net spec as NetLivePlayer, any other as it is
@@ -1045,6 +1045,7 @@ def _botlive_game(job: tuple) -> dict:
             return keep(spec, gd, sd)
         p = NetLivePlayer(gd, weights=spec["weights"], log_sink=None, seed=int(sd), towers=tuple(G.BOT_TOWERS),
                           params=params_from({}), plan=None)
+        p.kill_when_holding = holding_kill
 
         def checks(st, me, tick, t0, orig=p._checks):  # noqa: ANN001, ANN202
             acts, kill = orig(st, me, tick, t0)
@@ -1070,7 +1071,7 @@ def _botlive_game(job: tuple) -> dict:
             "kills": getattr(p, "kills", None), "answers": rec["answers"], "vetoed": vet}
 
 
-def botlive(run: str | None, weights: str | None, games: int, workers: int) -> None:
+def botlive(run: str | None, weights: str | None, games: int, workers: int, holding_kill: bool = True) -> None:
     """The run's newest snapshot (or the weights file ``weights``) as ``NetLivePlayer`` (stage 5 checks on) against
     today's bot: ``games`` games on the gate maps (map i % 10, cell i // 10), ``workers`` processes; a line as each
     game ends with the running total, then the totals."""
@@ -1084,8 +1085,9 @@ def botlive(run: str | None, weights: str | None, games: int, workers: int) -> N
     if not Path(weights).is_file():
         raise SystemExit(f"botlive: no weights file {weights}")
     gm = gate_maps(False)
-    print(f"weights {weights}, {games} games on {workers} processes", flush=True)
-    jobs = [(weights, gm[i % len(gm)], i // len(gm)) for i in range(games)]
+    print(f"weights {weights}, {games} games on {workers} processes, a kill started while our side holds: "
+          f"{'yes' if holding_kill else 'no'}", flush=True)
+    jobs = [(weights, gm[i % len(gm)], i // len(gm), holding_kill) for i in range(games)]
     rs = []
     with mp.get_context("spawn").Pool(workers) as pool:
         for r in pool.imap_unordered(_botlive_game, jobs):
@@ -1133,6 +1135,8 @@ def main(argv: list[str]) -> int:
                                     "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths", "botlive", "rounds"))
     ap.add_argument("--cut-seconds", type=float, default=600.0,
                     help="collect / rounds: a game still running this long after it started is killed (nothing stored)")
+    ap.add_argument("--no-holding-kill", action="store_true",
+                    help="botlive: a kill found while our side holds only lets the network's all-in through")
     ap.add_argument("--bot-every", type=int, default=0, help="rounds: the bot check every N-th round (0: never)")
     ap.add_argument("--game-seconds", type=float, default=300.0,
                     help="collect / rounds: past this a game stops at its next decision and is stored (cut)")
@@ -1226,7 +1230,7 @@ def main(argv: list[str]) -> int:
         elif a.cmd == "botlive":
             if not (a.run or a.weights):
                 raise SystemExit("botlive: --run NAME or --weights W.npz is needed")
-            botlive(a.run, a.weights, a.games or 8, a.workers if "--workers" in argv else 4)
+            botlive(a.run, a.weights, a.games or 8, a.workers if "--workers" in argv else 4, not a.no_holding_kill)
         elif a.cmd == "selfplay":
             from net_lib.ppo import run
 

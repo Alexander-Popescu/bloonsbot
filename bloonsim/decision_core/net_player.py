@@ -70,6 +70,8 @@ class NetLivePlayer(PlanPlayer):
             gd = load_game_data()
         self.env = Env(gd)
         self.weights, self.checks, self.uniform = weights, bool(checks), weights is None
+        #: a guaranteed kill found while our side holds is started (False: it only lets the network's all-in through)
+        self.kill_when_holding = True
         self.net = MLP.random(self.env.n_obs, len(self.env.moves), 1) if weights is None else \
             MLP.load(weights, self.env.sig)
         super().__init__(gd, **kw)
@@ -170,7 +172,7 @@ class NetLivePlayer(PlanPlayer):
         if (len(rows) == 1 and not self._pending) or stuck:  # our side holds as it is, nothing of ours on its way
             k = self._kill(st, me, tick, self._kill_rows) if self.kill_job is None else self._kill_live(st, me, tick)
         self.kills += k is not None
-        if k is not None:  # a guaranteed kill: its own sales and sends are played (instead of an answer that fails)
+        if k is not None and (stuck or self.kill_when_holding):  # its own sales and sends are played
             self._sales, self._stream = list(k[0]), list(k[1])
             self._note(f"t{tick}: kill started ({'no answer holds' if stuck else 'guaranteed'}): {len(k[1])} actions, "
                        f"{len(k[0])} sales, our lives {int(st.players[me].lives)}, his "
