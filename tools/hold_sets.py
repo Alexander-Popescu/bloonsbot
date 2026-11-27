@@ -6,10 +6,10 @@ Per threat: a state at the start of the threat's round (the match played from it
 players' lives raised, our cash 1e9), the board placed on it at once (towers at the bot's spots, ``AtomSource``'s
 order, then their tiers), the threat's sends submitted by him (funded) as the queue takes them, the game run to the
 round's end and his sent bloons gone. Lives lost: to his sent bloons (``Rollout.sent_leaked``) for a send threat,
-all lives for a natural round. Greedy from the empty board: the purchase (a new Apprentice / Chipper at the type's
-next free spot, the next tier on either path of the type's least-upgraded tower) with the most lives saved per
-dollar (none saves: the fewest lives, then the cheapest), until none lost; then each tower's last tier (or the
-tower) removed once, kept removed while none is lost. No powers. One line per result.
+all lives for a natural round. Each of :data:`BOARDS` alone and on top of :data:`STANDIN`; a ``+boost`` board casts
+Tower Boost when the first sent MOAB-class bloon is on the track. Per run: lives lost, the price of the board's own
+towers, the seconds from the first sent MOAB-class on the track to the last one gone. ``--trace``: the sent bloons
+alive, their health and ``sent_leaked`` every 30 ticks, vs 1 BFB. One line per result.
 """
 
 from __future__ import annotations
@@ -37,8 +37,19 @@ THREATS = {
     "cer30": (20, [("CeramicSpaced1", True, True, 30)]),
     "lead20": (20, [("LeadGroup1", True, False, 20)]),
 }
+MOABS = ("MOAB", "BFB", "ZOMG")
 #: the stand-in of the bot's round-20 board: 6 Apprentices and 3 Chippers at 2/1
 STANDIN = [("MonkeyApprentice", i, (0, 0, 1)) for i in range(6)] + [("Bloonchipper", i, (0, 0, 1)) for i in range(3)]
+A, C = "MonkeyApprentice", "Bloonchipper"
+#: tier sequences (path per upgrade)
+T03, T23, T24, T42 = (1, 1, 1), (0, 0, 1, 1, 1), (0, 0, 1, 1, 1, 1), (1, 1, 0, 0, 0, 0)
+BOARDS = {
+    "A 2 App 0/3": [(A, 0, T03)] * 2, "B 4 App 0/3": [(A, 0, T03)] * 4, "C 2 App 2/3": [(A, 0, T23)] * 2,
+    "D 1 App 2/4": [(A, 0, T24)], "E 1 App 4/2": [(A, 0, T42)], "F 1 Chip 4/2": [(C, 0, T42)],
+    "G 2 Chip 4/2": [(C, 0, T42)] * 2, "H 3 Chip 2/3": [(C, 0, T23)] * 3, "I 1 Chip 2/4": [(C, 0, T24)],
+}
+BOARDS["J F+B"] = BOARDS["F 1 Chip 4/2"] + BOARDS["B 4 App 0/3"]
+BOARDS["K G+B+D"] = BOARDS["G 2 Chip 4/2"] + BOARDS["B 4 App 0/3"] + BOARDS["D 1 App 2/4"]
 
 
 class World:
@@ -116,14 +127,26 @@ class World:
                 return None, math.inf
         return r, price
 
-    def lost(self, threat: str, board) -> tuple[float, float]:
-        """(lives lost, board price)."""
-        from bloonsim.match.actions import SendBloons
+    def sent_now(self, r) -> tuple[dict, float, int]:
+        """({bloon name: count}, health summed, MOAB-class count) of the sent bloons alive on our side."""
+        b = r.state.sides[ME].bloons
+        n = int(b.n)
+        m = b.alive[:n] & b.sent[:n]
+        names = [str(self.gd.bloon_order[int(i)]) for i in b.type_idx[:n][m]]
+        cnt = {}
+        for x in names:
+            cnt[x] = cnt.get(x, 0) + 1
+        return cnt, float(b.health[:n][m].sum()), sum(x.upper() in MOABS for x in names)
+
+    def lost(self, threat: str, board, boost: bool = False, trace: bool = False) -> tuple[float, float, object]:
+        """(lives lost, board price, seconds from the first sent MOAB-class on the track to the last one gone;
+        None: none seen)."""
+        from bloonsim.match.actions import ActivatePower, SendBloons
 
         rnd, sends = THREATS[threat]
         r, price = self.build(rnd, board)
         if r is None:
-            return math.inf, math.inf
+            return math.inf, math.inf, None
         l0, s0 = int(r.lives(ME)), int(r.sent_leaked(ME))
         todo = [SendBloons(b, camo=c, regrow=g) for b, c, g, n in sends for _ in range(n)]
         while todo and int(r.round) == rnd:
@@ -131,15 +154,27 @@ class World:
             r.step(1)
             if any(s == seq and ok for s, ok, _w in r.poll_results()):
                 todo.pop(0)
-        cap = int(r.tick) + 9000
+        cap, first, last, t0 = int(r.tick) + 9000, None, None, int(r.tick)
         while not r.over and int(r.tick) < cap:
             r.step(30)
+            if sends and any(b.upper().startswith(MOABS) for b, *_x in sends):
+                cnt, hp, nm = self.sent_now(r)
+                if nm and first is None:
+                    first = int(r.tick)
+                    if boost:
+                        r.submit(ME, ActivatePower("TowerPower_Boost"), at_tick=int(r.tick))
+                if nm:
+                    last = int(r.tick)
+                if trace:
+                    print(f"  t+{(int(r.tick) - t0) / 60:5.1f}s alive {cnt} hp {hp:.0f} "
+                          f"sent_leaked {int(r.sent_leaked(ME)) - s0}", flush=True)
             if int(r.round) > rnd and not r.sent_alive(ME) and r.inflight_sends(HIM) == 0 \
                     and r.queued_against(HIM) == 0:
                 break
         if todo:
-            return math.inf, price
-        return float(int(r.sent_leaked(ME)) - s0 if sends else l0 - int(r.lives(ME))), price
+            return math.inf, price, None
+        secs = None if first is None else round((last - first) / 60.0, 1)
+        return float(int(r.sent_leaked(ME)) - s0 if sends else l0 - int(r.lives(ME))), price, secs
 
     def cross(self, bloonset: str) -> float | None:
         """Seconds from a lone send of ``bloonset`` (no tower) appearing on our track to its leak."""
@@ -157,97 +192,38 @@ class World:
         return None
 
 
-def candidates(w: World, board):
-    used = {(t, i) for t, i, _s in board}
-    out = []
-    for typ in DEF:
-        nxt = next((i for i in range(len(w.spots[typ])) if (typ, i) not in used), None)
-        if nxt is not None:
-            out.append(board + [(typ, nxt, ())])
-        mine = [j for j, (t, _i, _s) in enumerate(board) if t == typ]
-        for path in (0, 1):
-            ok = [j for j in mine if _tier_ok(board[j][2] + (path,))]
-            if ok:
-                j = min(ok, key=lambda j: (board[j][2].count(path), len(board[j][2])))
-                b = list(board)
-                b[j] = (b[j][0], b[j][1], b[j][2] + (path,))
-                out.append(b)
-    return out
-
-
-def _tier_ok(seq) -> bool:
-    a, b = seq.count(0), seq.count(1)
-    return max(a, b) <= 4 and min(a, b) <= 2
-
-
-def words(board) -> str:
-    n = {}
-    for t, _i, s in board:
-        k = f"{'App' if t == 'MonkeyApprentice' else 'Chip'} {s.count(0)}/{s.count(1)}"
-        n[k] = n.get(k, 0) + 1
-    return ", ".join(f"{v}x {k}" for k, v in sorted(n.items())) or "nothing"
-
-
-def greedy(w: World, threat: str, steps: int = 18):
-    board = []
-    lost, price = w.lost(threat, board)
-    while lost > 0 and steps > 0:
-        steps -= 1
-        res = [(c, *w.lost(threat, c)) for c in candidates(w, board)]
-        res = [x for x in res if x[1] < math.inf]
-        if not res:
-            break
-        good = [x for x in res if x[1] < lost]
-        c, l, p = (max(good, key=lambda x: ((lost - x[1]) / max(1.0, x[2] - price), -x[2])) if good
-                   else min(res, key=lambda x: (x[1], x[2])))
-        board, lost, price = c, l, p
-    if lost == 0:
-        for j in range(len(board) - 1, -1, -1):
-            if j >= len(board):
-                continue
-            t, i, s = board[j]
-            b = list(board)
-            if s:
-                b[j] = (t, i, s[:-1])
-            else:
-                del b[j]
-            l, p = w.lost(threat, b)
-            if l == 0:
-                board, price = b, p
-    return board, lost, price
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--map", required=True)
     ap.add_argument("--side", default="left")
     ap.add_argument("--threats", default=",".join(THREATS))
     ap.add_argument("--cross", action="store_true")
-    ap.add_argument("--debug", action="store_true")
-    ap.add_argument("--standin", action="store_true", help="the stand-in board's lives only, no search")
+    ap.add_argument("--trace", action="store_true", help="vs 1 BFB: the empty board and 4 Apprentices 0/3")
+    ap.add_argument("--boards", default=None, help="board names (prefix letters, comma-separated); default all")
+    ap.add_argument("--on", default="alone,standin")
     a = ap.parse_args(argv)
     w = World(a.map, a.side)
-    if a.debug:
-        print({t: len(v) for t, v in w.spots.items()}, w.spots, flush=True)
-        r = w.base(22)
-        print("round", r.round, "tick", r.tick, "lives", r.lives(ME), flush=True)
-        from bloonsim.match.actions import SendBloons
-        r.submit(HIM, SendBloons("BFBSpaced1"), at_tick=int(r.tick))
-        for k in range(40):
-            r.step(30)
-            print(k, r.round, r.lives(ME), r.sent_leaked(ME), r.sent_alive(ME), r.inflight_sends(HIM),
-                  r.queued_against(HIM), r.poll_results()[:2], flush=True)
+    if a.trace:
+        for name, b in (("empty", []), ("4 App 0/3", BOARDS["B 4 App 0/3"])):
+            print(name, flush=True)
+            print(name, "->", w.lost("bfb1", b, trace=True), flush=True)
         return 0
     if a.cross:
         print(json.dumps(dict(map=a.map, bfb_s=w.cross("BFBSpaced1"), zomg_s=w.cross("ZOMGSpaced1"))), flush=True)
-    for th in a.threats.split(","):
-        sl, sp = w.lost(th, STANDIN)
-        if a.standin:
-            print(json.dumps(dict(map=a.map, threat=th, standin_lost=sl, standin_price=sp)), flush=True)
+    want = None if a.boards is None else set(a.boards.split(","))
+    runs = [(k, b, False) for k, b in BOARDS.items()] + [(k + " +boost", BOARDS[k], True)
+                                                         for k in ("F 1 Chip 4/2", "B 4 App 0/3", "J F+B")]
+    base = {th: w.lost(th, STANDIN)[1] for th in a.threats.split(",")}
+    for k, b, boost in runs:
+        if want is not None and k.split()[0] not in want:
             continue
-        board, lost, price = greedy(w, th)
-        print(json.dumps(dict(map=a.map, threat=th, set=words(board), price=round(price), lost=lost,
-                              standin_lost=sl, standin_price=round(sp) if sp < math.inf else None)), flush=True)
+        for on in a.on.split(","):
+            row = dict(board=k, on=on)
+            for th in a.threats.split(","):
+                l, p, s = w.lost(th, (STANDIN if on == "standin" else []) + b, boost=boost)
+                row[th] = l if s is None else f"{l:g} ({s}s)"
+                row["price"] = round(p - (base[th] if on == "standin" else 0)) if p < math.inf else None
+            print(json.dumps(row), flush=True)
     return 0
 
 
