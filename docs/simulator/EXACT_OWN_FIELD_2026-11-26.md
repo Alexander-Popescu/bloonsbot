@@ -271,6 +271,21 @@ Findings without a fix:
 - e10_match15 t23499: Ace dart 7120 pops Yellow 11848 in the game, not in the sim, with no position divergence
   recorded before it; not read.
 - e10_match12 t19843: the White / Zebra rank-up difference is present again (lives reproduced).
+- e10_match18 t17255: Ace dart 4784 hits in the game, not in the sim (pierce 7 / 8), a Blue pops one frame apart
+  (lives reproduced); the same kind as e10_match15 t23499; not read.
+- e10_match5 t4542 MonkeySub slot 1 target (real 75, sim none) and t8808 a MonkeySub projectile 11 px off (lives
+  reproduced). Present before the merge of `mine` and unchanged with fix 15/16 or fix 17 reverted; not read.
+- frozen_river 153445 t11642: a sentry nail y 4e-4 off, t15238 a sentry nail dead one frame apart (lives reproduced).
+
+Results, sixth pass (fixes 13-17, after the merge of `mine`, whole gate):
+
+| set | lives reproduced |
+|---|---|
+| 2026-11-26 (ten traces, practice a / b included) | 10 of 10 |
+| November traces (31; e10_match10 has no map) | 30 of 31 (e10_match15_ceramic differs t29924 r23, real 52 sim 49; was r19) |
+
+Ace traces (7c, 9b, 10b, 12, 13, 14, 15, 18): no AcePlane projectile position divergence remains; e10_match13 is
+reproduced (was r28 before fix 12); e10_match7c and e10_match9b show no divergence on our field.
 
 ## Fifth pass (branch `mine`)
 
