@@ -2,7 +2,7 @@
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/smoke.py [--skip-game] [--skip-live]
 
-1. ``import bloonsim``; the bot's plan and the map spots of both sides of every map (``step_maps``);
+1. ``import bloonsim``; the bot's plan loads and the map spots of both sides of every map (``step_maps``);
 2. one round-1 ladder game on the first ladder seat (``ladder.py one``, about 20 s, under
    ``game_data/league/smoke/ladder``); with ``--full`` instead one fast-tier league game (5 minutes) on the first fixture of the schedule with this working tree as the version, as its own
    process started as the runner starts games (``tools/league.py game``, ``PYTHONHASHSEED=0``), its row written to
@@ -51,8 +51,8 @@ def step_import() -> tuple[bool, str]:
 
 
 def step_maps() -> tuple[bool, str]:
-    """The bot's plan (``plan.plan_for``) and the spots (``map_spots.spots``) of both sides of every map of the
-    game data (``gd.map_list``): every plan has steps, every side farm spots and spots of each defence type."""
+    """The bot's plan (``plan.load``) and the spots (``map_spots.spots``) of both sides of every map of the game data
+    (``gd.map_list``): every side has farm spots and spots of each defence type, and its plan loads."""
     from bloonsim.data.gamedata import load_game_data
     from bloonsim.decision_core import plan as P
     from bloonsim.decision_core.map_spots import spots
@@ -62,11 +62,11 @@ def step_maps() -> tuple[bool, str]:
     for m in (r[0] for r in gd.map_list):
         for i, side in enumerate(("left", "right")):
             sd = SideState(index=i, map_name=m, map_side=side)
-            s, pl = spots(gd, sd), P.plan_for(gd, sd)
-            if not pl.all or not s.farms or not all(s.defence.values()):
+            s, pl = spots(gd, sd), P.load(m, side)
+            if not s.farms or not all(s.defence.values()):
                 bad.append(f"{m} {side}")
-            rows.append(f"{m} {side} {len(s.farms)} farms")
-    return not bad, (f"no plan or spots: {bad}; " if bad else "") + ", ".join(rows)
+            rows.append(f"{m} {side} {len(s.farms)} farms {len(pl.all)} defence steps")
+    return not bad, (f"no spots: {bad}; " if bad else "") + ", ".join(rows)
 
 
 def step_game(core: str | None = None, tag: str | None = None, fixture: str | None = None,

@@ -1,22 +1,20 @@
-"""The bot's plan: one file per map, ``decision_core/plans/<map>.json``, written by the plan search, read here.
+"""The bot's plan: one file per map, ``decision_core/plans/<map>.json``, read here.
 
-    {"map": "park", "left": {"economy": [step, ...], "defence": [step, ...]}, "right": {...}}
+    {"map": "park", "left": {"defence": [step, ...]}, "right": {...}}
 
-A map side's plan (:class:`Plan`) is two ordered lists. A step is an object with only the fields its kind needs:
+A map side's plan (:class:`Plan`) is one ordered list of defence steps. A step is an object with only the fields its
+kind needs:
 
 | kind      | fields                          | done when                                                        |
 |-----------|---------------------------------|------------------------------------------------------------------|
 | buy       | tower, spot                     | a tower of the type stands at the spot                           |
 | upgrade   | tower, spot, path, tier         | that tower has ``tier`` upgrades on ``path`` (0 or 1)            |
-| eco       | what (the bloon set), income    | our income is at least ``income`` (``what`` is sent until then)  |
 
-``economy``: farms, farm tiers and eco steps; ``defence``: towers and tower tiers, each with an optional ``round``
-(standing by the start of that round). ``spot`` is ``[x, y]`` on that map side. What is done is read from the
-board. One executor (:func:`next`) plays the plan for the live player and every fork: a defence step with a round
-is due from the start of the round before it and is bought as soon as the cash covers it, ahead of the economy;
-else the first open economy step when the cash covers it (nothing later in the list before it). A defence step
-without a round is bought only by the reaction (``react.defend``). A file whose sides are step lists (the old
-format) loads as: its farm and eco steps the economy, its other buy / upgrade steps the defence with their round.
+Each step has an optional ``round`` (standing by the start of that round). ``spot`` is ``[x, y]`` on that map side.
+What is done is read from the board. One executor (:func:`next`) plays the plan for the live player and every fork:
+a step with a round is due from the start of the round before it and is bought as soon as the cash covers it. A
+step without a round is bought only by the reaction (``react.defend``). The economy is not in the plan: the player
+chooses it by payback time (``PlanPlayer._choose_eco_action``).
 """
 
 from __future__ import annotations
@@ -29,7 +27,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 PLANS_DIR = Path(__file__).resolve().parent / "plans"
-KINDS = ("buy", "upgrade", "eco")
+KINDS = ("buy", "upgrade")
 #: a tower is "at the spot" within this many pixels
 SPOT_PX = 4.0
 
@@ -47,27 +45,20 @@ class Params:
     MIN_ROUNDS_LEFT: int = 4
     #: half the starting lives: leaks down to here are free, every life below is kept if anything keeps it
     HALF_LIVES: int = 75
+    #: the life budget (``react.within``): a fork's lives left, after ``DEFEND_MARGIN`` times its loss, are at least
+    #: the larger of ``LIFE_FLOOR`` and ``LIFE_SHARE`` x our lives
+    LIFE_FLOOR: int = 60
+    LIFE_SHARE: float = 0.55
     #: the lives above half are spread over this many rushes (:func:`spare`)
     BUFFER_RUSHES: int = 3
     #: the share of a farm's bananas counted (collection loss)
     FARM_COLLECT: float = 0.98
     #: a defence holds only if it would still hold with this many times the lives the fork loses
     DEFEND_MARGIN: float = 1.25
-    #: farms standing at 2/0 before the plan's eco steps and farm tiers above 2/0 go on (``PlanPlayer._more``)
-    FARMS_AT_2: int = 4
-    #: (round, income) points of the least income an eco step sends to (:func:`eco_target`): linear between points,
-    #: flat after the last, none before the first
-    ECO_BY_ROUND: tuple = ((6, 300), (8, 350), (10, 400), (12, 550), (15, 800), (20, 900), (25, 1300))
-    #: the share of the next purchase's price an eco send leaves in the cash (``PlanPlayer._eco``)
-    ECO_HOLD: float = 1.0
-    #: the farms-first mode ends at the start of this round (``PlanPlayer._low``)
-    FARMS_MODE_LAST_ROUND: int = 99
     #: the late defence (``PlanPlayer._late``): (round, tower type, path index, tier on that path, towers, tier on the
     #: other path): from 3 rounds before the round on, until that many towers of the type have both tiers
     LATE_SET: tuple = ((13, "MonkeyApprentice", 1, 3, 2, 0), (21, "MonkeyApprentice", 1, 3, 4, 0),
                        (24, "Bloonchipper", 0, 4, 1, 2))
-    #: an eco step ``react.licensed`` refused is not asked again for this many ticks (``PlanPlayer._step``)
-    ECO_RETRY_TICKS: int = 300
     # ---- react ----
     #: the least a hold fork looks ahead (ticks); it runs on while a sent bloon is left (``run``'s ``sent``)
     HOLD_TICKS: int = 1200
@@ -75,8 +66,6 @@ class Params:
     THINK_TICKS: int = 60
     #: the answers that hold are forked on with the plan and compared; of each resort at most this many
     HOLD_N: int = 3
-    #: the checkpoint when the plan has no open step due by the next round's end: this many of its next open steps
-    GOAL_N: int = 3
     #: the cap of a fork with a send stream or ``run``'s ``sent`` (ticks)
     RUSH_TICKS: int = 3600
     #: the bloon sets tried per budget: the largest by total RBE, each plain, camo, regrow and camo regrow
@@ -266,9 +255,7 @@ class Step:
     spot: tuple[float, float] | None = None
     path: int | None = None
     tier: int | None = None
-    what: str | None = None
-    income: float | None = None
-    round: int | None = None  # a defence step: standing by the start of this round (None: the reaction's)
+    round: int | None = None  # standing by the start of this round (None: the reaction's)
 
     def to_dict(self) -> dict[str, Any]:
         return {k: (list(v) if k == "spot" else v) for k, v in asdict(self).items() if v is not None}
@@ -276,22 +263,17 @@ class Step:
 
 @dataclass(frozen=True)
 class Plan:
-    """A map side's plan: the two ordered lists. A step is named by its index in :attr:`all` (the economy first,
-    so an economy index is the same in a plan with no defence)."""
+    """A map side's plan: its ordered defence steps. A step is named by its index in :attr:`all`."""
 
-    economy: tuple[Step, ...] = ()
     defence: tuple[Step, ...] = ()
-    #: ``Params.ECO_BY_ROUND`` of the player whose plan this is (:func:`farms_first`; (): none, :func:`eco_target`)
-    curve: tuple = ()
 
     @property
     def all(self) -> tuple[Step, ...]:
-        return self.economy + self.defence
+        return self.defence
 
     def of(self, steps: Sequence[Step]) -> "Plan":
-        """This plan with :attr:`all` replaced by ``steps`` (the same lengths)."""
-        n = len(self.economy)
-        return Plan(tuple(steps[:n]), tuple(steps[n:]), self.curve)
+        """This plan with :attr:`all` replaced by ``steps``."""
+        return Plan(tuple(steps))
 
 
 def step_from(d: dict[str, Any]) -> Step:
@@ -312,77 +294,18 @@ def _doc(map_name: str) -> dict[str, Any]:
 
 def load(map_name: str, side: str, doc: dict[str, Any] | None = None) -> Plan:
     """The plan of ``map_name``'s ``side`` (``left`` / ``right``) in the map's plan file (``doc``: a plan file's
-    content given instead); an empty one when the map has no plan file. A
-    side in the old format (a list of steps with ``round`` / ``offset``) loads as: its farm and eco steps the
-    economy in order, its other buy / upgrade steps the defence in order with their ``round``; its sell, target and
-    power steps are not read."""
-    from bloonsim.economy.sells import ECO_TOWERS
-
+    content given instead); an empty one when the map has no plan file."""
     v = (_doc(map_name) if doc is None else doc).get(str(side)) or {}
-    if isinstance(v, dict):
-        return Plan(*(tuple(step_from(s) for s in v.get(k) or ()) for k in ("economy", "defence")))
-    old = [s for s in v if s.get("kind") in KINDS]
-    eco = lambda s: s["kind"] == "eco" or s.get("tower") in ECO_TOWERS  # noqa: E731
-    keys = ("kind", "tower", "spot", "path", "tier", "what", "income")
-    return Plan(tuple(step_from({k: s[k] for k in keys if k in s}) for s in old if eco(s)),
-                tuple(step_from({**{k: s[k] for k in keys if k in s}, "round": int(s.get("round", 0))})
-                      for s in old if not eco(s)))
-
-
-def from_spots(gd: Any, sd: Any, pr: Params = DEFAULT) -> Plan:
-    """The plan of a map side without one in its plan file (``sd``: the side's ``SideState``): the first
-    ``FARMS_AT_2`` farm spots of ``map_spots.spots``, each bought and upgraded to 2/0; no defence steps (the
-    reaction places its towers at ``map_spots``' defence spots, ``react._spots``)."""
-    from bloonsim.decision_core.map_spots import FARM, spots
-
-    return Plan(tuple(s for q in spots(gd, sd).farms[:pr.FARMS_AT_2] for s in (
-        Step("buy", FARM, q), Step("upgrade", FARM, q, 0, 1), Step("upgrade", FARM, q, 0, 2))))
-
-
-def plan_for(gd: Any, sd: Any, doc: dict[str, Any] | None = None, pr: Params = DEFAULT) -> Plan:
-    """The plan the player plays on the map side of ``sd`` (a ``SideState``): :func:`load` (``doc``: a plan file's
-    content given instead of the file); a side with no steps there and no ``doc``: :func:`from_spots`; then
-    :func:`farms_first`."""
-    plan = load(str(sd.map_name), str(sd.map_side), doc)
-    return farms_first(from_spots(gd, sd, pr) if not plan.all and doc is None else plan, pr)
-
-
-def farms_first(plan: Plan, pr: "Params" = None) -> Plan:
-    """``plan`` with its farm tier steps above 2 (:func:`high_farm`) moved behind every other economy step (their order
-    kept); its ``curve`` is ``pr.ECO_BY_ROUND``."""
-    pr = DEFAULT if pr is None else pr
-    return Plan(tuple([s for s in plan.economy if not high_farm(s)] + [s for s in plan.economy if high_farm(s)]),
-                plan.defence, tuple(pr.ECO_BY_ROUND))
-
-
-def high_farm(s: Step) -> bool:
-    """A farm tier step above 2."""
-    from bloonsim.economy.sells import ECO_TOWERS
-
-    return s.kind == "upgrade" and s.tower in ECO_TOWERS and int(s.tier or 0) > 2
-
-
-def eco_target(s: Step, state: Any, pts: tuple = ()) -> float:
-    """The income eco step ``s`` sends to on ``state``: the larger of its own and the curve ``pts`` (a plan's
-    ``curve``, ``Params.ECO_BY_ROUND``) at the round."""
-    rnd = int(state.round.current or 0)
-    v = 0.0
-    for (r0, i0), (r1, i1) in zip(pts, pts[1:]):
-        if r0 <= rnd <= r1:
-            v = i0 + (i1 - i0) * (rnd - r0) / (r1 - r0)
-    v = float(pts[-1][1]) if pts and rnd > pts[-1][0] else v
-    return max(float(s.income or 0.0), v)
+    return Plan(tuple(step_from(s) for s in v.get("defence") or ()))
 
 
 def save(map_name: str, side: str, plan: Plan) -> Path:
-    """Write ``plan`` as ``side`` of ``map_name``'s plan file (the other side is kept; a side of the old format is
-    rewritten as :func:`load` reads it)."""
+    """Write ``plan`` as ``side`` of ``map_name``'s plan file (the other side is kept)."""
     path = PLANS_DIR / f"{map_name}.json"
     sides = {sd: load(map_name, sd) for sd in ("left", "right") if sd in _doc(map_name)}
     sides[str(side)] = plan
     rows = ['"map": ' + json.dumps(str(map_name))] + [
-        f'"{sd}": {{' + ",".join(f'\n  "{k}": [' + ",".join("\n   " + json.dumps(s.to_dict()) for s in getattr(p, k))
-                                + "\n  ]" for k in ("economy", "defence")) + "\n }"
+        f'"{sd}": {{\n  "defence": [' + ",".join("\n   " + json.dumps(s.to_dict()) for s in p.defence) + "\n  ]\n }"
         for sd, p in sorted(sides.items())]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{\n " + ",\n ".join(rows) + "\n}\n", encoding="utf-8")  # one step per line
@@ -408,16 +331,13 @@ def done(plan: Plan, i: int, state: Any, me: int, dropped: frozenset | set = fro
     s = plan.all[i]
     if i in dropped:
         return True
-    if s.kind == "eco":
-        return float(state.players[int(me)].income) + 1e-6 >= float(s.income or 0.0)
     t = tower_at(state, me, s.tower, s.spot)
     return t is not None and (s.kind == "buy" or tuple(t.upgrade_seq).count(int(s.path or 0)) >= int(s.tier or 0))
 
 
-def open_steps(plan: Plan, state: Any, me: int, dropped: frozenset | set = frozenset(), defence: bool = False) -> list[int]:
-    """The indexes of the economy (``defence``: the defence) steps not done, in list order."""
-    n = len(plan.economy)
-    return [i for i in (range(n, len(plan.all)) if defence else range(n)) if not done(plan, i, state, me, dropped)]
+def open_steps(plan: Plan, state: Any, me: int, dropped: frozenset | set = frozenset()) -> list[int]:
+    """The indexes of the steps not done, in list order."""
+    return [i for i in range(len(plan.all)) if not done(plan, i, state, me, dropped)]
 
 
 def respot(plan: Plan, i: int, q: tuple[float, float]) -> Plan:
@@ -430,15 +350,14 @@ def respot(plan: Plan, i: int, q: tuple[float, float]) -> Plan:
 
 def claim(plan: Plan, state: Any, me: int, a: Any, dropped: frozenset | set = frozenset()) -> tuple[Plan, int | None]:
     """(``plan``, the buy step placement ``a`` plays): the open buy step of its type at its spot, else the first
-    open defence buy step of its type, moved with its tower's later steps to ``a``'s spot (:func:`respot`), so a
-    planned tower is not bought twice; (``plan``, None) for any other action."""
+    open buy step of its type, moved with its tower's later steps to ``a``'s spot (:func:`respot`), so a planned
+    tower is not bought twice; (``plan``, None) for any other action."""
     if type(a).__name__ != "PlaceTower":
         return plan, None
     steps, q = plan.all, (float(a.x), float(a.y))
     mine = [i for i in range(len(steps)) if steps[i].kind == "buy" and steps[i].tower == a.tower
             and not done(plan, i, state, me, dropped)]
-    i = ([i for i in mine if math.dist(steps[i].spot, q) <= SPOT_PX] + [i for i in mine if i >= len(plan.economy)]
-         + [None])[0]  # (this module's ``next`` is the executor)
+    i = ([i for i in mine if math.dist(steps[i].spot, q) <= SPOT_PX] + mine + [None])[0]
     return (plan, None) if i is None else (respot(plan, i, q), i)
 
 
@@ -470,7 +389,7 @@ def _room(state: Any, me: int) -> int:
 
 
 def eco_set(state: Any, me: int, gd: Any) -> str | None:
-    """The set an eco step sends on ``state`` (None: none): of the sets unlocked for us now (plain) whose dollars per
+    """The eco send on ``state`` (None: none): of the sets unlocked for us now (plain) whose dollars per
     +1 income is no higher than the cheapest rate of the sets unlocked in round 2, the one with the most income per
     tick its wave holds our queue slot (income per send / (count x interval): the queue's head wave spawns its count
     one interval apart and the next starts when it ends, ``engine.spawning.process_spawning``); ties: the cheaper
@@ -493,23 +412,12 @@ def eco_set(state: Any, me: int, gd: Any) -> str | None:
 _ECO: dict[tuple, str | None] = {}
 
 
-def actions(s: Step, state: Any, me: int, gd: Any, curve: tuple = ()) -> tuple:
-    """The actions that play ``s`` on ``state``: one, or every send of :func:`eco_set` an eco step's income still
-    needs (:func:`eco_target` with ``curve``) and the send queue takes ((): its tower does not stand, no eco set)."""
-    from bloonsim.match.actions import PlaceTower, SendBloons, UpgradeTower
+def actions(s: Step, state: Any, me: int, gd: Any) -> tuple:
+    """The action that plays ``s`` on ``state`` ((): its tower does not stand)."""
+    from bloonsim.match.actions import PlaceTower, UpgradeTower
 
     if s.kind == "buy":
         return (PlaceTower(str(s.tower), float(s.spot[0]), float(s.spot[1])),)
-    if s.kind == "eco":
-        from bloonsim.match.sends import quote
-
-        name = eco_set(state, me, gd)
-        if name is None:
-            return ()
-        up = float(quote(state, gd, int(me), name, False, False).income_change)
-        need = eco_target(s, state, curve) - float(state.players[int(me)].income)
-        n = min(math.ceil(need / up - 1e-9) if up > 0 else 1, _room(state, me))  # the engine refuses past the queue
-        return tuple(SendBloons(name) for _ in range(max(1, n)))
     t = tower_at(state, me, s.tower, s.spot)
     return () if t is None else (UpgradeTower(int(t.id), int(s.path or 0)),)
 
@@ -540,37 +448,30 @@ def clock(state: Any) -> tuple[int, int]:
 
 def next(plan: Plan, state: Any, me: int, gd: Any, dropped: set) -> tuple[int, tuple] | None:
     """The plan's one executor, for the live player and every fork: (the index in ``plan.all`` of the step played
-    now, its actions), or None. The first open defence step with a round ``r`` that is due (from the start of round
-    ``r - 1``) when the cash covers it, and while one is due and not covered, nothing; else the first open economy
-    step when the cash covers it (an eco step: while the send queue takes a send), and while it is not covered,
-    nothing; an eco step whose send the game does not allow yet (locked) is passed over. A defence step without a round is never played here (the reaction's, ``react.defend``). A tower step
-    that cannot be played (its tower does not stand, the engine has no price for it) is added to ``dropped``. The
-    caller holds an economy step back while the position does not hold without it (``react.money_step``). A plan
-    with a ``curve`` (:func:`farms_first`) passes over its eco steps: the live player sends eco apart from the order
-    (``PlanPlayer._eco``)."""
-    steps, n = plan.all, len(plan.economy)
+    now, its actions), or None. The first open step with a round ``r`` that is due (from the start of round
+    ``r - 1``) when the cash covers it, and while one is due and not covered, nothing. A step without a round is
+    never played here (the reaction's, ``react.defend``). A step that cannot be played (its tower does not stand,
+    the engine has no price for it) is added to ``dropped``."""
+    steps = plan.all
     rnd, cash = int(state.round.current or 0), float(state.players[int(me)].cash) + 1e-6
-    due = [i for i in range(n, len(steps)) if steps[i].round is not None and rnd >= int(steps[i].round) - 1]
-    for line in (due, range(n)):
-        for i in line:
-            if done(plan, i, state, me, dropped) or (plan.curve and steps[i].kind == "eco"):
-                continue
-            acts = actions(steps[i], state, me, gd, plan.curve)
-            c = cost(acts, state, me, gd) if acts else math.inf
-            if c == math.inf:  # an eco send the game does not allow yet (``cost``): passed over until allowed
-                if steps[i].kind != "eco":
-                    dropped.add(i)
-                continue
-            return (i, acts) if c <= cash and (steps[i].kind != "eco" or _room(state, me) > 0) else None
+    for i, s in enumerate(steps):
+        if s.round is None or rnd < int(s.round) - 1 or done(plan, i, state, me, dropped):
+            continue
+        acts = actions(s, state, me, gd)
+        c = cost(acts, state, me, gd) if acts else math.inf
+        if c == math.inf:
+            dropped.add(i)
+            continue
+        return (i, acts) if c <= cash else None
     return None
 
 
 def words(plan: Plan, i: int) -> str:
-    """Step ``i`` of ``plan.all`` as a person reads it: "farm 1/0", "eco to 400", "Chipper at 512,300
-    by round 4" (a defence step with a round)."""
+    """Step ``i`` of ``plan.all`` as a person reads it: "Chipper 1/0 at 512,300", "Chipper at 512,300 by round 4"
+    (a step with a round)."""
     steps = plan.all
     s = steps[i]
-    n = NAMES.get(str(s.tower or s.what), str(s.tower or s.what))
+    n = NAMES.get(str(s.tower), str(s.tower))
     at = "" if s.spot is None else f" at {s.spot[0]:.0f},{s.spot[1]:.0f}"
     if s.kind == "upgrade":
         tiers = [0, 0]
@@ -579,11 +480,12 @@ def words(plan: Plan, i: int) -> str:
                 tiers[int(x.path or 0)] = max(tiers[int(x.path or 0)], int(x.tier or 0))
         txt = f"{n} {tiers[0]}/{tiers[1]}{at}"
     else:
-        txt = f"eco to {float(s.income or 0):.0f}" if s.kind == "eco" else f"{n}{at}"
+        txt = f"{n}{at}"
     return txt if s.round is None else f"{txt} by round {max(1, int(s.round))}"
 
 
 __all__ = ["DEFAULT", "DEFEND_MARGIN", "END_ROUND", "FARM_COLLECT", "HALF_LIVES", "KINDS", "MIN_ROUNDS_LEFT", "PLANS_DIR",
            "Params", "Plan", "params_from",
-           "SPOT_PX", "Step", "actions", "claim", "clock", "cost", "dead", "done", "eco_set", "economy", "fit", "from_spots", "load", "next", "plan_for",
-           "open_steps", "past", "payouts", "respot", "save", "score", "spare", "step_from", "table_start", "horizon", "tower_at", "words"]
+           "SPOT_PX", "Step", "actions", "claim", "clock", "cost", "dead", "done", "eco_set", "economy", "fit", "load",
+           "next", "open_steps", "past", "payouts", "respot", "save", "score", "spare", "step_from", "table_start",
+           "horizon", "tower_at", "words"]
