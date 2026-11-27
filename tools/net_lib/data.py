@@ -73,6 +73,8 @@ MIX = (("bot", 1), ("rush", 3), ("seed", 6))
 #: seconds a game of each kind takes on one process (measured 2026-11-26 on 2-5 processes); a game is not started with
 #: less than 1.1 times its kind's left before the run's end
 SECONDS = {"passive": 700, "eco": 520, "bot": 105, "rush": 140, "seed": 46}
+#: a correction game against today's bot ends at the start of this round at the latest (stored as usual)
+BOT_GAME_LAST_ROUND = 20
 
 
 def kind_of(g: int) -> tuple[str, int]:
@@ -100,7 +102,7 @@ def schedule(g: int, maps: list[str], sc: list[dict], real: list[dict] = (), net
     k, j = kind_of(g)
     pool = {"passive": [PASSIVE], "seed": list(sc), "eco": [p for p in real if p["name"].startswith("eco_")],
             "rush": [p for p in real if not p["name"].startswith("eco_")],
-            "bot": [dict(BOT)] if net else list(sc)}[k]
+            "bot": [{**BOT, "max_round": BOT_GAME_LAST_ROUND}] if net else list(sc)}[k]
     n, nm = len(pool), len(maps)
     return pool[j % n], maps[(j // n) % nm], j // (n * nm)
 
