@@ -1041,8 +1041,20 @@ def _botlive_game(job: tuple) -> dict:
     from bloonsim.league import game as G
     from league_lib import arena as A
 
-    w, map_name, seed, holding_kill, idle_farm, opp = job
-    rec: dict = {"answers": []}
+    import ladder_lib.game as LG
+    from ladder_lib.search import arena
+
+    w, map_name, seed, holding_kill, idle_farm, opp, tested = (tuple(job) + (None,))[:7]
+    rec: dict = {"answers": [], "at": {}}
+
+    class D(LG.Driver):  # the tested seat ("a") at the round starts of TEST_ROUNDS (test)
+        def to_round(self, target: int) -> bool:
+            ok = super().to_round(target)
+            if ok and target in TEST_ROUNDS:
+                a = next(i for i, s in enumerate(self.slots) if getattr(s.player, "who", None) == "a")
+                gd = getattr(self.r.r, "gd", None) or rec.setdefault("gd", arena()[0])
+                rec["at"][target] = _test_row(LG.snapshot(self.r.r.state, a, gd))
+            return ok
 
     def make_player(spec, gd, sd):  # noqa: ANN001, ANN202 - the net spec as NetLivePlayer, any other as it is
         if spec.get("kind") != "net":
@@ -1067,7 +1079,8 @@ def _botlive_game(job: tuple) -> dict:
         raise TimeoutError(f"cut after {BOTLIVE_CUT_S} s")
 
     keep, G.make_player = G.make_player, make_player
-    spec, t0 = {"kind": "net", "name": "live", "weights": w}, time.time()
+    keep_drv, LG.Driver = LG.Driver, D
+    spec, t0 = tested or {"kind": "net", "name": "live", "weights": w}, time.time()
     signal.signal(signal.SIGALRM, cut)
     signal.alarm(BOTLIVE_CUT_S)
     try:
@@ -1081,14 +1094,16 @@ def _botlive_game(job: tuple) -> dict:
         res = {"winner": None, "why": "cut", "lives": None, "seconds": round(time.time() - t0, 1)}
     finally:
         signal.alarm(0)
-        G.make_player = keep
+        G.make_player, LG.Driver = keep, keep_drv
     if any("cut after" in str(e) for e in res.get("errors") or []):  # the arena took the cut for a player's error
         res = {**res, "winner": None, "why": "cut", "errors": []}
     p = rec.get("p")
     vet = dict(getattr(p, "vetoed", {}) or {})
+    who = "bot" if opp is None else str(opp["opp"].get("name", "?"))
     if opp is not None:
-        map_name, seed = opp.get("map") or opp["opp"].get("name", "seat"), f"{opp['seed']} ({opp['kind']})"
-    return {"kind": None if opp is None else opp["kind"], "map": map_name, "seed": seed, "winner": res.get("winner"), "why": res.get("why"), "round": res.get("round"),
+        map_name, seed = opp.get("map") or "seat", opp["seed"]
+    return {"id": f"{'bot' if opp is None else opp['kind']}|{who}|{map_name}|{seed}", "at": rec["at"],
+            "kind": None if opp is None else opp["kind"], "map": map_name, "seed": seed, "winner": res.get("winner"), "why": res.get("why"), "round": res.get("round"),
             "lives": res.get("lives"), "seconds": res.get("seconds"), "errors": (res.get("errors") or [])[:1],
             "no_kill": sum(v for k, v in vet.items() if k.endswith(": no kill")),
             "kills": getattr(p, "kills", None), "farm_steps": getattr(p, "farm_steps", 0), "answers": rec["answers"], "vetoed": vet}
@@ -1161,6 +1176,109 @@ def _check_jobs(weights: str, maps5: list[str]) -> list[dict]:
     return [j for j in k.jobs if j["kind"] != "copy"]
 
 
+#: test: the round starts at which the tested seat's state is kept
+TEST_ROUNDS = (5, 8, 10, 12, 15, 18, 20, 22, 25, 28)
+TEST_DIR = ROOT / "game_data" / "test"
+
+
+def _test_row(s: dict) -> dict:
+    """The kept fields of a ``ladder_lib.game.snapshot`` ``s``: income, cash, the tiers ("p1p2", highest first) of
+    the farms, Apprentices and Chippers, and ``tower_value``: what selling every tower pays (its ``sell_total``)."""
+    tiers = lambda t: sorted((f"{x[1]}{x[2]}" for x in s["towers"] if x[0] == t), reverse=True)  # noqa: E731
+    return {"income": s["income"], "cash": s["cash"], "farms": tiers("BananaFarm"),
+            "apprentices": tiers("MonkeyApprentice"), "chippers": tiers("Bloonchipper"), "tower_value": s["sell_total"]}
+
+
+def _result(r: dict) -> str:
+    return ("win" if r["winner"] == 0 else "loss") if r["why"] == "death" and r["winner"] in (0, 1) else "draw"
+
+
+def _means(rs: list[dict]) -> dict:
+    """Per kept round: (games reaching it, mean income, mean farms, mean tower value)."""
+    out = {}
+    for m in TEST_ROUNDS:
+        xs = [r["at"][str(m)] for r in rs if str(m) in r["at"]]
+        if xs:
+            out[m] = (len(xs), sum(x["income"] for x in xs) / len(xs), sum(len(x["farms"]) for x in xs) / len(xs),
+                      sum(x["tower_value"] for x in xs) / len(xs))
+    return out
+
+
+def _groups(rs: list[dict]) -> dict:
+    out = {}
+    for r in rs:
+        g = out.setdefault(r["id"].split("|")[0], {"games": 0, "win": 0, "loss": 0, "draw": 0, "lives": 0, "s": 0.0})
+        g["games"] += 1
+        g[r["result"]] += 1
+        g["lives"] += int((r["lives"] or [0])[0])
+        g["s"] += float(r["seconds"] or 0)
+    return out
+
+
+def test(name: str, player: str, weights: str | None, workers: int) -> None:
+    """The fixed test: ``net_lib.ppo.checks``' 77 games (:func:`_check_jobs`) with ``player`` (``bot``: ``arena.BOT``;
+    ``net``: ``NetLivePlayer`` with ``weights``) in the tested seat, and for ``net`` the 16 games against today's bot
+    (:func:`botlive`'s, map i % 10, cell i // 10); a game cut after :data:`BOTLIVE_CUT_S`. Per game its id, result,
+    round, lives, seconds and :func:`_test_row` at :data:`TEST_ROUNDS`, to ``game_data/test/<name>.json``."""
+    import multiprocessing as mp
+
+    from league_lib.arena import BOT
+
+    if player == "net" and not (weights and Path(weights).is_file()):
+        raise SystemExit(f"test: --player net needs --weights W.npz (got {weights})")
+    gm = gate_maps(False)
+    tested = dict(BOT) if player == "bot" else None
+    jobs = [(weights, None, 0, True, False, j, tested) for j in _check_jobs(weights or "", gm[::2])]
+    jobs += [] if player == "bot" else [(weights, gm[i % len(gm)], i // len(gm), True, False, None, None)
+                                         for i in range(16)]
+    t0 = time.time()
+    print(f"test {name}: player {player}{'' if player == 'bot' else ' ' + str(weights)}, {len(jobs)} games on "
+          f"{workers} processes, cut after {BOTLIVE_CUT_S} s", flush=True)
+    rs = []
+    with mp.get_context("spawn").Pool(workers) as pool:
+        for r in pool.imap_unordered(_botlive_game, jobs):
+            r = {"id": r["id"], "result": _result(r), "why": r["why"], "round": r["round"], "lives": r["lives"],
+                 "seconds": r["seconds"], "errors": r["errors"], "at": {str(k): v for k, v in r["at"].items()}}
+            rs.append(r)
+            print(f"{r['id']}: {r['result']} ({r['why']}), round {r['round']}, lives {r['lives']}, {r['seconds']} s"
+                  + (f" | errors {str(r['errors'])[:160]}" if r["errors"] else ""), flush=True)
+    rs.sort(key=lambda r: r["id"])
+    TEST_DIR.mkdir(parents=True, exist_ok=True)
+    (TEST_DIR / f"{name}.json").write_text(json.dumps({"name": name, "player": player, "weights": weights,
+                                                       "wall_s": round(time.time() - t0, 1), "games": rs}, indent=1),
+                                           encoding="utf-8")
+    for k, g in _groups(rs).items():
+        print(f"{k}: {g['games']} games, wins {g['win']}, losses {g['loss']}, draws {g['draw']}, mean lives left "
+              f"{g['lives'] / g['games']:.1f}, {g['s'] / g['games']:.1f} s a game")
+    for m, (n, inc, fa, tv) in _means(rs).items():
+        print(f"  r{m} ({n} games): income {inc:.0f}, farms {fa:.2f}, tower value {tv:.0f}")
+    print(f"wall {time.time() - t0:.0f} s; {TEST_DIR / (name + '.json')}", flush=True)
+
+
+def test_compare(a: str, b: str) -> None:
+    """Game for game: the games ``b`` won and ``a`` did not, the reverse, per group the change, the by-round means."""
+    A_, B_ = ({r["id"]: r for r in json.loads((TEST_DIR / f"{x}.json").read_text(encoding="utf-8"))["games"]}
+              for x in (a, b))
+    both = sorted(set(A_) & set(B_))
+    print(f"{a} vs {b}: {len(both)} games in both" + (f"; only in {a} {len(set(A_) - set(B_))}, only in {b} "
+                                                       f"{len(set(B_) - set(A_))}" if set(A_) ^ set(B_) else ""))
+    for x, y, nx, ny in ((A_, B_, a, b), (B_, A_, b, a)):
+        ids = [i for i in both if y[i]["result"] == "win" and x[i]["result"] != "win"]
+        print(f"won by {ny}, not {nx} ({len(ids)}): " + ", ".join(f"{i} ({x[i]['result']})" for i in ids))
+    ga, gb = _groups([A_[i] for i in both]), _groups([B_[i] for i in both])
+    for k in sorted(set(ga) | set(gb)):
+        p, q = ga.get(k), gb.get(k)
+        if p and q:
+            print(f"{k}: wins {p['win']} -> {q['win']}, losses {p['loss']} -> {q['loss']}, draws {p['draw']} -> "
+                  f"{q['draw']}, lives {p['lives'] / p['games']:.1f} -> {q['lives'] / q['games']:.1f}")
+    ma, mb = _means([A_[i] for i in both]), _means([B_[i] for i in both])
+    for m in TEST_ROUNDS:
+        p, q = ma.get(m), mb.get(m)
+        f = lambda v: "-" if v is None else f"n {v[0]} income {v[1]:.0f} farms {v[2]:.2f} value {v[3]:.0f}"  # noqa: E731
+        if p or q:
+            print(f"  r{m}: {a} {f(p)} | {b} {f(q)}")
+
+
 def _botlive_total(rs: list[dict]) -> str:
     dead = [r for r in rs if r["why"] == "death" and r["winner"] == 1]
     wins = sum(r["why"] == "death" and r["winner"] == 0 for r in rs)
@@ -1189,7 +1307,9 @@ def mapsum() -> None:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/net.py")
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
-                                    "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths", "botlive", "rounds"))
+                                    "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths", "botlive", "rounds", "test"))
+    ap.add_argument("--player", choices=("bot", "net"), default="net", help="test: the player in the tested seat")
+    ap.add_argument("--compare", nargs=2, default=None, metavar=("A", "B"), help="test: two stored tests game for game")
     ap.add_argument("--cut-seconds", type=float, default=600.0,
                     help="collect / rounds: a game still running this long after it started is killed (nothing stored)")
     ap.add_argument("--no-holding-kill", action="store_true",
@@ -1288,6 +1408,13 @@ def main(argv: list[str]) -> int:
             rounds(a.name, a.frm, [s for s in a.stores.split(",") if s], a.rounds, a.games or 400, a.workers,
                    a.minutes, a.start or 1200, 60 if a.epochs is None else a.epochs, a.cut_seconds, a.game_seconds,
                    a.bot_every)
+        elif a.cmd == "test":
+            if a.compare:
+                test_compare(*a.compare)
+            elif not a.name:
+                raise SystemExit("test: --name NAME or --compare A B is needed")
+            else:
+                test(a.name, a.player, a.weights, a.workers)
         elif a.cmd == "botlive":
             if not (a.run or a.weights):
                 raise SystemExit("botlive: --run NAME or --weights W.npz is needed")
