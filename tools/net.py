@@ -502,12 +502,13 @@ def _sched(g: int, weights: str | None) -> tuple:
 
 
 def collect(games: range, workers: int, minutes: float, out: Path, weights: str | None, passive: bool,
-            cut_s: float = 300.0) -> None:
+            cut_s: float = 600.0, game_s: float | None = 300.0) -> None:
     """``net_lib.data.run_one`` for the games not stored yet (``passive``: only the passive ones) on ``workers``
     processes, one shared queue, the longest kinds first (``data.MIX``); no game started after ``minutes`` or with
     less than 1.1 times its kind's seconds left of ``minutes`` + 170 s (11 minutes: the 830 s of a 14-minute ``bg.py``
-    run); a game still running ``cut_s`` seconds after it started is cut (its process terminated, nothing stored, not
-    played again in this run); the planned games by kind and
+    run); past ``game_s`` seconds a game stops at its next decision and is stored with its rows (``data.record``); a
+    game still running ``cut_s`` seconds after it started is cut (its process terminated, nothing stored, not played
+    again in this run); the planned games by kind and
     their estimate (``data.SECONDS``); then the store's totals."""
     import multiprocessing as mp
 
@@ -541,7 +542,7 @@ def collect(games: range, workers: int, minutes: float, out: Path, weights: str 
             if g is None:
                 if left:
                     nxt = left.pop(0)
-                    inbox.put((nxt, str(out), weights, t0 + 60 * minutes, t0 + 60 * minutes + 170))
+                    inbox.put((nxt, str(out), weights, t0 + 60 * minutes, t0 + 60 * minutes + 170, game_s))
                     busy[p] = (inbox, nxt, time.time())
                 else:
                     inbox.put(None)
@@ -641,7 +642,7 @@ def train(dirs: list[str], epochs: int, out: str, wait: float) -> dict:
 
 
 def rounds(name: str, frm: str, stores: list[str], n: int, games: int, workers: int, minutes: float, start: int,
-           epochs: int, cut_s: float = 300.0) -> None:
+           epochs: int, cut_s: float = 600.0, game_s: float = 300.0) -> None:
     """Correction rounds back to back: round r collects ``games`` games (numbers ``start + (r-1) x games`` on) with
     the current weights into store ``<name>_<r>`` (:func:`collect`, the bot shadowing), trains ``epochs`` epochs from
     scratch on ``stores`` and every round's store so far into ``<name>_<r>.npz`` (:func:`train`), then prints one line
@@ -665,7 +666,7 @@ def rounds(name: str, frm: str, stores: list[str], n: int, games: int, workers: 
             print(f"round {r}: no time left of {minutes:g} min: the same command goes on from here", flush=True)
             return
         t0 = time.time()
-        collect(range(lo, lo + games), workers, (end - time.time()) / 60, OUT / store, w, False, cut_s)
+        collect(range(lo, lo + games), workers, (end - time.time()) / 60, OUT / store, w, False, cut_s, game_s)
         tc = time.time() - t0
         got = sum((OUT / store / f"g{g:05d}.npz").exists() for g in range(lo, lo + games))
         if got < games and time.time() >= end:
@@ -1127,8 +1128,10 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/net.py")
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
                                     "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths", "botlive", "rounds"))
-    ap.add_argument("--cut-seconds", type=float, default=300.0,
-                    help="collect / rounds: a game still running this long after it started is cut")
+    ap.add_argument("--cut-seconds", type=float, default=600.0,
+                    help="collect / rounds: a game still running this long after it started is killed (nothing stored)")
+    ap.add_argument("--game-seconds", type=float, default=300.0,
+                    help="collect / rounds: past this a game stops at its next decision and is stored (cut)")
     ap.add_argument("--name", default=None, help="rounds: the stores and weights <name>_<r>")
     ap.add_argument("--from", dest="frm", default=None, help="rounds: the start weights under game_data/net/")
     ap.add_argument("--stores", default="", help="rounds: the stores trained on besides the rounds', comma-separated")
@@ -1199,7 +1202,7 @@ def main(argv: list[str]) -> int:
             return p.returncode
         if a.cmd == "collect":
             collect(range(a.start, a.games or 5000), a.workers, a.minutes, OUT / a.dir, a.weights, a.passive,
-                    a.cut_seconds)
+                    a.cut_seconds, a.game_seconds)
         elif a.cmd == "gate":
             gate(a.weights, a.workers, a.minutes, a.other)
         elif a.cmd == "deaths":
@@ -1214,7 +1217,7 @@ def main(argv: list[str]) -> int:
             if not (a.name and a.frm):
                 raise SystemExit("rounds: --name N and --from W.npz are needed")
             rounds(a.name, a.frm, [s for s in a.stores.split(",") if s], a.rounds, a.games or 400, a.workers,
-                   a.minutes, a.start or 1200, 60 if a.epochs is None else a.epochs, a.cut_seconds)
+                   a.minutes, a.start or 1200, 60 if a.epochs is None else a.epochs, a.cut_seconds, a.game_seconds)
         elif a.cmd == "botlive":
             if not (a.run or a.weights):
                 raise SystemExit("botlive: --run NAME or --weights W.npz is needed")

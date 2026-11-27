@@ -129,8 +129,9 @@ class Shadow:
         return list(self.bot.act(obs) or ())
 
 
-def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -> dict:
-    """Play and store game ``g`` (module docstring); its meta row."""
+def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None, game_s: float | None = None) -> dict:
+    """Play and store game ``g`` (module docstring); its meta row. ``game_s``: past that many seconds the game stops
+    at the played seat's next call and is stored with the rows it has (``cut`` true, winner None)."""
     from league_lib import arena as A
 
     from bloonsim.decision_core.react import delay
@@ -196,6 +197,9 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
     def act(self: Any, obs: Any) -> Any:
         if self.who != "a":
             return seat_act(self, obs)
+        if game_s is not None and time.perf_counter() - t0 > game_s:  # the soft limit: the game ends here
+            cur["cut"] = True
+            raise A._Out(self.i)
         st, me, t = self.player.view.state, self.i, int(obs.tick)
         point = t >= cur["next"]
         if point:
@@ -219,7 +223,9 @@ def record(g: int, out_dir: Path, weights: str | None = None, env: Any = None) -
     finally:
         A._Seat.act, A._Seat.bind_match = seat_act, seat_bind
     cnt["rows"] = len(rows)
-    meta = {"g": g, "opp": b["name"], "map": m, "seed": seed, "winner": res.get("winner"), "why": res.get("why"),
+    cut = bool(cur.get("cut"))
+    meta = {"g": g, "opp": b["name"], "map": m, "seed": seed, "winner": None if cut else res.get("winner"),
+            "why": "cut" if cut else res.get("why"), "cut": cut,
             "round": res.get("round"), "lives": res.get("lives"), "errors": res.get("errors", [])[:2],
             "seconds": round(time.perf_counter() - t0, 1), "weights": weights, **cnt}
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -238,8 +244,9 @@ _ENV: list[Any] = []
 def run_one(args: tuple) -> None:
     """Game ``g`` into ``out_dir`` unless stored, past ``end`` (epoch seconds) or with less than 1.1 times its
     kind's :data:`SECONDS` left before ``hard`` (the run's limit; a game cut there is played again by the next run);
-    the process keeps one Env."""
-    g, out_dir, weights, end, hard = args
+    an optional sixth item: :func:`record`'s ``game_s``; the process keeps one Env."""
+    g, out_dir, weights, end, hard = args[:5]
+    game_s = args[5] if len(args) > 5 else None
     out_dir = Path(out_dir)
     if (out_dir / f"g{g:05d}.npz").exists() or time.time() > min(end, hard - 1.1 * SECONDS[kind_of(g)[0]]):
         return
@@ -250,12 +257,12 @@ def run_one(args: tuple) -> None:
 
         _ENV.append(Env(arena()[0]))
     try:
-        meta = record(g, out_dir, weights, _ENV[0])
+        meta = record(g, out_dir, weights, _ENV[0], game_s)
     except Exception as e:  # noqa: BLE001 - a game that fails is printed and left for a later run
         print(json.dumps({"g": g, "crash": f"{type(e).__name__}: {e}"}), flush=True)
         return
-    print(json.dumps({k: meta[k] for k in ("g", "opp", "map", "seed", "winner", "round", "rows", "seconds")}),
-          flush=True)
+    print(json.dumps({k: meta[k] for k in ("g", "opp", "map", "seed", "winner", "round", "rows", "seconds")}
+                     | ({"cut": True} if meta["cut"] else {})), flush=True)
 
 
 def load(dirs: list[Path], sig: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict]]:
