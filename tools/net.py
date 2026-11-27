@@ -35,7 +35,10 @@
                                                          income, the network's towers; the bot's sends and powers, the
                                                          network's moves and its available moves in the last 3 rounds;
                                                          the leak events on the network's side
-    tools/net.py freeze [--allow-open "N,M"]            the freeze (net_lib.freeze): refused with uncommitted changes
+    tools/net.py botlive --run NAME [--games N]          the run's newest snapshot as decision_core.net_player's
+                                                         NetLivePlayer (stage 5 kill and defence checks on) against
+                                                         today's bot on N (8) gate maps, 2 processes
+    tools/net.py freeze [--allow-open "N,M"]           the freeze (net_lib.freeze): refused with uncommitted changes
                                                          in the files training depends on, or precheck rows open that
                                                          --allow-open does not name exactly
 collect, train, gate and selfplay refuse to start unless the freeze holds; --no-freeze: a check run (at most 20
@@ -904,6 +907,77 @@ def botdeaths(run: str, games: int) -> None:
             print("\n".join(lines), flush=True)
 
 
+def _botlive_game(job: tuple) -> dict:
+    """One game of ``decision_core.net_player.NetLivePlayer`` (the weights ``w``, its stage 5 checks on; made as
+    ``league.bots.make_bot`` makes the bot: no kill job thread, so the kill check runs in the think) against today's
+    bot (``arena.BOT``, ``arena.play`` to round 30) on ``map`` cell ``seed``: the result and the checks' counts."""
+    from bloonsim.decision_core.net_player import NetLivePlayer
+    from bloonsim.decision_core.plan import params_from
+    from bloonsim.league import game as G
+    from league_lib import arena as A
+
+    w, map_name, seed = job
+    rec: dict = {"answers": []}
+
+    def make_player(spec, gd, sd):  # noqa: ANN001, ANN202 - the net spec as NetLivePlayer, any other as it is
+        if spec.get("kind") != "net":
+            return keep(spec, gd, sd)
+        p = NetLivePlayer(gd, weights=spec["weights"], log_sink=None, seed=int(sd), towers=tuple(G.BOT_TOWERS),
+                          params=params_from({}), plan=None)
+
+        def checks(st, me, tick, t0, orig=p._checks):  # noqa: ANN001, ANN202
+            acts, kill = orig(st, me, tick, t0)
+            if acts:
+                rec["answers"].append((int(st.round.current or 0), [G.action_row(tick, a, {
+                    i: t.type_name for i, t in st.sides[me].towers.items()}, None)[1:3] for a in acts]))
+            return acts, kill
+
+        p._checks = checks
+        rec["p"] = p
+        return p
+
+    keep, G.make_player = G.make_player, make_player
+    try:
+        res = A.play({"kind": "net", "name": "live", "weights": w}, dict(A.BOT), map_name, seed, 30)
+    finally:
+        G.make_player = keep
+    p = rec.get("p")
+    vet = dict(getattr(p, "vetoed", {}) or {})
+    return {"map": map_name, "seed": seed, "winner": res.get("winner"), "why": res.get("why"), "round": res.get("round"),
+            "lives": res.get("lives"), "seconds": res.get("seconds"), "errors": (res.get("errors") or [])[:1],
+            "no_kill": sum(v for k, v in vet.items() if k.endswith(": no kill")),
+            "kills": getattr(p, "kills", None), "answers": rec["answers"], "vetoed": vet}
+
+
+def botlive(run: str, games: int) -> None:
+    """The run's newest snapshot as ``NetLivePlayer`` (stage 5 checks on) against today's bot: ``games`` games on the
+    gate maps (map i % 10, cell i // 10), 2 processes; per game the result and the checks' counts, then the totals."""
+    import multiprocessing as mp
+
+    snaps = sorted((OUT / "runs" / run / "snaps").glob("s*.npz"))
+    if not snaps:
+        raise SystemExit(f"botlive: no snapshot in {OUT / 'runs' / run / 'snaps'}")
+    gm = gate_maps(False)
+    print(f"snapshot {snaps[-1].name}", flush=True)
+    jobs = [(str(snaps[-1]), gm[i % len(gm)], i // len(gm)) for i in range(games)]
+    rs = []
+    with mp.get_context("spawn").Pool(2) as pool:
+        for r in pool.imap(_botlive_game, jobs):
+            rs.append(r)
+            who = {0: "network", 1: "bot"}.get(r["winner"], "nobody")
+            bought = _count(f"{k} {x}" for _rd, acts in r["answers"] for k, x in acts)
+            print(f"{r['map']} cell {r['seed']}: winner {who}, {r['why']}, round {r['round']}, lives (network, bot) "
+                  f"{r['lives']}, {r['seconds']} s | all-ins refused (no kill) {r['no_kill']}, kills started "
+                  f"{r['kills']} | defence answers {len(r['answers'])} (rounds {[x[0] for x in r['answers']]}), bought "
+                  f"{bought}" + (f" | errors {r['errors']}" if r["errors"] else ""), flush=True)
+    dead = [r for r in rs if r["why"] == "death" and r["winner"] == 1]
+    print(f"{len(rs)} games: network wins {sum(r['why'] == 'death' and r['winner'] == 0 for r in rs)}, deaths "
+          f"{len(dead)}, mean round of death {sum(int(r['round']) for r in dead) / max(1, len(dead)):.1f}, bot's mean "
+          f"lives left {sum(int((r['lives'] or [0, 0])[1]) for r in rs) / max(1, len(rs)):.1f}, all-ins refused "
+          f"{sum(r['no_kill'] for r in rs)}, defence answers {sum(len(r['answers']) for r in rs)}, "
+          f"{sum(float(r['seconds'] or 0) for r in rs) / max(1, len(rs)):.1f} s a game")
+
+
 def mapsum() -> None:
     counts: dict[str, int] = {}
     n = 0
@@ -922,7 +996,7 @@ def mapsum() -> None:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/net.py")
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
-                                    "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths"))
+                                    "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths", "botlive"))
     ap.add_argument("--allow-open", default="", help="freeze: the precheck rows left open on purpose, e.g. \"7,8\"")
     ap.add_argument("--no-freeze", action="store_true", help="collect / train / gate / selfplay: a check run (at most "
                                                              "20 games, 2 minutes), its output unusable for training")
@@ -999,6 +1073,10 @@ def main(argv: list[str]) -> int:
             if not a.run:
                 raise SystemExit("botdeaths: --run NAME is needed")
             botdeaths(a.run, a.games or 4)
+        elif a.cmd == "botlive":
+            if not a.run:
+                raise SystemExit("botlive: --run NAME is needed")
+            botlive(a.run, a.games or 8)
         elif a.cmd == "selfplay":
             from net_lib.ppo import run
 
