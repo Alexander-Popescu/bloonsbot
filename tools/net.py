@@ -818,11 +818,34 @@ def _botdeath_game(job: tuple) -> list[str]:
                 rec["rows"].append(row(self, target))
             return ok
 
+    from net_lib import env as E
+
+    def mask(self, st, me):  # noqa: ANN001, ANN202 - Env.mask, its place / up moves noted at each decision's first call
+        m = keep_mask(self, st, me)
+        tk = int(st.tick)
+        if rec["masks"] and rec["masks"][-1][0] == tk:
+            return m
+        cash = self._free(st, me)[0]
+        rows = []
+        for i, (mv, (c, a)) in enumerate(zip(self.moves, self._mbase[1])):
+            if mv[0] not in ("place", "up"):
+                continue
+            tw = st.sides[me].towers.get(a) if mv[0] == "up" and a is not None else None
+            tiers = "-" if tw is None else f"{int(tw.p1)}{int(tw.p2)}"
+            rows.append(f"{self.name(i)}{'' if mv[0] == 'place' else ' on ' + tiers}: "
+                        f"{'Y' if m[i] else 'n'} {'None' if c is None else f'{c:.0f}'}")
+        rec["masks"].append((tk, P.clock(st)[0], round(cash), rows))
+        return m
+
+    from bloonsim.decision_core import plan as P
+
+    rec["masks"] = []
     keep, LG.Driver = LG.Driver, D
+    keep_mask, E.Env.mask = E.Env.mask, mask
     try:
         res = A.play({"kind": "net", "name": "learner", "weights": w, "sample": False}, dict(A.BOT), map_name, seed, 30)
     finally:
-        LG.Driver = keep
+        LG.Driver, E.Env.mask = keep, keep_mask
     if "drv" not in rec:
         return [f"{map_name} cell {seed}: no game ({res.get('errors')})"]
     rec["rows"].append(row(rec["drv"], "end"))
@@ -850,6 +873,11 @@ def _botdeath_game(job: tuple) -> list[str]:
         out.append(f"    t{at} r{rnd} {what}" + (" KILL" if id(x) in rec["kill"] else ""))
     mv = [m for m in rec["np"].stats()["moves"] if m[1] >= lo]
     out.append(f"  network moves in rounds {lo}-{last} (tick, round, move, cash): {mv if mv else 'none'}")
+    out.append(f"  network's place / up moves at each decision of rounds {last - 1}-{last} (move on tiers: allowed, "
+               f"the env's price):")
+    for tk, rnd, cash, rows in rec["masks"]:
+        if rnd >= last - 1:
+            out.append(f"    t{tk} r{rnd} cash {cash}: " + "; ".join(rows))
     ev = [e for e in rec["drv"].r.r.state.events.events
           if getattr(e.kind, "name", "") == "BLOON_LEAKED" and e.side == ni]
     lk: dict = {}
