@@ -58,8 +58,8 @@ class Params:
     #: (round, income) points of the least income an eco step sends to (:func:`eco_target`): linear between points,
     #: flat after the last, none before the first
     ECO_BY_ROUND: tuple = ((6, 300), (8, 350), (10, 400), (12, 550), (15, 800), (20, 900), (25, 1300))
-    #: the share of the farms-first mode's cheapest candidate price an eco send leaves in the cash (``PlanPlayer._plan``)
-    ECO_HOLD: float = 1.0
+    #: the share of the next purchase's price an eco send leaves in the cash (``PlanPlayer._eco``)
+    ECO_HOLD: float = 0.5
     #: the farms-first mode ends at the start of this round (``PlanPlayer._low``)
     FARMS_MODE_LAST_ROUND: int = 99
     #: the late defence (``PlanPlayer._late``): (round, tower type, path index, tier on that path, towers, tier on the
@@ -385,7 +385,7 @@ def done(plan: Plan, i: int, state: Any, me: int, dropped: frozenset | set = fro
     if i in dropped:
         return True
     if s.kind == "eco":
-        return float(state.players[int(me)].income) + 1e-6 >= eco_target(s, state, plan.curve)
+        return float(state.players[int(me)].income) + 1e-6 >= float(s.income or 0.0)
     t = tower_at(state, me, s.tower, s.spot)
     return t is not None and (s.kind == "buy" or tuple(t.upgrade_seq).count(int(s.path or 0)) >= int(s.tier or 0))
 
@@ -521,13 +521,15 @@ def next(plan: Plan, state: Any, me: int, gd: Any, dropped: set) -> tuple[int, t
     step when the cash covers it (an eco step: while the send queue takes a send), and while it is not covered,
     nothing; an eco step whose send the game does not allow yet (locked) is passed over. A defence step without a round is never played here (the reaction's, ``react.defend``). A tower step
     that cannot be played (its tower does not stand, the engine has no price for it) is added to ``dropped``. The
-    caller holds an economy step back while the position does not hold without it (``react.money_step``)."""
+    caller holds an economy step back while the position does not hold without it (``react.money_step``). A plan
+    with a ``curve`` (:func:`farms_first`) passes over its eco steps: the live player sends eco apart from the order
+    (``PlanPlayer._eco``)."""
     steps, n = plan.all, len(plan.economy)
     rnd, cash = int(state.round.current or 0), float(state.players[int(me)].cash) + 1e-6
     due = [i for i in range(n, len(steps)) if steps[i].round is not None and rnd >= int(steps[i].round) - 1]
     for line in (due, range(n)):
         for i in line:
-            if done(plan, i, state, me, dropped):
+            if done(plan, i, state, me, dropped) or (plan.curve and steps[i].kind == "eco"):
                 continue
             acts = actions(steps[i], state, me, gd, plan.curve)
             c = cost(acts, state, me, gd) if acts else math.inf

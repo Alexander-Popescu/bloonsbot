@@ -380,8 +380,9 @@ class PlanPlayer:
             acts = self._think(st, me, tick)
         if not self._pending:  # a kill under way: no plan step is played with its cash
             late = None if acts or self._stream else self._late(st, me, nx)
-            acts = acts or self._send(st, me) or ([] if self._stream else list(late) if late is not None
-                                                  else self._plan(st, me, tick, thought, nx)) \
+            acts = acts or self._send(st, me) or ([] if self._stream else self._eco(st, me, tick, thought, nx)
+                                                  or (list(late) if late is not None
+                                                      else self._plan(st, me, tick, thought, nx))) \
                 or ([] if self._stream or nx is not None or late is not None or not self._past_plan(st, me)
                     else self._more(st, me, tick, thought))
         self._issue(st, me, tick, acts)
@@ -617,20 +618,64 @@ class PlanPlayer:
         return list(acts)
 
     def _past_plan(self, st: Any, me: int) -> bool:
-        """Every economy step of the plan is done (the plan has economy steps)."""
-        return bool(self.steps.economy) and not P.open_steps(self.steps, st, me, self.dropped)
+        """Every economy step of the plan is done (the plan has economy steps; a plan with a ``curve``: its eco steps
+        not counted, :meth:`_open`)."""
+        return bool(self.steps.economy) and not (self._open(st, me) if self.steps.curve
+                                                 else P.open_steps(self.steps, st, me, self.dropped))
 
-    def _late(self, st: Any, me: int, nx: tuple | None) -> tuple | None:
-        """The late defence (``Params.LATE_SET``), before farm tiers above 2, eco steps and :meth:`_more` (no defence
-        step due, the first open economy step an eco step or a farm tier above 2, or none): for the first entry whose
+    def _open(self, st: Any, me: int) -> list[int]:
+        """The open economy steps that are not eco steps (the plan's eco steps are passed over, :meth:`_eco`)."""
+        return [i for i in P.open_steps(self.steps, st, me, self.dropped) if self.steps.economy[i].kind != "eco"]
+
+    def _eco(self, st: Any, me: int, tick: int, thought: bool, nx: tuple | None) -> list[Any]:
+        """Eco sends apart from the plan's order (a plan with a ``curve``): while our income is below the larger of
+        the curve at the round (``plan.eco_target``) and the highest eco step target the plan's order has reached
+        (the eco steps before its first open other economy step), the sends ``plan.actions`` builds for it that the
+        cash pays after keeping ``ECO_HOLD`` x the price of the next purchase (:meth:`_late`'s, the farms-first
+        candidate, else the plan's next open step), by the economy step's one rule (``react.money_step``,
+        ``react.licensed``; refused: not asked again for ``ECO_RETRY_TICKS``)."""
+        eco, op = self.steps.economy, self._open(st, me)
+        if not self.steps.curve or (nx is not None and nx[0] >= len(eco)) or P._room(st, me) <= 0 \
+                or tick - self._eco_no.get(-1, -self.pr.ECO_RETRY_TICKS) < self.pr.ECO_RETRY_TICKS:
+            return []
+        top = max((float(s.income or 0) for s in eco[:op[0] if op else len(eco)] if s.kind == "eco"), default=0.0)
+        s = P.Step("eco", income=max(top, P.eco_target(P.Step("eco"), st, self.steps.curve)))
+        acts = P.actions(s, st, me, self.gd) if float(st.players[me].income) + 1e-6 < s.income else ()
+        per = P.cost(acts[:1], st, me, self.gd) if acts else float("inf")
+        if per == float("inf"):
+            return []
+        late = self._late(st, me, nx, price=True)
+        low = self._pick(st, me, True) if late is None and self.low_off is None and self._low(st, me, nx) else None
+        nxt = P.actions(eco[op[0]], st, me, self.gd) if op else ()
+        keep = late[1] if late else low[1] if low else P.cost(nxt, st, me, self.gd) if nxt else 0.0
+        k = int((float(st.players[me].cash) - self.pr.ECO_HOLD * (keep if keep < float("inf") else 0.0)) // per)
+        if k < 1:
+            return []
+        acts = tuple(acts[:k])
+
+        def ok() -> bool:
+            v = R.licensed(st, me, self.gd, acts, self.steps, self.dropped,
+                           [(x[0], x[1] + R.delay(x[0])) for x in self._pending],
+                           hush=self.hush, opening=self.opening, pr=self.pr)
+            if not v:
+                self._eco_no[-1] = tick
+            return v
+        ans = R.money_step(thought, lambda: self._short or P.clock(st)[0] == self.hush,
+                           lambda: self._think(st, me, tick), ok)
+        return list(acts) if ans is None else ans
+
+    def _late(self, st: Any, me: int, nx: tuple | None, price: bool = False) -> tuple | None:
+        """The late defence (``Params.LATE_SET``), before farm tiers above 2 and :meth:`_more` (no defence step due,
+        the first open economy step that is not an eco step a farm tier above 2, or none): for the first entry whose
         round is at most 3 rounds ahead and whose towers do not stand, the next purchase toward it, the upgrade of the
         tower of its type nearest both tiers that the engine prices (its path first, then the other), else a new
-        tower at the defence's spot (``react._spots``); () while the cash does not cover it; None: no entry open."""
+        tower at the defence's spot (``react._spots``); () while the cash does not cover it; None: no entry open.
+        ``price``: (that purchase, its price) whether the cash covers it or not."""
         from bloonsim.match.actions import PlaceTower, UpgradeTower
 
         eco = self.steps.economy
-        op = P.open_steps(self.steps, st, me, self.dropped)
-        if (nx is not None and nx[0] >= len(eco)) or (op and not (eco[op[0]].kind == "eco" or P.high_farm(eco[op[0]]))):
+        op = self._open(st, me)
+        if (nx is not None and nx[0] >= len(eco)) or (op and not P.high_farm(eco[op[0]])):
             return None
         rnd, cash, inf = P.clock(st)[0], float(st.players[me].cash) + 1e-6, float("inf")
         for r, typ, path, tier, n, other in self.pr.LATE_SET:
@@ -646,7 +691,7 @@ class PlanPlayer:
             for a in xs:
                 k = P.cost(a, st, me, self.gd)
                 if k < inf:
-                    return a if k <= cash else ()
+                    return (a, k) if price else a if k <= cash else ()
         return None
 
     def _low(self, st: Any, me: int, nx: tuple | None) -> bool:
@@ -659,24 +704,17 @@ class PlanPlayer:
             return False
         n = sum(t.type_name in ECO_TOWERS and int(t.p1) >= 2 for t in st.sides[me].towers.values()
                 if getattr(t, "kind", "tower") == "tower")
-        op = P.open_steps(self.steps, st, me, self.dropped)
-        return n < self.pr.FARMS_AT_2 and bool(op) and (self.steps.all[op[0]].kind == "eco"
-                                                         or P.high_farm(self.steps.all[op[0]]))
+        op = self._open(st, me)
+        return n < self.pr.FARMS_AT_2 and (not op or P.high_farm(self.steps.economy[op[0]]))
 
     def _plan(self, st: Any, me: int, tick: int, thought: bool, nx: tuple | None) -> list[Any]:
-        """The plan step (:meth:`_step`); while :meth:`_low`, the farms first (:meth:`_more` with ``low``) and an eco
-        step only with the sends whose cost leaves the cheapest of those farm buys in the cash."""
+        """The plan step (:meth:`_step`); while :meth:`_low`, the farms first (:meth:`_more` with ``low``)."""
         pick = self._pick(st, me, True) if self.low_off is None and self._low(st, me, nx) else None
         if pick is None or pick[1] == float("inf"):
             if self.low_off is None and self._low(st, me, nx):  # nothing to place or upgrade: the mode ends for good
                 self.low_off = "no candidate" if pick is None else "price None"
                 self._note(f"farms first ends: {self.low_off}")
             return self._step(st, me, tick, thought, nx)
-        if nx is not None and self.steps.all[nx[0]].kind == "eco" and pick is not None:
-            per = P.cost(nx[1][:1], st, me, self.gd)
-            k = int((float(st.players[me].cash) - self.pr.ECO_HOLD * pick[1]) // per) if 0 < per < float("inf") else 0
-            if k >= 1:
-                return self._step(st, me, tick, thought, (nx[0], tuple(nx[1][:k])))
         return self._more(st, me, tick, thought, low=True)
 
     def _pick(self, st: Any, me: int, low: bool = False, more: Any = None) -> tuple | None:
