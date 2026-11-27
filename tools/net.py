@@ -30,7 +30,12 @@
                                                          start weights W; a state of another signature is refused;
                                                          checks on 5 of the gate maps; --bot: only the 40 games
                                                          against today's bot (the 10 gate maps x 4 cells)
-    tools/net.py freeze [--allow-open "N,M"]             the freeze (net_lib.freeze): refused with uncommitted changes
+    tools/net.py botdeaths --run NAME [--games N]        the run's newest snapshot against today's bot on N (4) gate
+                                                         maps, 2 processes: per round start both sides' lives, cash,
+                                                         income, the network's towers; the bot's sends and powers, the
+                                                         network's moves and its available moves in the last 3 rounds;
+                                                         the leak events on the network's side
+    tools/net.py freeze [--allow-open "N,M"]            the freeze (net_lib.freeze): refused with uncommitted changes
                                                          in the files training depends on, or precheck rows open that
                                                          --allow-open does not name exactly
 collect, train, gate and selfplay refuse to start unless the freeze holds; --no-freeze: a check run (at most 20
@@ -767,6 +772,110 @@ def deaths(weights: str) -> None:
         print(f"  its moves in rounds {last - 1}-{last}: {mv if mv else 'none'}")
 
 
+def _botdeath_game(job: tuple) -> list[str]:
+    """One game of the weights ``w`` (most probable move) against today's bot (``arena.BOT``, ``arena.play`` to round
+    30, as ``ppo.botcheck``) on ``map`` cell ``seed``, watched through a ``ladder_lib.game.Driver`` subclass (nothing
+    frozen edited): its lines (:func:`botdeaths`)."""
+    import numpy as np
+
+    import ladder_lib.game as LG
+    from league_lib import arena as A
+    from ladder_lib.search import arena
+
+    w, map_name, seed = job
+    gd = arena()[0]
+    rec: dict = {"rows": [], "kill": set(), "log": None}
+
+    def row(d: "LG.Driver", m: int | str) -> list:
+        ms, ni = d.r.r.state, rec["net"]
+        s = [LG.snapshot(ms, p, gd) for p in (0, 1)]
+        npl = rec["np"]
+        mk = npl.env.mask(npl.view.state, npl.index)
+        avail = [npl.env.name(j) for j in np.flatnonzero(mk) if npl.env.moves[j][0] in ("place", "up", "power")]
+        return [m, int(ms.tick), s[ni], s[1 - ni], avail, dict(ms.sides[ni].stats)]
+
+    class D(LG.Driver):
+        def __init__(self, r, slots, *a) -> None:  # noqa: ANN001
+            super().__init__(r, slots, *a)
+            rec["drv"], rec["log"] = self, self.pro_log
+            for i, s in enumerate(slots):
+                seat, inner = s.player, s.player.player
+                if hasattr(inner, "env"):
+                    rec["net"], rec["np"] = i, inner
+                if hasattr(inner, "_kill_sent"):
+                    rec["bot"] = i
+
+                    def act(obs, orig=seat.act, inner=inner):  # noqa: ANN001, ANN202
+                        out = orig(obs)
+                        rec["kill"].update(id(x) for x in out or () if id(x) in inner._kill_sent)
+                        return out
+
+                    seat.act = act
+
+        def to_round(self, target: int) -> bool:
+            ok = super().to_round(target)
+            if ok:
+                rec["rows"].append(row(self, target))
+            return ok
+
+    keep, LG.Driver = LG.Driver, D
+    try:
+        res = A.play({"kind": "net", "name": "learner", "weights": w, "sample": False}, dict(A.BOT), map_name, seed, 30)
+    finally:
+        LG.Driver = keep
+    if "drv" not in rec:
+        return [f"{map_name} cell {seed}: no game ({res.get('errors')})"]
+    rec["rows"].append(row(rec["drv"], "end"))
+    ni, bi = rec["net"], rec["bot"]
+    last = int(res.get("round") or 0)
+    who = {0: "network", 1: "bot"}.get(res.get("winner"), "nobody")
+    out = [f"== {map_name} cell {seed}: {res.get('why')}, winner {who}, round {last}, lives (network, bot) "
+           f"{res.get('lives')}, tick {res.get('tick')}" + (f", errors {res['errors'][:1]}" if res.get("errors") else "")]
+    tw = lambda s: " ".join(f"{t[0]}{t[1]}{t[2]}" for t in s["towers"])  # noqa: E731
+    for m, tick, n, b, avail, stt in rec["rows"]:
+        out.append(f"  r{m} t{tick}: net lives {n['lives']} cash {n['cash']:.0f} income {n['income']:.0f} farms "
+                   f"{n['farms']} | bot lives {b['lives']} cash {b['cash']:.0f} income {b['income']:.0f} | net towers "
+                   f"[{tw(n)}] | net leaks {stt.get('leaks', 0)} rbe {stt.get('leaked_rbe', 0)} sent rbe "
+                   f"{stt.get('leaked_sent_rbe', 0)}")
+        if m == "end" or int(m) >= last - 2:
+            out.append(f"    net moves available (place/up/power): {avail}")
+    lo = last - 2
+    out.append(f"  bot sends / powers in rounds {lo}-{last} (apply tick, round, what, kill stream):")
+    for at, rnd, slot, _seq, x in rec["log"] or ():
+        k = type(x).__name__
+        if slot != bi or rnd < lo or k not in ("SendBloons", "ActivatePower"):
+            continue
+        what = (f"{x.bloonset}" + (" camo" if x.camo else "") + (" regrow" if x.regrow else "")
+                if k == "SendBloons" else f"power {x.power}")
+        out.append(f"    t{at} r{rnd} {what}" + (" KILL" if id(x) in rec["kill"] else ""))
+    mv = [m for m in rec["np"].stats()["moves"] if m[1] >= lo]
+    out.append(f"  network moves in rounds {lo}-{last} (tick, round, move, cash): {mv if mv else 'none'}")
+    ev = [e for e in rec["drv"].r.r.state.events.events
+          if getattr(e.kind, "name", "") == "BLOON_LEAKED" and e.side == ni]
+    lk: dict = {}
+    for e in ev:
+        key = f"{e.data.get('type')}" + (" sent" if e.data.get("sent") else "")
+        lk[key] = lk.get(key, 0) + 1
+    out.append(f"  leak events on the network's side (whole game, type: count): {lk if lk else 'none recorded'}")
+    return out
+
+
+def botdeaths(run: str, games: int) -> None:
+    """The run's newest snapshot against today's bot on ``games`` gate maps (cell 0), 2 processes: per game the
+    lines of :func:`_botdeath_game`."""
+    import multiprocessing as mp
+
+    snaps = sorted((OUT / "runs" / run / "snaps").glob("s*.npz"))
+    if not snaps:
+        raise SystemExit(f"botdeaths: no snapshot in {OUT / 'runs' / run / 'snaps'}")
+    gm = gate_maps(False)
+    print(f"snapshot {snaps[-1].name}", flush=True)
+    jobs = [(str(snaps[-1]), gm[i % len(gm)], i // len(gm)) for i in range(games)]
+    with mp.get_context("spawn").Pool(2) as pool:
+        for lines in pool.imap(_botdeath_game, jobs):
+            print("\n".join(lines), flush=True)
+
+
 def mapsum() -> None:
     counts: dict[str, int] = {}
     n = 0
@@ -785,7 +894,7 @@ def mapsum() -> None:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="tools/net.py")
     ap.add_argument("cmd", choices=("layout", "speed", "tracecheck", "mapcheck", "collect", "train", "toy", "gate",
-                                    "deaths", "ppotoy", "selfplay", "freeze", "shadow"))
+                                    "deaths", "ppotoy", "selfplay", "freeze", "shadow", "botdeaths"))
     ap.add_argument("--allow-open", default="", help="freeze: the precheck rows left open on purpose, e.g. \"7,8\"")
     ap.add_argument("--no-freeze", action="store_true", help="collect / train / gate / selfplay: a check run (at most "
                                                              "20 games, 2 minutes), its output unusable for training")
@@ -858,6 +967,10 @@ def main(argv: list[str]) -> int:
             deaths(a.weights)
         elif a.cmd == "shadow":
             shadowcheck(a.start, a.weights, a.every)
+        elif a.cmd == "botdeaths":
+            if not a.run:
+                raise SystemExit("botdeaths: --run NAME is needed")
+            botdeaths(a.run, a.games or 4)
         elif a.cmd == "selfplay":
             from net_lib.ppo import run
 
