@@ -81,9 +81,20 @@ class Answer:
     short: bool = False  # the cash and every farm sale together do not pay it: it can only be waited for
 
 
+#: the state of :func:`defend`'s row when no line loses fewer lives than the fork with nothing bought
+UNREDUCED = "the loss is one no purchase reduces"
+
+
 def held(rows: Sequence[dict]) -> bool:
-    """Whether the think that wrote ``rows`` (:func:`defend`) found the position holding as it is."""
-    return bool(rows) and rows[0].get("state") == "holds"
+    """Whether the think that wrote ``rows`` (:func:`defend`) found the position holding as it is, or losing only
+    what no purchase reduces (:data:`UNREDUCED`)."""
+    return bool(rows) and (rows[0].get("state") == "holds" or any(r.get("state") == UNREDUCED for r in rows))
+
+
+def unreduced(rows: Sequence[dict]) -> int:
+    """The lives the fork with nothing bought of the think that wrote ``rows`` loses when no purchase reduces them
+    (:data:`UNREDUCED`); else 0."""
+    return next((int(r["lost"]) for r in rows if r.get("state") == UNREDUCED), 0)
 
 
 def money_step(thought: bool, short: Any, think: Any, ok: Any) -> list | None:
@@ -145,13 +156,14 @@ def within(e: tuple[int, int, bool], lives: int, start: int, pr: Params = DEFAUL
 
 
 def licensed(state: Any, me: int, gd: Any, acts: Sequence[Any], steps: P.Plan, sold: Any,
-             opening: tuple[int, int] | None = None, pr: Params = DEFAULT) -> bool:
+             opening: tuple[int, int] | None = None, pr: Params = DEFAULT, floor: int = 0) -> bool:
     """Whether the fork of ``state`` with the economy purchase ``acts`` made now, to the end of the next round
     (:func:`next_end`), with the plan's defence followed, on while a bloon he sent is on our side, is within the life
     budget (:func:`within`; ``opening``: our lives at the round's start, :func:`round_lives`, None: our lives in
-    ``state``)."""
+    ``state``) or loses at most ``floor`` lives (the loss no purchase reduces, :func:`unreduced`)."""
     f = run(state, me, gd, ours=acts, steps=steps, sold=sold, ticks=next_end(state, gd, pr), sent=True, pr=pr)
-    return within(end_of(f, me), int(state.players[int(me)].lives), (opening or lives_now(state))[int(me)], pr)
+    return f[0] <= floor or \
+        within(end_of(f, me), int(state.players[int(me)].lives), (opening or lives_now(state))[int(me)], pr)
 
 
 def owed(issued: Sequence[tuple[Any, int]], ms: Any, me: int, gd: Any, now: int | None = None) -> float:
@@ -735,7 +747,10 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     nothing holds and nothing is good enough: the one whose fork ends best by ``plan.score`` of doing nothing, each answer forked (a purchase the
     cash pays; below half, a power) and the waiting fork (nothing bought now); a power among
     them only when the best of the others ends below half after the margin and the power's fork ends at or above
-    half or loses fewer lives. An
+    half or loses fewer lives. Of the lines that neither hold nor are good enough, only one whose fork loses fewer
+    lives than the fork with no answer is weighed; when none of the forks run (answers, waits, powers, bundles)
+    loses fewer, nothing is bought and a row :data:`UNREDUCED` says so (:func:`held`; not when the deadline cut a
+    stage). An
     answer the engine refuses in its fork is a row and is not weighed. None:
     the position holds, or no answer helps. An answer is bought at the think that finds it. Every fork is a row of
     ``rows`` (the overlay's list). ``sales`` False: no bundle is tried. ``pending``:
@@ -835,7 +850,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         return None
     memo.setdefault("lost", base[2])
     if "nat" in cut:  # the natural bar is not known: the best line forked so far by rank
-        got = [(f[1], a) for a in cash for f in [forked.get(id(a))] if f is not None and not f[4]]
+        # an answer only when its fork loses fewer lives than the fork with nothing bought
+        got = [(f[1], a) for a in cash for f in [forked.get(id(a))] if f is not None and not f[4] and f[2] < base[2]]
         for _w, a in got:
             row("answer", a.label, forked[id(a)], "forked before the deadline", cost=a.cost, sells=[])
         pick = max([(base[1], None), *got], key=lambda x: x[0])[1]
@@ -872,7 +888,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             rows.append({"kind": "answer", "what": a.label, "state": "taken"})
             memo.clear()
             return a
-        best, least = max(best, (f[1], a, f[2]), key=lambda x: x[0]), min(least, f[2])
+        best = max(best, (f[1], a, f[2]), key=lambda x: x[0]) if f[2] < base[2] else best
+        least = min(least, f[2])
     rest = [a for a in todo if a.group != 0 or a.sells or a.short]  # by stage: cash, powers, the rest (``answers``)
     for key, i, a in turn("cash", [a for a in rest if not (a.sells or a.short or a.group in (2, 3))]):
         if sum(_resort(h) == _resort(a) for h in held) == pr.HOLD_N:  # its holders
@@ -885,7 +902,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         least = min(least, f[2])
         if holds(f[6]):
             held.append(a)
-        elif f[1] > best[0]:
+        elif f[1] > best[0] and f[2] < base[2]:
             best = (f[1], a, f[2])
     # deep: the best line without a power or a bundle (the fewest lives lost of the fork with no answer, the cash
     # answers and the waiting forks of this think) ends below half after the margin, and no wait holds
@@ -927,7 +944,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             good.append((f[3], a))
         elif holds(f[6]):
             held.append(a)
-        else:
+        elif f[2] < base[2]:
             bestp = max(bestp or (f[1], a, f[2]), (f[1], a, f[2]), key=lambda x: x[0])
     bundled = deep and sales and not held and not good and after(least) < pr.HALF_LIVES
     bestb: tuple[Any, Answer | None, int] | None = None  # (rank, bundle, lives lost) of the bundle losing fewest
@@ -960,7 +977,10 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     if bundled and not cut:  # no bundle the cash and the farms pay holds (all forked): the race reads ``dead``
         rows.append({"kind": "answer", "what": "no bundle holds", "state": "no bundle holds", "cost": 0.0,
                      "lost": best[2], "dead": P.dead(best[0])})
+    # the best line is bought only when its fork loses fewer lives than the fork with nothing bought
     pick = held[0] if held else max(good, key=lambda x: x[0])[1] if good else best[1]
+    if not held and not good and not cut and min(least, base[2] if bestb is None else bestb[2]) >= base[2]:
+        rows.append({"kind": "answer", "what": "nothing bought", "state": UNREDUCED, "cost": 0.0, "lost": base[2]})
     if len(held) > 1:
         far, ends = next_end(state, gd, pr), []
         for a in held:
@@ -1277,7 +1297,9 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
     purchase our cash and farms do not pay: with its price in our cash), each action after the one before has
     landed (:func:`landing`): the first whose fork holds and whose price our cash and our farms' sales pay gives
     (its price less what our farms sell for, at least 0: the reserve is held in what can be sold; an eco send is
-    not; None). None holds: the promote, the second term (its actions, its price; bought from cash, the caller's):
+    not; None). None holds: of the purchases and bundles, only those whose fork loses fewer lives than the rush's
+    fork with nothing bought (with Tower Boost alike) count; none: (0, None). Else the promote, the second term
+    (its actions, its price; bought from cash, the caller's):
     of the upgrades of a standing tower that bring it to or on the way to a core tier (:func:`_core`), and of the
     new towers of a type of which no standing tower has a core tier ahead of it (or none stands), the one whose fork
     ends best by ``plan.score`` (the economy with :func:`retained`); the first term its price less the farms' sale
@@ -1372,7 +1394,8 @@ def _ready(state: Any, me: int, gd: Any, todo: Sequence[Answer], rush: Sequence[
                 _tiers(tw[int(x.tower_id)])[p] + sum(y.tower_id == x.tower_id and y.path == p for y in ups)
                 for p in (0, 1)), pr) for x in ups)
 
-    singles = []
+    base = {b: fork(rush, boost=b)[1] for b in boosts}  # the lives the rush takes with nothing bought
+    singles, cuts = [], []  # cuts: (lives lost, price) of the purchases that lose fewer lives than nothing bought
     for a in todo:  # one our cash and farms do not pay is forked only as a readiness purchase
         if a.cost > liquid + 1e-6 and not scales(a):
             continue
@@ -1380,19 +1403,24 @@ def _ready(state: Any, me: int, gd: Any, todo: Sequence[Answer], rush: Sequence[
         if ok and a.cost <= liquid + 1e-6:
             return max(0.0, a.cost - farms), None
         singles.append((lost, end, a))
+        cuts += [(lost, a.cost)] * (lost < base[False])
     n = 0
     for _label, acts, c in _bundles(state, me, gd, [a for _l, _w, a in sorted(singles, key=lambda x: (x[0], -x[1]))],
                                     lambda c: c <= liquid + 1e-6, pr):
         for b in boosts:
             n += 1
-            if n <= 2 * pr.BUNDLE_N and fork(rush, acts, b, c)[0]:
-                return max(0.0, c - farms), None
-    core = [(end, a) for _l, end, a in singles if scales(a)]
+            if n <= 2 * pr.BUNDLE_N:
+                ok, lost, _w = fork(rush, acts, b, c)
+                if ok:
+                    return max(0.0, c - farms), None
+                cuts += [(lost, c)] * (lost < base[b])
+    if not cuts:  # no purchase or bundle loses fewer lives to the rush than nothing bought: no reserve, no promote
+        return 0.0, None
+    core = [(end, a) for lost, end, a in singles if scales(a) and lost < base[False]]
     if core:
         a = max(core, key=lambda x: x[0])[1]
         return max(0.0, a.cost - farms), (buy(a), a.cost)
-    least = min(((lost, a.cost) for lost, _w, a in singles), default=(0, 0.0))
-    return max(0.0, least[1] - farms), None
+    return max(0.0, min(cuts)[1] - farms), None
 
 
 def _board(state: Any, me: int, gd: Any) -> tuple[tuple, float, float, list]:

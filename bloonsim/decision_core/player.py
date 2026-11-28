@@ -30,7 +30,8 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then
    our cash and farms pay) once the cash covers it, no economy purchase before it; else **the economy**
    (:meth:`PlanPlayer._economy`): the farm step or eco send of shortest payback (:meth:`PlanPlayer._choose_eco_action`) paid from the cash above the
    defence reserve (:meth:`PlanPlayer._defense_reserve`: what defence needs less our farms' sale value), made when its fork is within the life budget
-   (``react.licensed``). What is done is read from the board.
+   or loses no more than the last think's loss that no purchase reduces (``react.licensed``, ``react.unreduced``:
+   such a think counts as holding, for the kill too). What is done is read from the board.
 
 What it shows (the overlay, the decision log's ``plan`` records, :meth:`report`): :attr:`queue`, the plan's next
 steps and the last economy choice in words, and :attr:`weighing`, every fork of the last think (rows of
@@ -158,6 +159,7 @@ class KillJob:
         self.free.set()
         self.thread: Any = None
         self.out: tuple | None = None  # the finished job's tagged result, taken once
+        self.stale = False  # a think since the job's start did not take the kill check (``PlanPlayer._think``)
         self.started = self.finished = self.passed = self.failed = self.errors = 0
 
     def busy(self) -> bool:
@@ -179,6 +181,7 @@ class KillJob:
             self.finished += 1
 
         self.started += 1
+        self.stale = False
         self.thread = threading.Thread(target=go, name="PlanPlayer-kill", daemon=True)
         self.thread.start()
 
@@ -325,6 +328,7 @@ class PlanPlayer:
         self.kill_triggers: dict[str, int] = {}  # the kill candidates forked, by the change that asked for it
         self._lives: int | None = None
         self._short = False  # the last think found the position not holding: no economy step until one holds
+        self._floor = 0  # the lives the last think's fork loses that no purchase reduces (``react.unreduced``)
         self.slowest_think_s = 0.0
         self.kill_think_s = [0.0, 0.0]  # the slowest think with no kill fork, with one
         self._shown: Any = None
@@ -520,7 +524,7 @@ class PlanPlayer:
                 # pending until the state seen shows it (:meth:`_landed`) or RETRY_TICKS after this final result
                 self._final.setdefault(id(self._pending[j][0]), self._at)
                 continue
-            self._pending.pop(j)
+            x = self._pending.pop(j)[0]
             if unverified or getattr(r, "status", "") == "failed":
                 # live: its effect not seen in the verification bound: lost, decided again; not a refusal. A plan
                 # step's placement failed a second time at the same spot: the game refuses the spot
@@ -536,6 +540,12 @@ class PlanPlayer:
                           .get("rejected") or "")
             if getattr(r, "accepted", None) is False or getattr(r, "status", "") == "refused":
                 self._refusals[k] = (self._refusals.get(k, (0, 0))[0] + 1, self._at)
+                if id(x) in self._kill_sent and type(x).__name__ == "SendBloons":  # a send of the kill under way
+                    if why in REFUSED_FOR_GOOD:  # never taken: the kill ends
+                        self._stream, self._sales = [], []
+                        self._kill_sent.clear()
+                    else:  # back to the front of its stream: sent again once the cash for it is in hand
+                        self._stream.insert(0, x)
             if i is not None and why == "invalid_placement":
                 self._issued.pop(i, None)
                 at = f"{getattr(a, 'x', None)},{getattr(a, 'y', None)}"
@@ -643,7 +653,8 @@ class PlanPlayer:
         def ok() -> bool:
             if promote is not None:
                 return True
-            v = R.licensed(st, me, self.gd, acts, self.steps, self.dropped, opening=self.opening, pr=self.pr)
+            v = R.licensed(st, me, self.gd, acts, self.steps, self.dropped, opening=self.opening, pr=self.pr,
+                           floor=self._floor)
             self._no_eco = None if v else key
             return v
         ans = R.money_step(thought, lambda: self._short or (promote is None and P.clock(st)[0] == self.hush),
@@ -927,7 +938,9 @@ class PlanPlayer:
             off = [{"kind": "answer", "what": f"the kill is called off: what is on our side takes {lost} of our "
                     f"{lives} lives", "state": "taken"}]
         rows += off
-        self._short = not R.held(rows)  # no economy step until a think finds the position holding
+        # no economy step until a think finds the position holding, or losing only what no purchase reduces (the
+        # economy's fork may lose as much: ``_floor``)
+        self._short, self._floor = not R.held(rows), R.unreduced(rows)
         acts = [self._own(st, me, a) for a in ans.actions if all(a != x[0] for x in self._pending)] \
             if ans is not None else []
         held = [a for a in acts if self._wait(self._of.get(id(a), a), tick)]  # refused again and again: it waits
@@ -943,16 +956,24 @@ class PlanPlayer:
         race = not self._stream and any(r.get("state") == "no bundle holds" and r.get("dead") for r in rows)
         k = None
         if race:
-            f1 = R.forks_here()
-            k = R.kill(st, me, gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, {},
+            f1, ks = R.forks_here(), st
+            if pend:  # the cash our actions on their way take is not the race's
+                from bloonsim.match.snapshot import clone_state
+
+                ks = clone_state(st)
+                ks.players[me].cash = max(0.0, float(st.players[me].cash) - R.owed(pend, st, me, gd))
+            k = R.kill(ks, me, gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, {},
                        self.his_extra_lives, False, None, self.opening, self.pr, race=True,
                        deadline=None if self.defend_s is None else t0 + self.defend_s)  # the think's own deadline
             self.kill_forks += R.forks_here() - f1
             self._racing = k is not None
-        # our side holds as it is (the defence check's only row), no kill under way, none called off this round
-        elif len(rows) == 1 and R.held(rows) and not self._stream and not self._pending \
+        # our side holds as it is or loses only what no purchase reduces (``react.held``), no kill called off in this
+        # think or this round, none under way
+        elif R.held(rows) and not off and not self._stream and not self._pending \
                 and P.clock(st)[0] != self._off_round:
             k = self._kill(st, me, tick, self._kill_rows) if self.kill_job is None else self._kill_live(st, me, tick)
+        elif self.kill_job is not None:  # this think left the position a kill job's re-check is of: not taken
+            self.kill_job.stale = True
         if k is not None:
             self.kills += 1
             self._sales, self._stream = list(k[0]), list(k[1])  # each sale only when a send needs it (_send)
@@ -1014,35 +1035,44 @@ class PlanPlayer:
         elif out is not None and out[0] == "holds":
             j.passed += bool(out[2])
             j.failed += not out[2]
-            # a re-check of a state before a life of ours was lost does not start it
-            k = out[1] if out[2] and int(st.players[me].lives) >= out[3] else None
+            # a re-check of a state before a life of ours was lost, or of a position a think since left, does not
+            # start it
+            k = out[1] if out[2] and int(st.players[me].lives) >= out[3] and not j.stale else None
+            why = "fails" if not out[2] else "passes, not taken: a think since left its position" if j.stale else \
+                "passes, not taken: our lives fell since" if k is None else "passes: started"
+            self._kill_rows = [{"kind": "answer", "what": f"the kill found ({len(out[1][1])} actions)", "cost": 0.0,
+                                "lost": 0, "state": f"re-checked: {why}"}]
         if k is None and not j.busy():
             snap, rows = clone_state(st), []
             j.start(lambda: ("search", self._kill(snap, me, tick, rows), rows))
         return k
 
     def _send(self, st: Any, me: int) -> list[Any]:
-        """The next sends of the kill under way: as many as his queue takes and, while sales of the kill are left,
-        our cash pays (Bloon Boost goes out with the first send the cash pays); and, when the cash left does not pay
-        the stream's next send, the kill's next sale (the one with least in it first), one a call, put first: the
-        live transaction runs a send after the step before it, so the sale's cash is there for the sends."""
+        """The next sends of the kill under way: as many as his queue takes and the cash in hand pays (our cash
+        less what our actions on their way take); Bloon Boost once every send before it is out and accepted (a send
+        the game refuses goes back to the stream, :meth:`enact_results`); and, when the cash left does not pay the
+        stream's next send, the kill's next sale (the one with least in it first), one a call, put first (the live
+        transaction runs a send after the step before it, so the sale's cash is there for the sends), only when the
+        cash left and what the engine pays for each of the kill's towers still to sell cover the sends left."""
         from bloonsim.constants import SEND_QUEUE_SIZE
 
-        room = SEND_QUEUE_SIZE - len(st.sides[1 - me].spawner.send_queue)
-        cash = float(st.players[me].cash)
+        gd, room = self.gd, SEND_QUEUE_SIZE - len(st.sides[1 - me].spawner.send_queue)
+        cash = float(st.players[me].cash) - R.owed([x[:2] for x in self._pending], st, me, gd)
+        sent = any(id(x[0]) in self._kill_sent and type(x[0]).__name__ == "SendBloons" for x in self._pending)
         out: list[Any] = []
         while self._stream and (room > 0 or type(self._stream[0]).__name__ != "SendBloons"):
             send = type(self._stream[0]).__name__ == "SendBloons"
-            c = P.cost(self._stream[:1], st, me, self.gd) if send else 0.0
-            # Bloon Boost waits with the sends: it goes out only with a send the cash pays
-            first = next((a for a in self._stream if type(a).__name__ == "SendBloons"), None)
-            if self._sales and (c if send else P.cost([first], st, me, self.gd) if first else 0.0) > cash + 1e-6:
+            c = P.cost(self._stream[:1], st, me, gd) if send else 0.0
+            if c > cash + 1e-6 or not send and (sent or out):
                 break
             cash -= c
             room -= send
             out.append(self._stream.pop(0))
-        nxt = next((a for a in self._stream if type(a).__name__ == "SendBloons"), None)
-        if self._sales and nxt is not None and P.cost([nxt], st, me, self.gd) > cash + 1e-6:
+        sends = [a for a in self._stream if type(a).__name__ == "SendBloons"]
+        tw = st.sides[me].towers
+        worth = sum(R._sale(tw[int(a.tower_id)], st, me, gd) for a in self._sales if int(a.tower_id) in tw)
+        if self._sales and sends and P.cost(sends[:1], st, me, gd) > cash + 1e-6 \
+                and cash + worth + 1e-6 >= P.cost(sends, st, me, gd):
             out.insert(0, self._sales.pop(0))  # first: the live transaction runs the sends after it
         self._kill_sent.update(map(id, out))
         return out
