@@ -46,7 +46,7 @@ class Params:
     #: half the starting lives: leaks down to here are free, every life below is kept if anything keeps it
     HALF_LIVES: int = 75
     #: the life budget (``react.within``): a fork's lives left, after ``DEFEND_MARGIN`` times its loss, are at least
-    #: the larger of ``LIFE_FLOOR`` and ``LIFE_SHARE`` x the match's starting lives
+    #: the larger of ``LIFE_FLOOR`` and ``LIFE_SHARE`` x our lives
     LIFE_FLOOR: int = 60
     LIFE_SHARE: float = 0.55
     #: the lives above half are spread over this many rushes (:func:`spare`)
@@ -104,6 +104,8 @@ class Params:
     STRONG_TIERS: tuple = (("Bloonchipper", 3, 0),)
     #: the readiness check (``react.reserve``) looks at his rush to the end of this many rounds after the current
     AHEAD_ROUNDS: int = 1
+    #: his money for a rush (``react._threats``) is rounded up to a power of this
+    WEALTH_STEP: float = 1.25
     #: an emergency bundle (``react._bundles``) merges at most this many single purchases
     BUNDLE_N: int = 4
     # ---- danger ----
