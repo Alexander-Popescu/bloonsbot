@@ -316,6 +316,7 @@ class PlanPlayer:
         self._of: dict[int, int] = {}  # id of an action of this call -> the plan step it plays
         self._stream: list[Any] = []  # the sends of a kill under way
         self._sales: list[Any] = []  # the sales of the kill under way not issued yet, the one with least in it first
+        self._held: tuple | None = None  # live: the kill a :class:`KillJob` re-checks; its cash is held (:meth:`_spare`)
         self._kill_sent: set[int] = set()  # ids of the kill's sends and sales issued (an unsent one goes back)
         self._off_round = -1  # the round a kill was called off in: no new kill in it
         self._racing = False  # the kill under way is a desperation race (never called off)
@@ -398,6 +399,9 @@ class PlanPlayer:
         fresh = thought and not (tick - self._last_think < self.pr.THINK_TICKS and self._key(st, me) == self._kept)
         if fresh:
             acts = self._think(st, me, tick)
+            if self._spare(st, me) is not sp:  # a kill this think found holds its cash from here
+                sp = self._spare(st, me)
+                nx = P.next(self.steps, sp, me, self.gd, self.dropped)
         if not self._pending:  # a kill under way: plan steps and the economy from the cash beyond its own
             acts = acts or self._send(st, me) or (
                 self._step(sp, me, tick, nx) if nx is not None else self._economy(sp, me, tick, thought))
@@ -660,8 +664,9 @@ class PlanPlayer:
                            floor=self._floor)
             self._no_eco = None if v else key
             return v
-        ans = R.money_step(thought, lambda: self._short or (promote is None and P.clock(st)[0] == self.hush),
-                           lambda: self._think(st, me, tick), ok)
+        # a kill the think run here found holds cash this choice was made without (:meth:`_spare`): it waits
+        ans = R.money_step(thought, lambda: self._short or (promote is None and P.clock(st)[0] == self.hush)
+                           or self._spare(st, me) is not st, lambda: self._think(st, me, tick), ok)
         return list(acts) if ans is None else ans
 
     def _choose_eco_action(self, st: Any, me: int) -> tuple:
@@ -870,19 +875,21 @@ class PlanPlayer:
     # ---- the triggers and their reactions ----
     def _spare(self, st: Any, me: int) -> Any:
         """``st`` with the cash the kill under way still takes taken out (its sends' price less what its sales not
-        issued yet pay, at least 0 left); ``st`` itself with no kill under way or when it is that copy already. One
-        copy per state, tick, cash and kill left (:attr:`_sp`)."""
-        if not self._stream or self._sp is not None and st is self._sp[1]:
+        issued yet pay, at least 0 left), and in the same way that of a kill in re-check (:attr:`_held`); ``st``
+        itself with neither or when it is that copy already. One copy per state, tick, cash and kill left
+        (:attr:`_sp`)."""
+        sales, stream = (self._sales, self._stream) if self._stream or self._held is None else self._held[:2]
+        if not stream or self._sp is not None and st is self._sp[1]:
             return st
-        key = (id(st), int(st.tick), float(st.players[me].cash), len(self._stream), len(self._sales))
+        key = (id(st), int(st.tick), float(st.players[me].cash), len(stream), len(sales), id(stream))
         if self._sp is not None and self._sp[0] == key:
             return self._sp[1]
         from bloonsim.match.snapshot import clone_state
 
         gd = self.gd
-        c = P.cost([a for a in self._stream if type(a).__name__ == "SendBloons"] or self._stream, st, me, gd)
+        c = P.cost([a for a in stream if type(a).__name__ == "SendBloons"] or stream, st, me, gd)
         tw = st.sides[me].towers  # the kill's sales not issued yet pay their share of it
-        owed = sum(R._sale(tw[int(a.tower_id)], st, me, gd) for a in self._sales if int(a.tower_id) in tw)
+        owed = sum(R._sale(tw[int(a.tower_id)], st, me, gd) for a in sales if int(a.tower_id) in tw)
         sp = clone_state(st)
         sp.players[me].cash = max(0.0, float(st.players[me].cash) + owed - (c if c < float("inf") else 0.0))
         self._sp = (key, sp)
@@ -921,7 +928,8 @@ class PlanPlayer:
             self._kill_sent.clear()
             off = [{"kind": "answer", "what": f"the kill is called off: {tick - fc[0]} ticks in he has lost "
                     f"{fc[1] - his} lives, its fork had him lose more than twice that by then", "state": "taken"}]
-        spare = self._spare(st, me)  # the cash the kill's sends still take is not the defence's
+        # the cash the kill's sends still take is not the defence's; a kill in re-check holds none from it
+        spare = self._spare(st, me) if self._stream else st
         self.thinks_pending += bool(self._pending)
 
         def defend(s: Any) -> Any:
@@ -972,11 +980,11 @@ class PlanPlayer:
             self._racing = k is not None
         # our side holds as it is or loses only what no purchase reduces (``react.held``), no kill called off in this
         # think or this round, none under way
-        elif R.held(rows) and not off and not self._stream and not self._pending \
+        if not race and R.held(rows) and not off and not self._stream and not self._pending \
                 and P.clock(st)[0] != self._off_round:
             k = self._kill(st, me, tick, self._kill_rows) if self.kill_job is None else self._kill_live(st, me, tick)
         elif self.kill_job is not None:  # this think left the position a kill job's re-check is of: not taken
-            self.kill_job.stale = True
+            self.kill_job.stale, self._held = True, None  # and its cash is no longer held
         if k is not None:
             self.kills += 1
             self._sales, self._stream = list(k[0]), list(k[1])  # each sale only when a send needs it (_send)
@@ -1022,7 +1030,9 @@ class PlanPlayer:
     def _kill_live(self, st: Any, me: int, tick: int) -> tuple | None:
         """Live, the kill check of this think without its search or re-check: a finished :class:`KillJob` search's
         kill (its rows shown) is re-checked by ``react.kill_holds`` on a copy of this state on the job's thread, and
-        started at the think that takes a passing re-check, when our lives are not below those of its copy. Then, with no job running and no kill taken, a search is
+        started at the think that takes a passing re-check, when our lives are not below those of its copy; while the
+        re-check runs its cash is held from the plan steps and the economy (:attr:`_held`, :meth:`_spare`), until its
+        result is taken or a think leaves its position. Then, with no job running and no kill taken, a search is
         started on a copy of this state (:meth:`_kill`, its own rows)."""
         from bloonsim.match.snapshot import clone_state
 
@@ -1030,12 +1040,14 @@ class PlanPlayer:
         out = None if j.busy() else j.take()
         if out is not None and out[0] == "search":
             r, self._kill_rows = out[1], out[2]
-            if r is not None:
+            if r is not None:  # its cash is held while the re-check runs: no economy purchase takes it (:meth:`_spare`)
+                self._held = r
                 snap, his = clone_state(st), tuple(st.config.loadouts[1 - me].towers)
                 j.start(lambda: ("holds", r, R.kill_holds(snap, me, self.gd, his, r[0], r[1], self.his_extra_lives,
                                                           self.pr, self.opening), int(snap.players[me].lives)))
                 return None
         elif out is not None and out[0] == "holds":
+            self._held = None
             j.passed += bool(out[2])
             j.failed += not out[2]
             # a re-check of a state before a life of ours was lost, or of a position a think since left, does not
@@ -1046,7 +1058,7 @@ class PlanPlayer:
             self._kill_rows = [{"kind": "answer", "what": f"the kill found ({len(out[1][1])} actions)", "cost": 0.0,
                                 "lost": 0, "state": f"re-checked: {why}"}]
         if k is None and not j.busy():
-            snap, rows = clone_state(st), []
+            snap, rows, self._held = clone_state(st), [], None  # no re-check runs (one that failed to run included)
             j.start(lambda: ("search", self._kill(snap, me, tick, rows), rows))
         return k
 
