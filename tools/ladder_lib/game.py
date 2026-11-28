@@ -492,12 +492,11 @@ def plans_words(pid: dict[str, str]) -> str:
 
 
 def plan_lists(map_name: str, side: str) -> dict[str, list[dict[str, Any]]]:
-    """The bot's plan of the map side as the game reads it (``plan.load``): ``{"economy": [item], "defence":
-    [item]}`` (``Step.to_dict``)."""
+    """The bot's plan of the map side as the game reads it (``plan.load``): ``{"defence": [item]}``
+    (``Step.to_dict``)."""
     from bloonsim.decision_core import plan as PL
 
-    p = PL.load(str(map_name), str(side))
-    return {"economy": [s.to_dict() for s in p.economy], "defence": [s.to_dict() for s in p.defence]}
+    return {"defence": [s.to_dict() for s in PL.load(str(map_name), str(side)).defence]}
 
 
 def no_plan(fids: Sequence[str]) -> list[str]:

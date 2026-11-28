@@ -162,10 +162,9 @@ class NetLivePlayer(PlanPlayer):
         towers = tuple(t for t in self.cfg.towers if t not in MANUAL_AIM_TOWERS)
         pend = [(x[0], x[1] + R.delay(x[0])) for x in self._pending]
         rows: list = []
-        ans = R.defend(st, me, self.gd, towers, self.steps, self.dropped, rows, pending=pend, hush=self.hush,
+        ans = R.defend(st, me, self.gd, towers, self.steps, self.dropped, rows, pending=pend,
                        memo=self._defend_memo, deadline=None if self.defend_s is None else t0 + self.defend_s,
-                       opening=self.opening, hold=R.next_end(st, self.gd, self.pr) if self._past_plan(st, me) else None,
-                       pr=self.pr)
+                       opening=self.opening, hold=R.next_end(st, self.gd, self.pr), pr=self.pr)
         acts = [self._own(st, me, a) for a in ans.actions if all(a != x[0] for x in self._pending)] if ans else []
         self._answer = list(acts)
         self._short = not R.held(rows)
@@ -229,22 +228,10 @@ class NetLivePlayer(PlanPlayer):
         return out
 
     def _farm_step(self, st: Any, me: int, tick: int) -> list[Any]:
-        """``farm_idle_cash``: the plan bot's farm step (``PlanPlayer._more``, its ``react.licensed`` test) in place
-        of the network's "wait"; a plan with no farm buy step: over the network's farm moves the mask allows."""
-        from bloonsim.economy.sells import ECO_TOWERS
-
+        """``farm_idle_cash``: the plan bot's economy purchase (``PlanPlayer._economy``, its ``react.licensed``
+        test) in place of the network's "wait"."""
         env = self.env
-
-        def more() -> list[tuple]:
-            m, out = env.mask(st, me), []
-            for j, mv in enumerate(env.moves):
-                if m[j] and mv[0] in ("place", "up") and mv[1] in ECO_TOWERS:
-                    a = self._placement(st, me, tick, mv[1]) if mv[0] == "place" else \
-                        next(iter(env.act(st, me, j)[-1:]), None)
-                    out += [] if a is None else [(a,)]
-            return out
-
-        acts = self._more(st, me, tick, True, more)
+        acts = self._economy(st, me, tick, True, None)
         if acts:
             self.farm_steps += 1
             self._note(f"t{tick}: farm step (idle cash): {acts}, cash {float(st.players[me].cash):.0f}")

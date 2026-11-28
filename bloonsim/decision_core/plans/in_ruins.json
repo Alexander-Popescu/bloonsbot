@@ -1,41 +1,11 @@
 {
  "map": "in_ruins",
  "left": {
-  "economy": [
-   {"kind": "buy", "tower": "BananaFarm", "spot": [44.0, 20.0]},
-   {"kind": "upgrade", "tower": "BananaFarm", "spot": [44.0, 20.0], "path": 0, "tier": 1},
-   {"kind": "upgrade", "tower": "BananaFarm", "spot": [44.0, 20.0], "path": 0, "tier": 2},
-   {"kind": "buy", "tower": "BananaFarm", "spot": [84.0, 20.0]},
-   {"kind": "eco", "what": "RedGroup1", "income": 260.0},
-   {"kind": "upgrade", "tower": "BananaFarm", "spot": [84.0, 20.0], "path": 0, "tier": 1},
-   {"kind": "upgrade", "tower": "BananaFarm", "spot": [84.0, 20.0], "path": 0, "tier": 2},
-   {"kind": "eco", "what": "RedGroup1", "income": 300.0},
-   {"kind": "upgrade", "tower": "BananaFarm", "spot": [44.0, 20.0], "path": 0, "tier": 3},
-   {"kind": "upgrade", "tower": "BananaFarm", "spot": [84.0, 20.0], "path": 0, "tier": 3},
-   {"kind": "eco", "what": "RedGroup1", "income": 330.0},
-   {"kind": "eco", "what": "RedGroup1", "income": 360.0},
-   {"kind": "eco", "what": "RedGroup1", "income": 400.0}
-  ],
   "defence": [
    {"kind": "buy", "tower": "MonkeyApprentice", "spot": [132.0, 236.0], "round": 2}
   ]
  },
  "right": {
-  "economy": [
-   {"kind": "buy", "tower": "BananaFarm", "spot": [100.0, 20.0]},
-   {"kind": "upgrade", "tower": "BananaFarm", "spot": [100.0, 20.0], "path": 0, "tier": 1},
-   {"kind": "upgrade", "tower": "BananaFarm", "spot": [100.0, 20.0], "path": 0, "tier": 2},
-   {"kind": "buy", "tower": "BananaFarm", "spot": [140.0, 20.0]},
-   {"kind": "eco", "what": "RedGroup1", "income": 260.0},
-   {"kind": "upgrade", "tower": "BananaFarm", "spot": [140.0, 20.0], "path": 0, "tier": 1},
-   {"kind": "upgrade", "tower": "BananaFarm", "spot": [140.0, 20.0], "path": 0, "tier": 2},
-   {"kind": "eco", "what": "RedGroup1", "income": 300.0},
-   {"kind": "upgrade", "tower": "BananaFarm", "spot": [100.0, 20.0], "path": 0, "tier": 3},
-   {"kind": "upgrade", "tower": "BananaFarm", "spot": [140.0, 20.0], "path": 0, "tier": 3},
-   {"kind": "eco", "what": "RedGroup1", "income": 330.0},
-   {"kind": "eco", "what": "RedGroup1", "income": 360.0},
-   {"kind": "eco", "what": "RedGroup1", "income": 400.0}
-  ],
   "defence": [
    {"kind": "buy", "tower": "MonkeyApprentice", "spot": [44.0, 236.0], "round": 2}
   ]

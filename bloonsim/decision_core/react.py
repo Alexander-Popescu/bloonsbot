@@ -22,7 +22,7 @@ from typing import Any, Sequence
 from bloonsim.decision_core import plan as P
 from bloonsim.decision_core.plan import DEFAULT, DEFEND_MARGIN, Params
 
-HOLD_TICKS, THINK_TICKS, HOLD_N, GOAL_N = DEFAULT.HOLD_TICKS, DEFAULT.THINK_TICKS, DEFAULT.HOLD_N, DEFAULT.GOAL_N
+HOLD_TICKS, THINK_TICKS, HOLD_N = DEFAULT.HOLD_TICKS, DEFAULT.THINK_TICKS, DEFAULT.HOLD_N
 RUSH_TICKS, RUSH_N, KILL_MARGIN, KILL_AHEAD = DEFAULT.RUSH_TICKS, DEFAULT.RUSH_N, DEFAULT.KILL_MARGIN, DEFAULT.KILL_AHEAD
 KILL_FORKS, KILL_LAG, CHUNK_TICKS = DEFAULT.KILL_FORKS, DEFAULT.KILL_LAG, DEFAULT.CHUNK_TICKS
 #: our action lands this many ticks after it is decided (:func:`delay`): a send (and any action not in
@@ -74,18 +74,17 @@ def held(rows: Sequence[dict]) -> bool:
     return bool(rows) and rows[0].get("state") == "holds"
 
 
-def money_step(thought: bool, short: Any, think: Any, ok: Any = None) -> list | None:
-    """The one rule of an economy step of the plan (``plan.next``), for the live player and every fork
-    (:func:`run`): it is played only after a think that bought nothing and found the position holding, and
-    (``ok`` given: where thinks run) only when ``ok()``, the step's fork to the end of the next round, holds
-    (:func:`licensed`; :func:`next_end`). ``thought``: a think ran on this call (and bought nothing); ``short()``: the last think's
-    position does not hold (until a think finds it holding, no economy step), or it is the round of our last farm
-    sale (no economy step until the next round starts); ``think()``: run a think now, its actions. None: play
-    the step; else the actions played instead of it (the think's answer; []: the step waits)."""
+def money_step(thought: bool, short: Any, think: Any, ok: Any) -> list | None:
+    """The one rule of an economy purchase (``PlanPlayer._economy``): it is made only after a think that bought
+    nothing and found the position holding, and only when ``ok()``, its fork to the end of the next round, holds
+    (:func:`licensed`; :func:`next_end`). ``thought``: a think ran on this call (and bought nothing); ``short()``: the
+    last think's position does not hold (until a think finds it holding, no economy purchase), or it is the round of
+    our last farm sale (none until the next round starts); ``think()``: run a think now, its actions. None: make the
+    purchase; else the actions played instead of it (the think's answer; []: the purchase waits)."""
     acts = [] if thought or short() else think()
     if acts or short():
         return acts
-    return [] if ok is not None and not ok() else None
+    return [] if not ok() else None
 
 
 def next_end(state: Any, gd: Any, pr: Params = DEFAULT) -> int:
@@ -112,20 +111,28 @@ def round_lives(line: dict, state: Any) -> tuple[int, int]:
     return line["opening"]
 
 
+def within(f: tuple, lives: int, me: int, pr: Params = DEFAULT) -> bool:
+    """The life budget of fork ``f`` (a :func:`run` result) from our ``lives``: it loses no lives, or it leaves at
+    least max(``LIFE_FLOOR``, ``LIFE_SHARE`` x ``lives``) lives after :data:`DEFEND_MARGIN` times its loss and no
+    regrow bloon of the round's own waves is alive on our track at its end."""
+    if f[0] == 0:
+        return True
+    if (lives - math.ceil(f[0] * pr.DEFEND_MARGIN) if f[0] < lives else 0) < max(pr.LIFE_FLOOR, pr.LIFE_SHARE * lives):
+        return False
+    b = f[3].state.sides[int(me)].bloons
+    n = int(b.n)
+    return not bool((b.regrow[:n] & b.alive[:n] & ~b.sent[:n]).any())
+
+
 def licensed(state: Any, me: int, gd: Any, acts: Sequence[Any], steps: P.Plan, sold: Any,
-             issued: Sequence[tuple[Any, int]] = (), zero: bool = False, hush: int = -1,
              opening: tuple[int, int] | None = None, pr: Params = DEFAULT) -> bool:
-    """Whether the fork of ``state`` with the economy step's ``acts`` bought now, to the end of the next round
-    (:func:`next_end`), with the plan's defence followed and no economy step played (``run``'s ``money`` False), on
-    while a bloon he sent is on our side, loses no lives to the round's own bloons and its lives lost to his sent
-    bloons are within the round's spare (``plan.past`` from our lives at the round's start, ``opening``:
-    :func:`round_lives`, None: our lives in ``state``); ``zero``: loses no lives."""
-    for x in acts:
-        steps = P.claim(steps, state, me, x, sold)[0]
-    f = run(state, me, gd, ours=acts, steps=steps, sold=sold, ticks=next_end(state, gd, pr), issued=issued,
-            money=False, sent=True, hush=hush, pr=pr)
+    """Whether the fork of ``state`` with the economy purchase ``acts`` made now, to the end of the next round
+    (:func:`next_end`), with the plan's defence followed, on while a bloon he sent is on our side, is within the life
+    budget (:func:`within`) and its lives lost to his sent bloons are within the round's spare (``plan.past`` from
+    our lives at the round's start, ``opening``: :func:`round_lives`, None: our lives in ``state``)."""
+    f = run(state, me, gd, ours=acts, steps=steps, sold=sold, ticks=next_end(state, gd, pr), sent=True, pr=pr)
     lives = int(state.players[int(me)].lives)
-    return f[0] == 0 if zero else f[0] == f[5] and P.past(f[5], lives, (opening or lives_now(state))[int(me)], pr) == 0
+    return within(f, lives, me, pr) and P.past(f[5], lives, (opening or lives_now(state))[int(me)], pr) == 0
 
 
 def owed(issued: Sequence[tuple[Any, int]], ms: Any, me: int, gd: Any, now: int | None = None) -> float:
@@ -144,15 +151,14 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         need: float | None = None,
         lag: int = 0, foe: bool = False,
         steps: P.Plan = P.Plan(), sold: Any = (), ticks: int | None = None,
-        towers: Sequence[str] | None = None, goal: int | None = None, least: int = 0, late: Sequence[Any] = (),
-        sales: bool = True, whole: bool = False, issued: Sequence[tuple[Any, int]] = (), money: bool = True,
+        towers: Sequence[str] | None = None, late: Sequence[Any] = (),
+        sales: bool = True, whole: bool = False, issued: Sequence[tuple[Any, int]] = (),
         answer: Any = None, zero: bool = False, rival: tuple[P.Plan, bool] | None = None, sent: bool = False,
-        hush: int = -1, until_round: int | None = None, line: dict | None = None,
-        opening: tuple[int, int] | None = None, pr: Params = DEFAULT) -> tuple[int, int, int, Any, int | None, int]:
+        until_round: int | None = None, line: dict | None = None,
+        opening: tuple[int, int] | None = None, pr: Params = DEFAULT) -> tuple[int, int, int, Any, None, int]:
     """One fork of ``state``: (lives we lost, lives he lost, ticks it ran: to the death when a side dies, the fork's
-    rollout at its end, the ticks after which every step of ``steps.all`` up to index ``goal`` was done: None, not within
-    ``ticks``; of the lives we lost, those lost to bloons he sent: the engine's counter, ``Rollout.sent_leaked``, the
-    rest were lost to the round's own bloons). With ``goal`` the fork ends once that is reached and ``least`` ticks have run.
+    rollout at its end, None; of the lives we lost, those lost to bloons he sent: the engine's counter,
+    ``Rollout.sent_leaked``, the rest were lost to the round's own bloons).
     ``ours`` / ``his``: actions landing after the enact delay (ours ``start`` ticks later); ``late``: ours, issued at
     the first chunk our cash covers them; ``stream``: player ``by``'s sends and Bloon Boost, from ``start`` plus
     ``lag`` ticks on, each send issued when the queue takes it; ``counter``: the other player's, from
@@ -164,29 +170,24 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     and, with ``towers``, the defence thinking to its last chunk); with ``need`` (the race of a kill) also once he has lost ``need``
     lives or we have lost ours (no margin: a kill's start puts :data:`DEFEND_MARGIN` on the lives returned).
     ``steps`` / ``sold``: our plan and the steps it goes on without, followed as live (``plan.next``, a buy step's
-    spot by ``plan.fit``): a due defence step at once, before any think; an economy step by the one rule
-    (:func:`money_step`): in a fork with no ``towers`` no think runs (a think is forks of its own), so it is the
-    line in which no later think buys, and the step waits only for ``late``. ``towers``: our loadout; given, we
-    defend in the fork as live (on every think the answer of :func:`defend` to what is on our side, played before
-    any economy step; a placement of it closes the plan step it plays, ``plan.claim``) and keep our real lives;
+    spot by ``plan.fit``): a due step at once, before any think; no economy purchase is made in a fork. In a fork
+    with no ``towers`` no think runs (a think is forks of its own). ``towers``: our loadout; given, we
+    defend in the fork as live (on every think the answer of :func:`defend` to what is on our side; a placement of
+    it closes the plan step it plays, ``plan.claim``) and keep our real lives;
     ``sales`` False: no answer that sells is taken. ``issued``: (action, the tick it lands) of ours already issued
     and on their way, submitted after ``ours`` at that tick (now, if it has passed); no plan step is played before
-    the last of them has landed, as live. ``money`` False: no economy step of the plan is played (the position
-    without economy: :func:`defend`'s hold forks). ``answer(rollout, ticks run)``: called after every chunk (the
+    the last of them has landed, as live. ``answer(rollout, ticks run)``: called after every chunk (the
     stream's target buying his defence in a kill's fork, :func:`_answer`). ``zero``: the thinks' :func:`defend`
     holds only when its fork loses no lives. ``rival``: (his plan, his ``zero``): the other player plays it as we
     play ours, with ``towers`` his loadout and his own thinks, every chunk after ours. ``sent``: past ``ticks`` the fork runs on
     while a bloon he sent is on our track, in our queue or on its way to us, to :data:`RUSH_TICKS` at most, and on
-    past our death: the lives we lost count the whole leak (the ticks it ran: to our death). ``hush``: the round in
-    which our last farm sale was made (-1: none); in that round no economy step is played, as live. The fork sets it
-    itself when a sale of ours is in it (``ours``, ``issued`` or a think's answer) and passes it to its thinks (the
-    rival's own, from -1). ``until_round``: the fork ends at the first chunk that starts in that round. ``line``:
-    ``{"dropped": set, "hush": int}``, the state the live player carries between calls, in place of ``sold``,
-    ``hush`` and ``opening``: our plan's dropped steps are that set itself (``plan.next`` adds to it), our ``hush``
-    at the end is written back, and the lives at the round's start are :func:`round_lives` of it at the fork's
+    past our death: the lives we lost count the whole leak (the ticks it ran: to our death). ``until_round``: the
+    fork ends at the first chunk that starts in that round. ``line``: ``{"dropped": set}``, the state the live player
+    carries between calls, in place of ``sold`` and ``opening``: our plan's dropped steps are that set itself
+    (``plan.next`` adds to it), and the lives at the round's start are :func:`round_lives` of it at the fork's
     start (the plan search's games, ``search.Game.fwd``). ``opening``: both players' lives at the start of the
-    round (:func:`round_lives`; None: their lives in ``state``), every think of the fork's (``defend``,
-    ``licensed``) for its whole length, past a round's end too. ``pr``: the parameters, ours and the rival's
+    round (:func:`round_lives`; None: their lives in ``state``), every think of the fork's (``defend``) for its
+    whole length, past a round's end too. ``pr``: the parameters, ours and the rival's
     thinks' (``ticks`` None: ``pr.HOLD_TICKS``)."""
     from bloonsim.constants import SEND_QUEUE_SIZE
     from bloonsim.fast.rollout import Rollout
@@ -211,9 +212,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     t0, theirs0 = int(r.tick), r.sent_leaked(me)
     for a in ours:
         r.submit(me, a, t0 + int(start) + delay(a))
-    hush = hush if line is None else int(line["hush"])
     op = (opening or lives_now(state)) if line is None else round_lives(line, state)
-    hush = P.clock(ms)[0] if any(type(a).__name__ == "SellTower" for a in [*ours, *(a for a, _t in issued)]) else hush
     for a, t in issued:
         r.submit(me, a, max(t0, int(t)))
     for a in his:
@@ -225,19 +224,15 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     hurt, was = 0, lives0[1]  # his losses summed by chunk: a life pickup that cuts his lives to the game's limit is none
     lost, ml, died = 0, lives0[0], None  # ours the same way; died: the ticks to our death
 
-    def player(who: int, steps: P.Plan, sold: Any, wait: int, late: tuple, due: list, zero: bool,
-               hush: int) -> tuple[Any, dict]:
-        """(the chunk's play of player ``who`` as live: his plan and, with ``towers``, his thinks; his state)."""
-        st = dict(steps=steps, sold=sold, wait=wait, late=late, think=0, short=False, hush=hush)
+    def player(who: int, steps: P.Plan, sold: Any, wait: int, late: tuple, due: list, zero: bool) -> Any:
+        """The chunk's play of player ``who`` as live: his plan and, with ``towers``, his thinks."""
+        st = dict(steps=steps, sold=sold, wait=wait, late=late, think=0)
 
         def ponder(ms: Any, now: int) -> list:
             """A think of the defended fork: its answer's actions (the plan's spots fitted first, as live)."""
             st["steps"] = P.fit(st["steps"], ms, who, gd, st["sold"])[0]
             rows: list = []
-            a = defend(ms, who, gd, towers, st["steps"], st["sold"], rows, sales, zero=zero, hush=st["hush"],
-                       opening=op, pr=pr)
-            st["short"] = not held(rows)
-            st["hush"] = P.clock(ms)[0] if a is not None and a.sells else st["hush"]
+            a = defend(ms, who, gd, towers, st["steps"], st["sold"], rows, sales, zero=zero, opening=op, pr=pr)
             st["think"] = now + (pr.THINK_TICKS if a is None else max(map(delay, a.actions), default=DELAY_TICKS) + 6)
             for x in () if a is None else a.actions:
                 st["steps"] = P.claim(st["steps"], ms, who, x, st["sold"])[0]
@@ -251,47 +246,32 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
             if nx is not None and steps.all[nx[0]].kind == "buy":  # a spot a tower of the fork has made illegal
                 st["steps"] = steps = P.fit(steps, ms, who, gd, sold, only=nx[0])[0]
                 nx = nx[0], P.actions(steps.all[nx[0]], ms, who, gd)
-            econ = nx is not None and nx[0] < len(steps.economy)
-            if econ and not money:
-                nx, econ = None, False
-            thought = towers is not None and now >= st["think"] and (nx is None or econ)  # a due defence step first
-            play = ponder(ms, now) if thought else []  # the think's answer comes before any economy step, as live
+            thought = towers is not None and now >= st["think"] and nx is None  # a due step first
+            play = ponder(ms, now) if thought else []
             spare = float(ms.players[who].cash) - owed(due, ms, who, gd, now) + 1e-6  # the cash nothing on its way takes
             if st["late"] and P.cost(st["late"], ms, who, gd) <= spare:
                 for a in st["late"]:
                     r.submit(who, a, now + delay(a))
                 st["late"], st["wait"] = (), now + max(map(delay, st["late"])) + 1
             if not play and nx is not None and now >= st["wait"] and P.cost(nx[1], ms, who, gd) <= spare:
-                hold = money_step(thought or towers is None,
-                                  lambda: st["short"] or bool(st["late"]) or P.clock(ms)[0] == st["hush"],
-                                  lambda: ponder(ms, now),
-                                  None if towers is None else lambda: licensed(
-                                      ms, who, gd, tuple(nx[1]), st["steps"], st["sold"], zero=zero,
-                                      hush=st["hush"], opening=op, pr=pr)) if econ else None
-                play = list(nx[1]) if hold is None else hold
+                play = list(nx[1])
             for a in play:
                 r.submit(who, a, now + delay(a))
             if play:
                 st["wait"] = now + max(map(delay, play)) + 1
 
-        return act, st
+        return act
 
-    ours_act, mine = player(me, steps, set(sold) if line is None else line["dropped"],
-                            max((int(t) + 1 for _a, t in issued), default=0), tuple(late),
-                            [(a, t0 + int(start) + delay(a)) for a in ours] + list(issued), zero, hush)  # (due: not the plan's cash)
-    acts = [ours_act] + ([] if rival is None else [player(him, rival[0], set(), 0, (), [], rival[1], -1)[0]])
-    at = None
+    acts = [player(me, steps, set(sold) if line is None else line["dropped"],
+                   max((int(t) + 1 for _a, t in issued), default=0), tuple(late),
+                   [(a, t0 + int(start) + delay(a)) for a in ours] + list(issued), zero)]  # (due: not the plan's cash)
+    acts += [] if rival is None else [player(him, rival[0], set(), 0, (), [], rival[1])]
 
     while int(r.tick) < t0 + (max(int(ticks), pr.RUSH_TICKS) if sent else int(ticks)) and not r.over \
             and (until_round is None or int(r.round) < until_round):
         now = int(r.tick)
         # with no think in the fork nothing reads the bloons of the chunk's state
         ms = r.state if towers is not None else r.light_state
-        if goal is not None:
-            if at is None and all(P.done(mine["steps"], j, ms, me, mine["sold"]) for j in range(goal + 1)):
-                at = now - t0
-            if at is not None and now - t0 >= least:
-                break
         for act in acts:
             act(ms, now)
         out = bool(flows) and not any(q for _s, q, _t in flows)  # the streams were out before this chunk
@@ -320,9 +300,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
         died = died if died is not None or lost < real else int(r.tick) - t0
         if need is not None and (hurt >= need or lost >= real):
             break
-    if line is not None:
-        line["hush"] = mine["hush"]
-    return lost, hurt, int(r.tick) - t0 if died is None else died, r, at, min(lost, r.sent_leaked(me) - theirs0)
+    return lost, hurt, int(r.tick) - t0 if died is None else died, r, None, min(lost, r.sent_leaked(me) - theirs0)
 
 
 def _gone(r: Any, s: int) -> bool:
@@ -449,7 +427,7 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
     cash = float(ms.players[side].cash) - float(spent)
     acts: list = []
     more: dict[tuple[int, int], int] = {}  # the tiers the prefix adds to a tower path
-    for i in P.open_steps(steps, ms, side, sold, defence=True):
+    for i in P.open_steps(steps, ms, side, sold):
         s, p = steps.all[i], int(steps.all[i].path or 0)
         t = P.tower_at(ms, side, s.tower, s.spot)
         if s.kind == "upgrade" and (t is None or tuple(t.upgrade_seq).count(p) + more.get((int(t.id), p), 0)
@@ -475,11 +453,10 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
 
     # the plan's open buy steps whose spot is legal now (``plan.fit``'s view): a new tower leaves them legal
     keep = [(j, str(steps.all[j].tower), steps.all[j].spot) for j in P.open_steps(steps, ms, side, sold)
-            + P.open_steps(steps, ms, side, sold, defence=True)
             if steps.all[j].kind == "buy" and legal(sd, gd, str(steps.all[j].tower), *steps.all[j].spot)]
     for typ in dict.fromkeys(towers):
         if typ in gd.towers and typ not in ECO_TOWERS and typ not in MANUAL_AIM_TOWERS:
-            mine = next((j for j, t, _s in keep if t == typ and j >= len(steps.economy)), None)  # it claims that one
+            mine = next((j for j, t, _s in keep if t == typ), None)  # it claims that one
             for xy in _spots(ms, side, gd, towers, typ, [(t, s) for j, t, s in keep if j != mine], pr):
                 buys.append((4, f"new {P.NAMES.get(typ, typ)} at {xy[0]:.0f},{xy[1]:.0f}",
                              (PlaceTower(typ, xy[0], xy[1]),)))
@@ -534,30 +511,30 @@ def _resort(a: Answer) -> tuple:
 
 
 def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[P.Step], sold: Any, rows: list,
-           sales: bool = True, pending: Sequence[tuple[Any, int]] = (), zero: bool = False, hush: int = -1,
+           sales: bool = True, pending: Sequence[tuple[Any, int]] = (), zero: bool = False,
            memo: dict | None = None, deadline: float | None = None,
            opening: tuple[int, int] | None = None, hold: int | None = None, pr: Params = DEFAULT) -> Answer | None:
     """Fork the position :data:`HOLD_TICKS` (``hold``: that many ticks) ahead, and on until every bloon he sent is popped or leaked (``run``'s
-    ``sent``), with the plan's defence followed and no economy step played (the position without economy,
-    ``run``'s ``money``). A fork's lost lives are split by origin (``run``: those lost to bloons he sent, the rest
-    to the round's own bloons). A line holds when it loses no more lives to the round's own bloons than the fewest
-    any line the cash buys now loses (the fork with no answer and each answer the cash pays, forked before any is
-    weighed when the fork with no answer loses any) and the lives it loses to his bloons take at most what is left
+    ``sent``), with the plan's defence followed and no economy purchase made. A fork's lost lives are split by
+    origin (``run``: those lost to bloons he sent, the rest to the round's own bloons). A line holds when it is
+    within the life budget (:func:`within`), loses no more lives to the round's own bloons than the fewest any line
+    the cash buys now loses (the fork with no answer and each answer the cash pays, forked before any is weighed
+    when the fork with no answer loses any) and the lives it loses to his bloons take at most what is left
     of the round's spare (``plan.past``: the lives above our lives at the round's start, ``opening``'s
     (:func:`round_lives`; None: our lives in ``state``), less ``plan.spare`` of them), counting
-    :data:`DEFEND_MARGIN` times those lives; a line that loses lives and ends below ``plan.HALF_LIVES`` after the
-    margin never holds; ``zero``: only when the fork loses no lives (the plan search's test opponent). Fork ends are ordered by ``plan.score`` of
+    :data:`DEFEND_MARGIN` times those lives; ``zero``: only when the fork loses no lives (the plan search's test
+    opponent). Fork ends are ordered by ``plan.score`` of
     the lives left after that margin (from the think's lives) and the economy. When it does not hold, the plan's open defence steps the cash covers (:func:`answers`
     group 0: one, then it and the next, ...) are forked first, each as the base fork with them bought now; the
     first that holds is taken. Else fork every other answer the cash pays in their order (upgrades of standing
     towers, then new towers, each cheapest first; every fork with the plan step a placement plays closed by it,
     ``plan.claim``), of each resort (:func:`_resort`) until :data:`HOLD_N` of it hold; once one holds, no power and
     no purchase the cash does not pay is tried. When none of the answers the cash pays holds, each purchase the cash does not pay is forked as
-    bought from cash as soon as the cash covers it (``late``, no money step of the plan played before it), in
+    bought from cash as soon as the cash covers it (``late``), in
     the answers' order, until one holds: that one is the waiting fork (the purchase a think buys once the cash
     is there); when none holds, the one that loses fewest lives (its row's ``keep``: it loses fewer than the fork
     with no answer). An answer that does not hold is bought only if its fork ends better than the waiting one.
-    While a think finds the position not holding, no economy step is played (:func:`money_step`). A power (Red Hot
+    While a think finds the position not holding, no economy purchase is made (:func:`money_step`). A power (Red Hot
     Spikes, Tower Boost), then the answers paid by farm sales, are forked only when no answer the cash pays holds,
     the waiting fork does not hold and the best line without them (the fewest lives lost of the fork with no
     answer, the cash answers and the waiting forks of this think) ends below ``plan.HALF_LIVES`` counting the margin;
@@ -565,15 +542,9 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     budget, ``plan.past``). The answers paid by farm sales also only while each power's fork ends below half too.
     A power or a sale whose fork ends at or above half counting the margin is good enough (:data:`HOLD_N` of them
     per resort are forked): when no cash answer holds, the good-enough one whose fork ends with the most economy
-    (``economy_of``) is taken, the earlier in the order on a tie. Cash answers that hold are forked on with the plan
-    played after the answer as the bot plays it (``plan.next``) until every open plan step up to the checkpoint is
-    done: the next :data:`GOAL_N` open economy steps. A fork runs at least to the next round's end
-    and at most to the end of the round after it. The answer returned is the one with fewest lives past the hold bar (``plan.past``), then
-    the one that reaches the checkpoint soonest; of those that do not reach it, the one with most checkpoint steps
-    done, then most cash; dead is last (the least leaked, the forks run on past the death, then the longest
-    survival; ``plan.score`` too); the earlier in the order on a tie. With no open plan
-    step (no plan: the search's test rush) they are compared by ``plan.score`` at the next round's end. When nothing
-    holds and nothing is good enough: the one whose fork ends best by ``plan.score`` of doing nothing, each answer forked (a purchase the
+    (``economy_of``) is taken, the earlier in the order on a tie. Of several cash answers that hold, the one whose
+    fork to the next round's end ends best by ``plan.score`` is returned, the earlier in the order on a tie. When
+    nothing holds and nothing is good enough: the one whose fork ends best by ``plan.score`` of doing nothing, each answer forked (a purchase the
     cash pays; below half, a power and a sale) and the waiting fork (nothing bought now); a power among
     them only when the best of the others ends below half after the margin and the power's fork ends at or above
     half or loses fewer lives. An
@@ -581,8 +552,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     the position holds, or no answer helps. An answer is bought at the think that finds it. Every fork is a row of
     ``rows`` (the overlay's list). ``sales`` False: the answers paid by farm sales are not tried. ``pending``:
     (action, the tick it lands) of ours issued and not yet resolved, in every fork as issued (``run``'s
-    ``issued``); an answer's action equal to one of them is not in its fork again. ``hush``: the round of our last
-    farm sale (:func:`run`): the checkpoint forks follow it.
+    ``issued``); an answer's action equal to one of them is not in its fork again.
 
     ``deadline`` (live: a ``time.perf_counter`` value; None: every fork runs): once it has passed, no fork after
     the one with no answer is started, and the answer is chosen among the forks run; when it cut the forks of the
@@ -592,17 +562,13 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     ``memo``'s index of that stage, where the deadline last cut it (wrapping); ``memo`` (the caller's, kept from
     think to think) is emptied when the fork with no answer holds or its lives lost move by more than 2 from those
     of the think that filled it, and when an answer is returned, except the one returned when the deadline cut the
-    cash answers of the natural bar (that stage resumes where it was cut). ``pr``: the parameters (every named number above
-    is its field)."""
-    from bloonsim.economy.ledger import round_ticks
-
+    cash answers of the natural bar (that stage resumes where it was cut). ``pr``: the parameters (every named
+    number above is its field)."""
     lives, start = int(state.players[int(me)].lives), (opening or lives_now(state))[int(me)]  # start: the round's
     after = lambda lost: lives - math.ceil(lost * pr.DEFEND_MARGIN) if lost < lives else 0  # noqa: E731
-    nat0 = 0  # the fewest lives lost to the round's own bloons by a line the cash buys now (set below)
-    # lost: the fork's lives lost, th: those lost to his sent bloons
-    # a line that loses lives and ends below half after the margin never holds
-    holds = lambda lost, th: lost == 0 if zero else (lost == 0 or after(lost) >= pr.HALF_LIVES) \
-        and lost - th <= nat0 and P.past(th, lives, start, pr) == 0  # noqa: E731
+    # f: a ``run`` result (f[0] the lives lost, f[5] those lost to his sent bloons)
+    holds = lambda f: f[0] == 0 if zero else within(f, lives, me, pr) and f[0] - f[5] <= nat0 \
+        and P.past(f[5], lives, start, pr) == 0  # noqa: E731
     # the order of fork ends: ``plan.score`` of the lives left after the margin, from the round's start lives, and
     # the economy; dead, of the lives the fork's leak takes past zero, then the ticks to the death
     rank = lambda lost, r, n: P.score(economy_of(r.state, me, gd, pr) if after(lost) > 0 else 0.0,  # noqa: E731
@@ -636,22 +602,23 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         k = memo.get(key, 0) % len(xs) if xs else 0
         return [(key, (k + i) % len(xs), xs[(k + i) % len(xs)]) for i in range(len(xs))]
 
-    def fork(ours: Sequence[Any] = (), ticks: int | None = None) -> tuple[int, tuple, int, float, bool, int]:
+    def fork(ours: Sequence[Any] = (), ticks: int | None = None) -> tuple[int, tuple, int, float, bool, int, tuple]:
         """(the lives left if the real game leaks ``DEFEND_MARGIN`` times the fork's, the rank of that end,
         the lives the fork lost, the economy) at the fork's end, whether the engine refused one of ``ours``
-        (they are our first submissions in the fork: the lowest seqs), and the lives lost to his sent bloons."""
+        (they are our first submissions in the fork: the lowest seqs), the lives lost to his sent bloons, and
+        the ``run`` result (``holds`` of it is read once ``nat0`` is set)."""
         n0, ours = len(state.action_results), new(ours)
-        lost, _his, n, r, _at, th = run(state, me, gd, ours=ours, steps=own(ours), sold=sold,
-                                        ticks=hold if ticks is None else ticks, issued=pending, money=False,
-                                        sent=True, pr=pr)
+        f = run(state, me, gd, ours=ours, steps=own(ours), sold=sold, ticks=hold if ticks is None else ticks,
+                issued=pending, sent=True, pr=pr)
+        lost, _his, n, r, _at, th = f
         left = after(lost)
         eco = economy_of(r.state, me, gd, pr) if left > 0 else 0.0
         res = sorted((x for x in r.state.action_results[n0:] if int(x.player) == int(me)), key=lambda x: int(x.seq))
-        return left, rank(lost, r, n), lost, eco, any(not x.accepted for x in res[:len(ours)]), th
+        return left, rank(lost, r, n), lost, eco, any(not x.accepted for x in res[:len(ours)]), th, f
 
     def row(kind: str, label: str, f: tuple, state: str | None = None, **kv: Any) -> None:
         rows.append({"kind": kind, "what": label, "lost": f[2], "his": f[5],
-                     "state": state or ("holds" if holds(f[2], f[5]) else "does not hold"), **kv})
+                     "state": state or ("holds" if holds(f[6]) else "does not hold"), **kv})
 
     from bloonsim.league.game import BOT_POWERS
 
@@ -661,7 +628,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     base = fork()
     if abs(base[2] - memo.get("lost", base[2])) > 2:
         memo.clear()
-    nat0 = base[2] - base[5]
+    nat0 = base[2] - base[5]  # the fewest lives lost to the round's own bloons by a line the cash buys now
     forked: dict[int, tuple] = {}  # id of an answer the cash pays -> its fork, when forked for ``nat0``
     cash = [a for a in todo if a.group not in (2, 3) and not (a.sells or a.short)]
     if not zero and nat0 > 0:
@@ -672,7 +639,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             nat0 = nat0 if f[4] else min(nat0, f[2] - f[5])
     row("attack", "what is on our side", base, "does not hold: the deadline cut the cash answers' forks"
         if "nat" in cut else None)
-    if holds(base[2], base[5]) and "nat" not in cut:
+    if holds(base[6]) and "nat" not in cut:
         memo.clear()
         return None
     memo.setdefault("lost", base[2])
@@ -701,7 +668,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             row("answer", a.label, f, "refused by the engine in the fork", cost=a.cost)
             continue
         row("answer", a.label, f, cost=a.cost, sells=[])
-        if holds(f[2], f[5]):
+        if holds(f[6]):
             rows.append({"kind": "answer", "what": a.label, "state": "taken"})
             memo.clear()
             return a
@@ -721,20 +688,21 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
                 if late(wkey, j):
                     break
                 buy = new(x for x in b.actions if type(x).__name__ != "SellTower")
-                waits.append((run(state, me, gd, late=buy, steps=own(buy), sold=sold, issued=pending, money=False,
+                waits.append((run(state, me, gd, late=buy, steps=own(buy), sold=sold, issued=pending,
                                   sent=True, ticks=hold, pr=pr), b))
-                if holds(waits[-1][0][0], waits[-1][0][5]):  # the first in the order that holds: the one a think buys
+                if holds(waits[-1][0]):  # the first in the order that holds: the one a think buys
                     break
             if waits:
-                (lost, _his, n, r, _at, th), b = waits[-1] if holds(waits[-1][0][0], waits[-1][0][5]) else \
+                w0, b = waits[-1] if holds(waits[-1][0]) else \
                     min(waits, key=lambda x: x[0][0])  # none holds: the one that leaks least
-                waited, least = holds(lost, th), min(least, lost)
+                lost, _his, n, r, _at, th = w0
+                waited, least = holds(w0), min(least, lost)
             deep = after(least) < pr.HALF_LIVES and not waited  # a power, then a farm sale, only below half
             if waits:
                 w = rank(lost, r, n)
                 if w > best[0]:  # waiting ends better than the answers the cash pays now
                     best = (w, None, lost)
-                row("answer", "wait for the cash, then " + b.label, (after(lost), 0.0, lost, 0.0, False, th),
+                row("answer", "wait for the cash, then " + b.label, (after(lost), 0.0, lost, 0.0, False, th, w0),
                     "below half: powers and farm sales are tried" if deep else "nothing is sold", cost=b.cost,
                     keep=lost < base[2])
         if (power or a.sells) and not (deep and (sales or power)):
@@ -751,7 +719,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         if f[4]:  # never weighed as if it had been made
             row("answer", a.label, f, "refused by the engine in the fork", cost=a.cost, sells=list(a.sells))
             continue
-        ok = holds(f[2], f[5])
+        ok = holds(f[6])
         row("answer", a.label, f, cost=a.cost, sells=list(a.sells))
         if not a.sells:
             least = min(least, f[2])
@@ -769,30 +737,14 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         best = bestp
     pick = held[0] if held else max(good, key=lambda x: x[0])[1] if good else best[1]
     if len(held) > 1:
-        rnd, far = P.clock(state)[0], next_end(state, gd, pr)
-        todo = P.open_steps(steps, state, me, sold)
-        goal = todo[:pr.GOAL_N][-1] if todo else None
-        ends = []
+        far, ends = next_end(state, gd, pr), []
         for a in held:
             if late("far", 0):  # the deadline: the holders forked so far are compared (none: the first)
                 break
-            if goal is None:
-                f = fork(a.actions, far)
-                ends.append((f[1],))
-                said = f"at the next round's end: economy {f[3]:,.0f}, lives {f[0]}"
-            else:
-                lost, _his, n, r, at, th = run(state, me, gd, ours=new(a.actions), steps=own(a.actions), sold=sold,
-                                               goal=goal, least=far, ticks=far + round_ticks(gd, max(1, rnd) + 2),
-                                               issued=pending, sent=True, hush=hush, pr=pr)
-                f = (after(lost), 0.0, lost, 0.0, False, th)
-                k = sum(P.done(steps, i, r.state, me, sold) for i in todo if i <= goal)
-                cash = float(r.state.players[int(me)].cash)
-                ends.append((0, -lost, n) if f[0] <= 0 else
-                            (1, -P.past(th, lives, start, pr), at is not None, -(at or 0), k, cash))
-                said = "dead" if f[0] <= 0 else f"lives {f[0]}, " + (
-                    f"back on the plan after {at} ticks" if at is not None else
-                    f"not back on the plan in {n} ticks ({k} of {sum(i <= goal for i in todo)} steps, cash {cash:,.0f})")
-            row("answer", a.label, f, said, cost=a.cost, sells=list(a.sells))
+            f = fork(a.actions, far)
+            ends.append(f[1])
+            row("answer", a.label, f, f"at the next round's end: economy {f[3]:,.0f}, lives {f[0]}", cost=a.cost,
+                sells=list(a.sells))
         pick = held[max(range(len(ends)), key=lambda i: (ends[i], -i))] if ends else held[0]
     if pick is not None:
         rows.append({"kind": "answer", "what": pick.label, "state": "taken"})
@@ -952,14 +904,15 @@ def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int
     him = 1 - int(me)
     n, cs = _threats(state, me, gd, until, pr)
     key = (id(state), int(state.tick), int(me), pr, tuple(repr(a) for a in sales), n)
-    if key not in _COUNTER:  # once a think, a funding level and a payout count: every candidate there reuses it
-        if any(k[:4] != key[:4] for k in _COUNTER):
+    hit = _COUNTER.get(key)  # (the live decider and its kill job's thread both read it: no lookup after a fork)
+    if hit is None:  # once a think, a funding level and a payout count: every candidate there reuses it
+        if any(k[:4] != key[:4] for k in list(_COUNTER)):
             _COUNTER.clear()
         farms = _sold(_farm_sales(state, him, gd))
-        _COUNTER[key] = max(((c[0], c[3]) for c in cs), default=("", []),
-                            key=lambda c: run(state, me, gd, ours=sales, his=farms, stream=c[1], by=him,
-                                              ticks=pr.RUSH_TICKS, pr=pr)[0])
-    return _COUNTER[key]
+        hit = _COUNTER[key] = max(((c[0], c[3]) for c in cs), default=("", []),
+                                  key=lambda c: run(state, me, gd, ours=sales, his=farms, stream=c[1], by=him,
+                                                    ticks=pr.RUSH_TICKS, pr=pr)[0])
+    return hit
 
 
 def _threats(state: Any, me: int, gd: Any, until: int, pr: Params = DEFAULT) -> tuple[int, list]:
@@ -985,6 +938,47 @@ def _sold(farms: Sequence[tuple[int, float, str]]) -> tuple:
 
 #: :func:`_counter`'s results of the think under way
 _COUNTER: dict[tuple, tuple[str, list]] = {}
+
+
+def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, sold: Any,
+            opening: tuple[int, int] | None = None, pr: Params = DEFAULT) -> float:
+    """The cash we keep now against his worst rush (``PlanPlayer._defense_reserve``): the stream of :func:`_counter`
+    (his cash now, and with his farms sold now) sent at our board as it stands (his farms sold in the fork). 0 when
+    he can pay none, when the fork holds (the life budget, :func:`within`, and ``plan.past`` of the lives lost to
+    his bloons), or when it holds with Tower Boost used as soon as a bloon he sent is on our track; else of our
+    purchases (:func:`answers` without powers, cheapest first, each forked with its cost in our cash) the first
+    whose fork holds, its cost less what all our farms sell for (at least 0); none holds: the cost of the one whose
+    fork loses fewest lives."""
+    from bloonsim.league.game import BOT_POWERS
+    from bloonsim.match.snapshot import clone_state
+
+    me, him = int(me), 1 - int(me)
+    w = _counter(state, me, gd, (), 0, pr)[1]
+    if not w:
+        return 0.0
+    lives, start, his = int(state.players[me].lives), (opening or lives_now(state))[me], _sold(_farm_sales(state, him, gd))
+
+    def fork(ms: Any, ours: Sequence[Any] = (), answer: Any = None) -> tuple[bool, int]:
+        f = run(ms, me, gd, ours=ours, his=his, stream=w, by=him, sent=True, ticks=pr.RUSH_TICKS, answer=answer, pr=pr)
+        return within(f, lives, me, pr) and P.past(f[5], lives, start, pr) == 0, f[0]
+
+    def boost(r: Any, _n: int) -> None:
+        if r.sent_alive(me):
+            for a in powers(r.state, me, gd, BOT_POWERS):
+                if a.group == 3:
+                    r.submit(me, a.actions[0])
+
+    if fork(state)[0] or (any(a.group == 3 for a in powers(state, me, gd, BOT_POWERS)) and fork(state, (), boost)[0]):
+        return 0.0
+    farms, least = sum(v for _i, v, _w in _farm_sales(state, me, gd)), (math.inf, 0.0)
+    for a in sorted(answers(state, me, gd, towers, steps, sold, (), 0.0, pr), key=lambda a: a.cost):
+        ms = clone_state(state)
+        ms.players[me].cash = max(float(ms.players[me].cash), a.cost)
+        ok, lost = fork(ms, tuple(x for x in a.actions if type(x).__name__ != "SellTower"))
+        if ok:
+            return max(0.0, a.cost - farms)
+        least = min(least, (lost, a.cost))
+    return least[1]
 
 
 def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, seen: dict, offset: int = 0,
@@ -1294,5 +1288,5 @@ def row_words(r: dict) -> str:
 
 
 __all__ = ["Answer", "HOLD_N", "HOLD_TICKS", "KILL_AHEAD", "KILL_MARGIN", "RUSH_N", "RUSH_TICKS", "answers",
-           "bananas", "defend", "economy_of", "funds", "held", "kill", "money_step", "row_words",
-           "run", "rushes"]
+           "bananas", "defend", "economy_of", "funds", "held", "kill", "licensed", "money_step", "reserve", "row_words",
+           "run", "rushes", "within"]

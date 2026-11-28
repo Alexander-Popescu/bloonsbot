@@ -13,8 +13,8 @@ of a tower not standing, is skipped and counted in ``stats()["skipped"]``):
 * ``{"round": R, "place": T}``: tower T at its first free book spot, else its best free coverage spot within its
   range on our side (``maps_ai.placement.placement_candidates``; one under the HUD, ``placement.under_hud``, is moved
   to the nearest legal spot outside it, ``nearest_legal``), else the legal spot outside the HUD nearest its best
-  measured spot (``measured_spots``), else nearest the field's centre; an eco tower (a farm) at the legal spot nearest the map
-  plan's n-th spot of its type (``plan.load``; n: the towers of the type standing, the last spot once they are used;
+  measured spot (``measured_spots``), else nearest the field's centre; an eco tower (a farm) at the legal spot nearest the
+  side's n-th farm spot (``map_spots.spots``; n: the towers of the type standing, the last spot once they are used;
   no such spot: nearest the field's centre); with ``"spot": [x, y]`` at the legal spot nearest it
   (``nearest_legal``). T may be a list: its
   first tower of the loadout with a legal spot; ``"lottery"``: the spec's ``lottery_tower`` (the fourth tower
@@ -88,7 +88,7 @@ class ScriptPlayer:
         self.skipped = 0  # build items skipped (no legal spot, no such tower)
         self.scheduled = self.sent = self.late = 0  # the sends items' sends: scheduled, out, the latest delay (ticks)
         self.line: dict[str, Any] = {}  # react.round_lives' record of the round's start lives
-        self.thought, self.think_round, self.answers, self.hush = -(10 ** 9), -1, 0, -1
+        self.thought, self.think_round, self.answers = -(10 ** 9), -1, 0
 
     def stats(self) -> dict[str, Any]:
         return {"build_done": self.i, "build_planned": len(self.spec.get("build") or ()), "skipped": self.skipped,
@@ -113,12 +113,10 @@ class ScriptPlayer:
         self.thought, self.think_round = tick, rnd
         towers = tuple(t for t in st.players[me].loadout.towers if t not in MANUAL_AIM_TOWERS)
         pend = [(a, tick + R.delay(a)) for a in self.flight]
-        a = R.defend(st, me, self.gd, towers, P.Plan(), set(), [], pending=pend, hush=self.hush,
-                     opening=R.round_lives(self.line, st))
+        a = R.defend(st, me, self.gd, towers, P.Plan(), set(), [], pending=pend, opening=R.round_lives(self.line, st))
         if a is None:
             return []
         self.answers += 1
-        self.hush = rnd if a.sells else self.hush
         self.notes.append(f"r{rnd} defend: {a.label}")
         return list(a.actions)
 
@@ -243,14 +241,14 @@ class ScriptPlayer:
 def place_action(st: Any, gd: Any, me: int, t: str, spot: Any = None) -> Any:
     """A ``build`` item's ``place`` of tower ``t`` (module docstring) as a ``PlaceTower``; None: no legal spot."""
     from bloonsim import constants as C
-    from bloonsim.decision_core import plan as P
+    from bloonsim.decision_core.map_spots import spots as map_spots
     from bloonsim.economy.sells import ECO_TOWERS
     from bloonsim.maps_ai.placement import measured_spots, nearest_legal, placement_candidates, under_hud
     from bloonsim.match.actions import PlaceTower
 
     sd = st.sides[me]
-    if spot is None and t in ECO_TOWERS:  # the map plan's spots of the type, the next not yet used
-        spots = [s.spot for s in P.load(str(sd.map_name), str(sd.map_side)).all if s.kind == "buy" and s.tower == t]
+    if spot is None and t in ECO_TOWERS:  # the side's farm spots, the next not yet used
+        spots = list(map_spots(gd, sd).farms)
         n = sum(x.type_name == t for x in sd.towers.values())
         spot = spots[min(n, len(spots) - 1)] if spots else None
     if spot is None:
