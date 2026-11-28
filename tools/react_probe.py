@@ -112,16 +112,18 @@ def kill_probe(trace: str, ticks: list[int], take: dict | None = None, only: str
             out = fn(*a)
             return out, f"{time.perf_counter() - t0:.2f} s, {R.FORKS[0] - f0} forks"
 
-        def damage(s, stream, sales, pend):  # noqa: ANN001, ANN202 - his lives lost: no answer, his answer
-            return {k: R.run(s, me, gd, ours=sales, stream=stream, by=me, ticks=pr.RUSH_TICKS, foe=True,
-                             issued=pend, answer=ans, pr=pr)[1]
-                    for k, ans in (("none", None), ("his answer", R._answer(1 - me, gd, his_towers, R.DELAY_TICKS, pr)[0]))}
+        def damage(s, stream, sales, pend):  # noqa: ANN001, ANN202 - his lives lost (no answer, his answer): the kill's fork
+            buy, words = R._answer(1 - me, gd, his_towers, pr.KILL_LAG + R.DELAY_TICKS, pr)
+            out = {k: R.run(s, me, gd, ours=sales, stream=stream, by=me, lag=pr.KILL_LAG, foe=True,
+                            ticks=pr.KILL_LAG + pr.RUSH_TICKS, issued=pend, answer=ans, pr=pr)[1]
+                   for k, ans in (("none", None), ("his answer", buy))}
+            return f"{out}, he answers with {' + '.join(words)[:300]}"
 
         sales, stream = list(k[0]), list(k[1])
         holds0, h0 = timed(R.kill_holds, st, me, gd, his_towers, sales, stream, off, pr)
         print(f"  start: {len(stream)} actions, {len(sales)} sales; kill_holds {holds0} ({h0}); the stream from now: "
               f"he loses {damage(st, stream, sales, ())} of {his0} (need {his0 * pr.KILL_MARGIN:.0f})")
-        me_ = SimpleNamespace(_stream=list(stream), _sales=list(sales), gd=gd, _kill_sent=set())
+        me_ = SimpleNamespace(_stream=list(stream), _sales=list(sales), gd=gd, _kill_sent=set(), _pending=[])
         acts = PlanPlayer._send(me_, st, me)
         t1 = tick + max(map(R.delay, acts)) + 6
         print(f"  sent at t{tick}: {[repr(a)[:60] for a in acts]}; left {len(me_._stream)} actions, "
