@@ -920,12 +920,19 @@ def derive_actions(frames: Iterable[Frame], names: Names | Any, gd: "GameData | 
     if msg_scan is not None:
         msgs = msg_scan.result()
         for t, r, _how, thr in msgs:
+            # a tower first listed in frame t with a reseed value and no draw was placed before the message in that
+            # tick: the reseed walked it, so the message is the tick's last input (player 1, added after the frame
+            # inputs); else player 0
+            prv = msg_scan.rngs.get(t - 1)
+            old = {(k[0], k[2]) for k in prv or ()}
+            p = 1 if prv is not None and any((k[0], k[2]) not in old and msg_scan.table.get(v, (0, -1))[1] == 0
+                                             for k, v in msg_scan.rngs.get(t, {}).items()) else 0
             if guest:
                 # [client] the guest adds the message's timer (its recorded threshold) and reseeds; its rounds start
                 # when those timers fire (no HostStartRound)
-                add(t, 0, A.HostRoundScheduled(r, thr))
+                add(t, p, A.HostRoundScheduled(r, thr))
             else:
-                add(t, 0, A.HostRoundScheduled(r))
+                add(t, p, A.HostRoundScheduled(r))
         n_dropped = sum(1 for m in msgs if m[2] == "reseed")
         who = "guest client" if guest else "spectator"
         notes.append(f"{who}: {len(msgs)} SHostStartingARound arrivals (tower reseeds"
