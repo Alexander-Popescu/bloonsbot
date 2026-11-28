@@ -616,15 +616,17 @@ class PlanPlayer:
         economy purchase (``react.money_step``: after a think that bought nothing and found the position holding;
         ``react.licensed``: its fork within the life budget). A refusal of ``licensed`` is not asked again while
         what the think depends on (:meth:`_key`), our lives and the purchase's first action are the same. The
-        readiness purchase (``react.reserve``'s second term), while there is one, in its place, now, paid by our cash
-        and the fewest farm sales that cover it (``react._paid``; none: it waits), by ``money_step`` alone and in the
-        round of a sale too (it is defence: no ``licensed`` fork); bought again on each think until the readiness
-        check holds."""
+        readiness purchase (``react.reserve``'s second term, the promote) in its place while our cash pays it now or
+        within two payouts of our income (the farm step's hold): bought from cash, by ``money_step`` alone and in the
+        round of a sale too (it is defence: no ``licensed`` fork); further off, the economy goes on."""
         promote = self._defense_reserve(st, me)[1]
+        cash, income = float(st.players[me].cash), float(st.players[me].income)
+        if promote is not None and promote[1] > cash + 2 * income + 1e-6:
+            promote = None
         if promote is not None:
             self.economy_words = f"readiness purchase {promote[0][0]} ${promote[1]:,.0f}"
-            paid = R._paid("", promote[0], promote[1], float(st.players[me].cash), R._farm_sales(st, me, self.gd))
-        acts = self._choose_eco_action(st, me) if promote is None else () if paid.short else paid.actions
+        acts = self._choose_eco_action(st, me) if promote is None else \
+            promote[0] if promote[1] <= cash + 1e-6 else ()
         if not acts:
             return []
         key = (self._key(st, me), int(st.players[me].lives), repr(acts[0]))
@@ -730,13 +732,16 @@ class PlanPlayer:
     def _defense_reserve(self, st: Any, me: int) -> tuple[float, tuple | None]:
         """(the cash kept for defence, the readiness purchase or None) (``react.reserve``), once a call; its answers
         and forks are kept (its ``memo``) while our towers and tiers, the plan steps dropped, whether a camo bloon is
-        on our side (``react.answers``' camo tiers), the round and his towers are the same."""
+        on our side (``react.answers``' camo tiers), the round and his farms are the same; a new memo keeps the last
+        reserve found (without its promote) until the check has run on the new board."""
         from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
 
         key = (tuple((i, t.type_name, tuple(t.upgrade_seq)) for i, t in sorted(st.sides[me].towers.items())),
-               len(self.dropped), R._camo(st.sides[me]), P.clock(st)[0], R._sold_all(st, 1 - me, self.gd))
+               len(self.dropped), R._camo(st.sides[me]), P.clock(st)[0],
+               tuple(i for i, _v, _w in R._farm_sales(st, 1 - me, self.gd)))
         if self._reserve is None or self._reserve[0] != key:
-            self._reserve = (key, {})
+            last = (0.0, None) if self._reserve is None else self._reserve[1].get("last", (0.0, None))
+            self._reserve = (key, {"last": (last[0], None)})
         memo = self._reserve[1]
         if memo.get("at") != (self._at, id(st)):
             towers = tuple(t for t in self.cfg.towers if t not in MANUAL_AIM_TOWERS)

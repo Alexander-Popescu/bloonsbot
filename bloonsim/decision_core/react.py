@@ -1120,11 +1120,11 @@ def _race(state: Any, me: int, gd: Any, stream: Sequence[Any], need: float, lag:
 
 def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int = 0,
              pr: Params = DEFAULT) -> tuple[str, list]:
-    """(words, the stream) of the send his money pays (:func:`_threats`: for his cash now and for it with every
-    tower of his sold now and his income times the payouts in the next ``until`` ticks) that takes most lives from
-    our board after ``sales``; ("", []) with none. A fork a candidate (his towers sold now, each send as his cash and
-    its unlock round allow, to ``until`` plus :data:`RUSH_TICKS`). Kept in :data:`_COUNTER` per (state, tick, our
-    side, ``pr``, ``sales``, payouts): the entries of one think."""
+    """(words, the stream) of the send his money pays (:func:`_threats`: for his cash now and for it with
+    ``KILL_FARM_SHARE`` of his farms' sale and his income times the payouts in the next ``until`` ticks) that takes
+    most lives from our board after ``sales``; ("", []) with none. A fork a candidate (his farms sold now, each send
+    as his cash and its unlock round allow, to ``until`` plus :data:`RUSH_TICKS`). Kept in :data:`_COUNTER` per
+    (state, tick, our side, ``pr``, ``sales``, payouts): the entries of one think."""
     him = 1 - int(me)
     n, cs = _threats(state, me, gd, until, pr)
     key = (id(state), int(state.tick), int(me), pr, tuple(repr(a) for a in sales), n)
@@ -1132,7 +1132,7 @@ def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int
     if hit is None:  # once a think, a funding level and a payout count: every candidate there reuses it
         if any(k[:4] != key[:4] for k in list(_COUNTER)):
             _COUNTER.clear()
-        his = _sold_all(state, him, gd)
+        his = _sold(_farm_sales(state, him, gd))
         hit = _COUNTER[key] = max(((c[0], c[3]) for c in cs), default=("", []), key=lambda c: run(
             state, me, gd, ours=sales, his=his, stream=c[1], by=him, ticks=until + pr.RUSH_TICKS, pr=pr)[0])
     return hit
@@ -1140,16 +1140,17 @@ def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int
 
 def _threats(state: Any, me: int, gd: Any, until: int, pr: Params = DEFAULT) -> tuple[int, list]:
     """(his payouts in the next ``until`` ticks, ``plan.payouts``; the rows of :func:`rushes` from his side for his
-    cash now and for his cash now, every tower of his sold now (:func:`funds`) and his income times those payouts
-    with the sends unlocked at his round ``until`` ticks from now, the union, whose RBE times :data:`DEFEND_MARGIN`
-    reaches our lives): :func:`_counter`'s candidates, no fork. Each money is rounded up to a power of
-    ``pr.WEALTH_STEP`` (his wealth bucket: the rows change only when it does)."""
+    cash now and for his cash now, ``KILL_FARM_SHARE`` of what his farms sell for and his income times those
+    payouts with the sends unlocked at his round ``until`` ticks from now, the union, whose RBE times
+    :data:`DEFEND_MARGIN` reaches our lives): :func:`_counter`'s candidates, no fork. Each money is rounded to the
+    nearest power of ``pr.WEALTH_STEP`` (his wealth bucket: the rows change only when it does)."""
     him = 1 - int(me)
     lives = int(state.players[int(me)].lives)
     p = state.players[him]
     n = P.payouts(gd, float(p.income_timer), until)
-    up = lambda m: pr.WEALTH_STEP ** math.ceil(math.log(m, pr.WEALTH_STEP)) if m >= 1.0 else m  # noqa: E731
-    money = up(float(p.cash) + funds(state, him, gd)[-1][1] + float(p.income) * n)
+    up = lambda m: pr.WEALTH_STEP ** round(math.log(m, pr.WEALTH_STEP)) if m >= 1.0 else m  # noqa: E731
+    money = up(float(p.cash) + pr.KILL_FARM_SHARE * sum(v for _i, v, _w in _farm_sales(state, him, gd)) +
+               float(p.income) * n)
     # his round counter ``until`` ticks from now (the rounds table's lengths): the sends unlocked by then
     rnd, into = P.clock(state)
     k, left = 0, P._length(gd, max(1, rnd)) - into * (rnd > 0)
@@ -1169,13 +1170,6 @@ def _sold(farms: Sequence[tuple[int, float, str]]) -> tuple:
     return tuple(SellTower(i) for i, _v, _w in farms)
 
 
-def _sold_all(state: Any, side: int, gd: Any) -> tuple:
-    """The sales of every tower of ``side`` (:func:`funds`' last level): what :func:`_threats` counts in his money."""
-    from bloonsim.match.actions import SellTower
-
-    return tuple(SellTower(i) for i in funds(state, side, gd)[-1][0])
-
-
 #: :func:`_counter`'s results of the think under way
 _COUNTER: dict[tuple, tuple[str, list]] = {}
 
@@ -1185,28 +1179,34 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
             memo: dict | None = None) -> tuple[float, tuple | None]:
     """The readiness check (``PlanPlayer._defense_reserve``): (the cash we keep now against his worst rush to the
     end of the round ``AHEAD_ROUNDS`` after this one, the purchase bought before any economy purchase or None).
-    The rush: of his rushes to then (:func:`_threats`: his cash now, and with every tower of his sold now and his
-    income to then, in his wealth bucket; the sends unlocked by then, the game's unlock rounds), the most RBE first,
-    the first our board as it stands does not hold (the life budget, :func:`within`; also not with Tower Boost used
-    as soon as a bloon he sent is on our track) sent at it (his towers sold in the fork, each send as his cash and
-    its unlock round allow); (0, None) when there is none. Else our purchases (:func:`answers` that cost money,
+    The rush: of his rushes to then (:func:`_threats`: his cash now, and with ``KILL_FARM_SHARE`` of his farms' sale
+    and his income to then, in his wealth bucket; the sends unlocked by then, the game's unlock rounds), the most
+    RBE first, the first our board as it stands does not hold (the life budget, :func:`within`; also not with Tower
+    Boost used as soon as a bloon he sent is on our track) sent at it (his farms sold in the fork, each send as his
+    cash and its unlock round allow); (0, None) when there is none. Nothing of ours is sold outside a fork: the farm
+    sales are in the fork, at his first send. Else our purchases (:func:`answers` that cost money,
     cheapest first), then the emergency bundles of them (:func:`_bundles`, fewest lives lost first, each without
     and with Tower Boost, at most 2 x ``BUNDLE_N`` forks), each forked issued at his first send (the first chunk a
     send of his is in our queue, on its way or on our track), its farm sales first (:func:`_paid` from our cash; a
     purchase our cash and farms do not pay: with its price in our cash), each action after the one before has
     landed (:func:`landing`): the first whose fork holds and whose price our cash and our farms' sales pay gives
     (its price less what our farms sell for, at least 0: the reserve is held in what can be sold; an eco send is
-    not; None). None holds: the purchase that brings a tower to or on the way to a core tier (:func:`_core`) whose
-    fork ends best by ``plan.score`` (the economy with :func:`retained`) is the second term, (its actions, its
-    price), and its price the first; no such purchase: (the price of the one whose fork loses fewest lives less
-    the farms' sale value, None). ``memo`` (the caller's, emptied when our towers and tiers, the round or his towers
-    change): each fork's end kept by his stream, our purchase and Tower Boost, and the result kept by his rushes,
-    our lives, the round's start lives and how many of our purchases our cash and farms pay, so a call forks only
-    what was not forked before."""
+    not; None). None holds: the promote, the second term (its actions, its price; bought from cash, the caller's):
+    of the upgrades of a standing tower that bring it to or on the way to a core tier (:func:`_core`), and of the
+    new towers of a type of which no standing tower has a core tier ahead of it (or none stands), the one whose fork
+    ends best by ``plan.score`` (the economy with :func:`retained`); the first term its price less the farms' sale
+    value (at least 0); no such purchase: (the price of the one whose fork loses fewest lives less the farms' sale
+    value, None). ``memo`` (the caller's, emptied when our towers and tiers, the round or his farms change): each
+    fork's end kept by his stream, our purchase and Tower Boost, and the result kept by his rushes and our lives, so
+    a call forks only what was not forked before. No fork is started ``pr.READY_S`` wall seconds after the call
+    began: the call returns the last result found (``memo``'s ``"last"``; none: (0, None)) and the next call goes
+    on from the forks kept."""
+    import time
+
     from bloonsim.league.game import BOT_POWERS
     from bloonsim.match.snapshot import clone_state
 
-    me, him, memo = int(me), 1 - int(me), {} if memo is None else memo
+    me, him, memo, t_end = int(me), 1 - int(me), {} if memo is None else memo, time.perf_counter() + pr.READY_S
     if "answers" not in memo:
         memo["answers"] = sorted((a for a in answers(state, me, gd, towers, steps, sold, (), 0.0, pr) if a.cost > 0),
                                  key=lambda a: a.cost)
@@ -1216,10 +1216,10 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
     threats = sorted(_threats(state, me, gd, until, pr)[1], key=lambda c: -c[1])
     lives, start, cash = int(state.players[me].lives), (opening or lives_now(state))[me], float(state.players[me].cash)
     liquid = cash + farms
-    key = (tuple(repr(c[3]) for c in threats), lives, start, sum(a.cost <= liquid + 1e-6 for a in todo))
+    key = (tuple(repr(c[3]) for c in threats), lives)
     if memo.get("out", (None,))[0] == key:
         return memo["out"][1]
-    his = _sold_all(state, him, gd)
+    his = _sold(_farm_sales(state, him, gd))
     ready = any(a.group == 3 for a in powers(state, me, gd, BOT_POWERS))
 
     def fork(stream: Sequence[Any], buy: Sequence[Any] = (), boost: bool = False,
@@ -1227,6 +1227,8 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
         """(whether it holds, the lives it loses, the rank of its end) of ``stream`` at our board with ``buy``
         (price ``cost``) issued at his first send and Tower Boost (``boost``) once a bloon he sent is on our track."""
         k = (tuple(map(repr, stream)), tuple(map(repr, buy)), boost)
+        if k not in memo and time.perf_counter() > t_end:
+            raise _Late
         if k not in memo:
             ms, paid, at = clone_state(state), _paid("", buy, cost, cash, mine), []
             if paid.short:  # a readiness purchase beyond our money: its price in our cash
@@ -1249,9 +1251,17 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
         return within(memo[k][0], lives, start, pr), memo[k][0][0], memo[k][1]
 
     boosts = [False, True][:1 + ready]
-    rush = next((c[3] for c in threats if not any(fork(c[3], boost=b)[0] for b in boosts)), None)
-    memo["out"] = key, _ready(state, me, gd, todo, rush, fork, boosts, farms, liquid, pr)
-    return memo["out"][1]
+    try:
+        rush = next((c[3] for c in threats if not any(fork(c[3], boost=b)[0] for b in boosts)), None)
+        memo["out"] = key, _ready(state, me, gd, todo, rush, fork, boosts, farms, liquid, pr)
+    except _Late:
+        return memo.get("last", (0.0, None))
+    memo["last"] = memo["out"][1]
+    return memo["last"]
+
+
+class _Late(Exception):
+    """:func:`reserve`'s wall time is spent."""
 
 
 def _ready(state: Any, me: int, gd: Any, todo: Sequence[Answer], rush: Sequence[Any] | None, fork: Any,
@@ -1262,10 +1272,16 @@ def _ready(state: Any, me: int, gd: Any, todo: Sequence[Answer], rush: Sequence[
     buy = lambda a: tuple(x for x in a.actions if type(x).__name__ != "SellTower")  # noqa: E731
     tw = state.sides[me].towers
 
-    def scales(a: Answer) -> bool:  # every tower it buys or upgrades ends at or on the way to a core tier
+    # the types of which a standing tower has a core tier ahead of it
+    ahead = {t.type_name for t in _defence(state, me) for x, ca, cb in pr.CORE_TIERS
+             if x == t.type_name and (ca, cb) != _tiers(t) and _tiers(t)[0] <= ca and _tiers(t)[1] <= cb}
+
+    def scales(a: Answer) -> bool:  # a promote: core upgrades of standing towers, or a new tower of a type not ahead
         ups = [x for x in a.actions if type(x).__name__ == "UpgradeTower"]
         new = [x for x in a.actions if type(x).__name__ == "PlaceTower"]
-        return bool(ups or new) and all(_core(x.tower, 0, 0, pr) for x in new) and all(
+        if new:
+            return not ups and all(_core(x.tower, 0, 0, pr) and x.tower not in ahead for x in new)
+        return bool(ups) and all(
             int(x.tower_id) in tw and _core(tw[int(x.tower_id)].type_name, *(
                 _tiers(tw[int(x.tower_id)])[p] + sum(y.tower_id == x.tower_id and y.path == p for y in ups)
                 for p in (0, 1)), pr) for x in ups)
@@ -1288,7 +1304,7 @@ def _ready(state: Any, me: int, gd: Any, todo: Sequence[Answer], rush: Sequence[
     core = [(end, a) for _l, end, a in singles if scales(a)]
     if core:
         a = max(core, key=lambda x: x[0])[1]
-        return a.cost, (buy(a), a.cost)
+        return max(0.0, a.cost - farms), (buy(a), a.cost)
     least = min(((lost, a.cost) for lost, _w, a in singles), default=(0, 0.0))
     return max(0.0, least[1] - farms), None
 

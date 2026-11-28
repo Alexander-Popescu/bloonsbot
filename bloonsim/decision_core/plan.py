@@ -104,8 +104,10 @@ class Params:
     STRONG_TIERS: tuple = (("Bloonchipper", 3, 0),)
     #: the readiness check (``react.reserve``) looks at his rush to the end of this many rounds after the current
     AHEAD_ROUNDS: int = 1
-    #: his money for a rush (``react._threats``) is rounded up to a power of this
+    #: his money for a rush (``react._threats``) is rounded to the nearest power of this
     WEALTH_STEP: float = 1.25
+    #: the readiness check (``react.reserve``) starts no fork after this many wall seconds in one call
+    READY_S: float = 0.4
     #: an emergency bundle (``react._bundles``) merges at most this many single purchases
     BUNDLE_N: int = 4
     # ---- danger ----
