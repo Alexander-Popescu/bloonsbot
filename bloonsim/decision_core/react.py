@@ -725,21 +725,27 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     bought from cash as soon as the cash covers it (``late``), in
     the answers' order, until one holds: that one is the waiting fork (the purchase a think buys once the cash
     is there); when none holds, the one that loses fewest lives (its row's ``keep``: it loses fewer than the fork
-    with no answer). An answer that does not hold is bought only if its fork ends better than the waiting one.
+    with no answer). While the fork with no answer loses lives to his sent bloons, each such purchase that farm
+    sales pay (:func:`_paid`: the fewest) is also forked bought now, its sales first: the first that holds and loses
+    fewer lives than its waiting fork is taken (the liquidity :func:`reserve` counts is the liquidity used).
+    An answer that does not hold is bought only if its fork ends better than the waiting one.
     While a think finds the position not holding, no economy purchase is made (:func:`money_step`). A power (Red Hot
-    Spikes, Tower Boost), then the emergency bundles, are forked only when no answer the cash pays holds,
+    Spikes, Tower Boost) is forked only when no answer the cash pays holds,
     the waiting fork does not hold and the best line without them (the fewest lives lost of the fork with no
-    answer, the cash answers and the waiting forks of this think) ends below ``plan.HALF_LIVES`` counting the margin;
-    above that the bot buys from cash, waits for cash or takes the leak (the cash answers hold by the round's lives
-    budget, ``plan.past``). The bundles also only while each power's fork ends below half too.
+    answer, the cash answers and the waiting forks of this think) ends below ``plan.HALF_LIVES`` counting the margin
+    (``deep``); above that the bot buys from cash, waits for cash or takes the leak (the cash answers hold by the
+    round's lives budget, ``plan.past``). The emergency bundles are forked when no answer or power holds, no power is
+    good enough, no waiting fork holds and the fork with no answer loses lives to his sent bloons; not ``deep``, only
+    a bundle that holds is taken.
     A power whose fork ends at or above half counting the margin is good enough (:data:`HOLD_N` of them
     per resort are forked): when no cash answer holds, the good-enough one whose fork ends with the most economy
-    is taken, the earlier in the order on a tie. The emergency bundles (no farm is sold for a single purchase): the
+    is taken, the earlier in the order on a tie. The emergency bundles: the
     purchases forked this think (the cash answers', the waiting forks'), fewest lives lost first, then the best
     end, merged k at a time (:func:`_bundles`, k up to ``BUNDLE_N``), each paid by our cash and the fewest farm
     sales that cover it (:func:`_paid`), forked bought now, without and then with Tower Boost before it (at most 2 x
-    ``BUNDLE_N`` forks): the first that holds or ends at or above half is returned, one answer whose actions the
-    player issues in one order; none: the bundle losing fewest lives (its farm sales in it) is the best line when it
+    ``BUNDLE_N`` forks): the first that holds or (``deep``) ends at or above half is returned, one answer whose
+    actions the player issues in one order; none, ``deep``: the bundle losing fewest lives (its farm sales in it) is
+    the best line when it
     loses fewer than the best line without it; every bundle forked before the deadline: a row "no bundle holds" with
     ``dead``, whether the best line found loses all
     our lives (the player's desperation race, ``kill``'s ``race``). Of several cash answers that hold, the one whose
@@ -916,6 +922,14 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             waits.append((run(state, me, gd, late=buy, steps=own(buy), sold=sold, issued=pending,
                               sent=True, ticks=hold, pr=pr), b))
             singles.append((waits[-1][0][0], rank(*(waits[-1][0][k] for k in (0, 3, 2))), b))
+            if b.sells and base[5] > 0:  # paid now by farm sales while his bloons cost lives: forked bought now
+                f = fork(b.actions)
+                row("answer", b.label, f, "refused by the engine in the fork" if f[4] else None, cost=b.cost,
+                    sells=list(b.sells))
+                if not f[4] and holds(f[6]) and f[2] < waits[-1][0][0]:  # holds, and waiting loses more lives
+                    rows.append({"kind": "answer", "what": b.label, "state": "taken"})
+                    memo.clear()
+                    return b
             if holds(waits[-1][0]):  # the first in the order that holds: the one a think buys
                 break
         if waits:
@@ -946,7 +960,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             held.append(a)
         elif f[2] < base[2]:
             bestp = max(bestp or (f[1], a, f[2]), (f[1], a, f[2]), key=lambda x: x[0])
-    bundled = deep and sales and not held and not good and after(least) < pr.HALF_LIVES
+    bundled = sales and not held and not good and not waited and base[5] > 0
     bestb: tuple[Any, Answer | None, int] | None = None  # (rank, bundle, lives lost) of the bundle losing fewest
     if bundled:  # the emergency bundles (:func:`_bundles`) bought now in one order
         money, farms = float(state.players[int(me)].cash) - spent, _farm_sales(state, me, gd)
@@ -963,11 +977,12 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
                 f = fork(a.actions)
                 if not weigh(a, f):
                     continue
-                if holds(f[6]) or after(f[2]) >= pr.HALF_LIVES:
+                if holds(f[6]) or deep and after(f[2]) >= pr.HALF_LIVES:
                     rows.append({"kind": "answer", "what": a.label, "state": "taken"})
                     memo.clear()
                     return a
-                bestb = min(bestb or (f[1], a, f[2]), (f[1], a, f[2]), key=lambda x: (x[2], -x[0]))
+                if deep:  # below half: one that does not hold may still be the best line
+                    bestb = min(bestb or (f[1], a, f[2]), (f[1], a, f[2]), key=lambda x: (x[2], -x[0]))
     # a power that does not hold: only when the best line without it ends below half and the power's ends at or
     # above half, or loses fewer lives
     if bestp is not None and after(best[2]) < pr.HALF_LIVES and (after(bestp[2]) >= pr.HALF_LIVES or bestp[2] < best[2]):
