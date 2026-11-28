@@ -1283,10 +1283,10 @@ _COUNTER: dict[tuple, tuple[str, list]] = {}
 def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, sold: Any,
             opening: tuple[int, int] | None = None, pr: Params = DEFAULT,
             memo: dict | None = None) -> tuple[float, tuple | None]:
-    """The readiness check (``PlanPlayer._defense_reserve``): (the cash we keep now against his worst rush to the
-    end of the round ``AHEAD_ROUNDS`` after this one, the purchase bought before any economy purchase or None).
-    The rush: of his rushes to then (:func:`_threats`: his cash now with ``KILL_FARM_SHARE`` of his farms' sale
-    and his income to then, in his wealth bucket; the sends unlocked by then, the game's unlock rounds), the most
+    """The readiness check (``PlanPlayer._defense_reserve``): (the cash we keep now against his worst rush, forked
+    to the end of the round ``AHEAD_ROUNDS`` after this one, the purchase bought before any economy purchase or None).
+    The rush: of the rushes he can send now (:func:`_threats` with no ticks ahead: his cash now with
+    ``KILL_FARM_SHARE`` of his farms' sale, in his wealth bucket, no income to come; the sends unlocked now), the most
     RBE first, the first our board as it stands does not hold (the life budget, :func:`within`; also not with Tower
     Boost used as soon as a bloon he sent is on our track) sent at it (his farms sold in the fork, each send as his
     cash and its unlock round allow); (0, None) when there is none. Nothing of ours is sold outside a fork: the farm
@@ -1321,7 +1321,7 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
         memo["farms"] = _farm_sales(state, me, gd)
     todo, mine = memo["answers"], memo["farms"]
     farms, until = sum(v for _i, v, _w in mine), next_end(state, gd, pr, pr.AHEAD_ROUNDS)
-    threats = sorted(_threats(state, me, gd, until, pr)[1], key=lambda c: -c[1])
+    threats = sorted(_threats(state, me, gd, 0, pr)[1], key=lambda c: -c[1])  # what he can send now
     lives, start, cash = int(state.players[me].lives), (opening or lives_now(state))[me], float(state.players[me].cash)
     liquid = cash + farms
     key = (tuple(repr(c[3]) for c in threats), lives)

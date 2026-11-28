@@ -104,7 +104,7 @@ class Params:
     CLUTTER_FREE: int = 2
     #: a tower at or past one of these (tower, path-0 tier, path-1 tier) on both paths is played on Strong targeting
     STRONG_TIERS: tuple = (("Bloonchipper", 3, 0),)
-    #: the readiness check (``react.reserve``) looks at his rush to the end of this many rounds after the current
+    #: the readiness check (``react.reserve``) forks his rush to the end of this many rounds after the current
     AHEAD_ROUNDS: int = 1
     #: his money for a rush (``react._threats``) is rounded to the nearest power of this
     WEALTH_STEP: float = 1.25
