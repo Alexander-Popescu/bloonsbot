@@ -91,6 +91,21 @@ class Params:
     CHUNK_TICKS: int = 30
     #: the measured spots a new tower of a type is offered at (``react._spots``)
     NEW_SPOTS: int = 3
+    #: the core tiers, (tower, path-0 tier, path-1 tier) (``react.retained``, ``react.answers``' chains): a tower at
+    #: or on the way to one (both tiers at most its) keeps ``RETAIN_CORE`` of its cumulative cost in a fork end's
+    #: order; each tower with both tiers at most 1 beyond the ``CLUTTER_FREE`` of its type that cost most keeps
+    #: ``RETAIN_SPARE``; any other its sale value
+    CORE_TIERS: tuple = (("MonkeyApprentice", 2, 2), ("MonkeyApprentice", 2, 3), ("MonkeyApprentice", 2, 4),
+                         ("Bloonchipper", 3, 2), ("Bloonchipper", 4, 2))
+    RETAIN_CORE: float = 0.9
+    RETAIN_SPARE: float = 0.6
+    CLUTTER_FREE: int = 2
+    #: a tower at or past one of these (tower, path-0 tier, path-1 tier) on both paths is played on Strong targeting
+    STRONG_TIERS: tuple = (("Bloonchipper", 3, 0),)
+    #: the readiness check (``react.reserve``) looks at his rush to the end of this many rounds after the current
+    AHEAD_ROUNDS: int = 1
+    #: an emergency bundle (``react._bundles``) merges at most this many single purchases
+    BUNDLE_N: int = 4
     # ---- danger ----
     #: the share of its route a bloon has covered from which it counts as deep
     REACT_PROGRESS: float = 0.6
