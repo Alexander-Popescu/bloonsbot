@@ -17,6 +17,7 @@ Every live match, one line per session folder under `game_data/live_sessions/` t
 <!-- ledger:begin -->
 | session | date | core | map | result | round | loss label |
 |---|---|---|---|---|---|---|
+| `arena_20261128_p4m2` | 2026-11-28 | plan bot, main 9ebf873d (goldenPlan Phase 4 live check 2) | treasure_hunt | win (lives 104 to 0; orders 161, 160 ok; 11 camo Zebra sends from round 12 with both farms sold killed him; the kill was called off 216 ticks before he died; 46 lives lost in rounds 4 and 7 with the cash in eco sends) | 13 | - (earliest fault: strategy, eco spends the cash an answer needs) |
 | `arena_20261128_p4m1` | 2026-11-28 | plan bot, main with `p4_kill` merged (goldenPlan Phase 4 live check 1) | park | win (lives 10 to 0; orders 239, 239 ok; he died to his own round-22 bloons; two "guaranteed kill" orders failed: 22 regrow Leads for 3 of his lives, 9 Rainbow groups with both farms sold and 136 of our lives lost to his counter-rush) | 22 | strategy (kill verdict) |
 | `arena_20261128_p3m1` | 2026-11-28 | plan bot, main with `p3_def2` merged (goldenPlan Phase 3 live check) | supermonkey | win (lives 150 to 0; orders 182, 181 ok; 15 camo Zebra groups + Bloon Boost from round 14, three farms sold for it) | 16 | - |
 | `arena_20261127_p2m1` | 2026-11-27 | plan bot, main with `p2_eco_v2` merged (goldenPlan Phase 2 live check) | temple | win (lives 130 to 0; orders 188, 188 ok) | 17 | - |
