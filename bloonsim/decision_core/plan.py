@@ -87,6 +87,8 @@ class Params:
     #: his answer to a kill sells, with his first order, farms whose sale pays up to this share of what all his farms'
     #: sales pay (``react._answer``)
     KILL_FARM_SHARE: float = 0.7
+    #: a boost-bait (``react.kill``) costs at most this share of our net worth (our cash and every tower's sale)
+    BAIT_SHARE: float = 0.15
     #: a fork is stepped in chunks of this many ticks
     CHUNK_TICKS: int = 30
     #: the measured spots a new tower of a type is offered at (``react._spots``)
