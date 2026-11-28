@@ -316,7 +316,8 @@ class PlanPlayer:
         self._think_at = self._last_think = 0
         self._kept: tuple | None = None  # :meth:`_key` after the last think
         self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
-        self._forecast: tuple | None = None  # the kill under way: (its start tick, his lives then, its forecast)
+        # the kill under way: (the tick its first send was accepted, None before; his lives at its start; its forecast)
+        self._forecast: tuple | None = None
         self._sp: tuple | None = None  # (a state, its copy with the kill's cash taken out): :meth:`_spare`
         self._defend_memo: dict = {}  # live: where ``react.defend``'s deadline last cut each stage
         self._kill_at: int | None = None  # the tick of the start a kill waits for
@@ -507,6 +508,10 @@ class PlanPlayer:
             k = a if i is None else i
             if bool(getattr(r, "accepted", False)) or getattr(r, "status", "") == "ok":
                 self._refusals.pop(k, None)
+                fc = self._forecast  # the kill's first send accepted: its forecast's clock starts
+                if fc is not None and fc[0] is None and type(a).__name__ == "SendBloons" \
+                        and id(self._pending[j][0]) in self._kill_sent:
+                    self._forecast = (self._at, *fc[1:])
             # live, a ``failed`` result also comes as the Observation's ``action_results`` copy (``live.actuate
             # ScreenActuator._result``): accepted False with no RejectReason (the engine always names its refusal)
             unverified = getattr(r, "accepted", None) is False and getattr(r, "reason", "") is None
@@ -889,9 +894,14 @@ class PlanPlayer:
             self._stream, self._sales = [], []  # he is dead: the kill has succeeded
             self._kill_sent.clear()  # its sends the loop did not send stay unsent (``not_enacted``)
             off = [{"kind": "answer", "what": "the kill has succeeded: his lives are 0", "state": "taken"}]
-        fc = self._forecast
-        if self._stream and fc is not None and R.behind(fc[2], tick - fc[0], fc[1] - his):
-            # behind its forecast: called off, its candidate failed on his board as it is now
+        fc, sd = self._forecast, st.sides[1 - me]
+        b = sd.bloons  # a bloon we sent on his track, in his queue or on its way to him: its damage is still to come
+        coming = bool((b.sent[:int(b.n)] & b.alive[:int(b.n)]).any()) or bool(sd.spawner.send_queue) or any(
+            m.kind == "sent_wave" and m.sender == me for m in st.network)
+        if self._stream and fc is not None and fc[0] is not None and not coming \
+                and R.behind(fc[2], tick - fc[0], fc[1] - his):
+            # behind its forecast (its clock from its first send's acceptance), none of its bloons left to do damage:
+            # called off, its candidate failed on his board as it is now
             self._kill_seen[fc[2][0]] = R.failed(st, me, gd, fc[2][1], self.his_extra_lives, self.pr)
             self._stream, self._sales, self._forecast = [], [], None
             self._kill_sent.clear()
@@ -946,7 +956,8 @@ class PlanPlayer:
         if k is not None:
             self.kills += 1
             self._sales, self._stream = list(k[0]), list(k[1])  # each sale only when a send needs it (_send)
-            self._forecast = None if k[3] is None else (tick, R._his(st, me, self.his_extra_lives), k[3])
+            # its clock starts when its first send is accepted (:meth:`enact_results`)
+            self._forecast = None if k[3] is None else (None, R._his(st, me, self.his_extra_lives), k[3])
             # the plan goes on without the steps of the towers the kill sells
             gone = {int(a.tower_id) for a in k[0]}
             self.dropped.update(i for i, s in enumerate(self.steps.all)
