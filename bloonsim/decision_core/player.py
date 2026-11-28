@@ -217,7 +217,7 @@ class PlanPlayer:
         self.echo = echo
         self.own_schedule = bool(own_schedule)
         #: ``eval.players.loadout`` reads ``cfg.towers`` (the harness's default loadout of this player)
-        self.cfg = SimpleNamespace(towers=tuple(towers))
+        self.follow_loadout(towers)
         self.view: Any = None
         self.index: int | None = None
         self.info: Any = None
@@ -243,8 +243,11 @@ class PlanPlayer:
         self.index = int(index)
 
     def follow_loadout(self, towers: Sequence[str]) -> None:
-        """The harness's ``loadout=map``: the generator reads the match's loadout from the Observation anyway."""
-        self.cfg = SimpleNamespace(towers=tuple(towers))
+        """Our towers: those of ``towers`` (the match's loadout, the harness's ``loadout=map``) in the bot's
+        loadout ``league.game.BOT_TOWERS`` (the lobby's slot the bot does not pick is never ours to place)."""
+        from bloonsim.league.game import BOT_TOWERS
+
+        self.cfg = SimpleNamespace(towers=tuple(t for t in towers if t in BOT_TOWERS))
 
     def _fork_state(self) -> Any:
         st = getattr(self.view, "state", None)
