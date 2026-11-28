@@ -442,7 +442,8 @@ def player_damage(task: "TaskSpec", tctx: TaskContext) -> None:
         idx = 0 if a > 0 else 1
         if a > 0:
             extra["lives_range_override"] = (float(a), float(a))
-            if ctx.unknowns.player_damage_victim_timing == "network":
+            # [client] the victim's own client (local_slot) holds the firing mirror: it applies the loss at once
+            if ctx.unknowns.player_damage_victim_timing == "network" and ms.config.local_slot != 1 - tctx.owner_player:
                 network.post(ms, ctx, tctx.owner_player, "player_damage", {"amount": amt, "min_health": mh})
             else:
                 _apply_player_damage(ms, ctx, 1 - tctx.owner_player, amt, mh)
