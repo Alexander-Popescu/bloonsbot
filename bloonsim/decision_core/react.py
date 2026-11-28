@@ -725,9 +725,10 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     bought from cash as soon as the cash covers it (``late``), in
     the answers' order, until one holds: that one is the waiting fork (the purchase a think buys once the cash
     is there); when none holds, the one that loses fewest lives (its row's ``keep``: it loses fewer than the fork
-    with no answer). While the fork with no answer loses lives to his sent bloons, each such purchase that farm
-    sales pay (:func:`_paid`: the fewest) is also forked bought now, its sales first: the first that holds while its
-    waiting fork is past the life budget (not :func:`within`) is taken; a wait within the budget keeps the farms.
+    with no answer). When that waiting fork is past the life budget (not :func:`within`) and the fork with no answer
+    loses lives to his sent bloons, each of the purchases forked so that farm sales pay (:func:`_paid`: the fewest)
+    is forked bought now, its sales first, and the first that holds is taken; a wait within the budget keeps the
+    farms.
     An answer that does not hold is bought only if its fork ends better than the waiting one.
     While a think finds the position not holding, no economy purchase is made (:func:`money_step`). A power (Red Hot
     Spikes, Tower Boost) is forked only when no answer the cash pays holds,
@@ -924,14 +925,6 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             waits.append((run(state, me, gd, late=buy, steps=own(buy), sold=sold, issued=pending,
                               sent=True, ticks=hold, pr=pr), b))
             singles.append((waits[-1][0][0], rank(*(waits[-1][0][k] for k in (0, 3, 2))), b))
-            if b.sells and base[5] > 0:  # paid now by farm sales while his bloons cost lives: forked bought now
-                f = fork(b.actions)
-                row("answer", b.label, f, "refused by the engine in the fork" if f[4] else None, cost=b.cost,
-                    sells=list(b.sells), wait=waits[-1][0][0])  # wait: the lives its waiting fork loses
-                if not f[4] and holds(f[6]) and over(waits[-1][0]):  # holds, and waiting is past the budget
-                    rows.append({"kind": "answer", "what": b.label, "state": "taken"})
-                    memo.clear()
-                    return b
             if holds(waits[-1][0]):  # the first in the order that holds: the one a think buys
                 break
         if waits:
@@ -939,6 +932,18 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
                 min(waits, key=lambda x: x[0][0])  # none holds: the one that leaks least
             lost, _his, n, r, _at, th = w0
             waited, least = holds(w0), min(least, lost)
+            # the waiting fork past the life budget while his bloons cost lives: each purchase farm sales pay,
+            # forked bought now, its sales first; the first that holds is taken
+            for key, j, c in turn("sell", [c for _w, c in waits if c.sells] if base[5] > 0 and over(w0) else []):
+                if late(key, j):
+                    break
+                f = fork(c.actions)
+                row("answer", c.label, f, "refused by the engine in the fork" if f[4] else None, cost=c.cost,
+                    sells=list(c.sells), wait=lost)  # wait: the lives the waiting fork loses
+                if not f[4] and holds(f[6]):
+                    rows.append({"kind": "answer", "what": c.label, "state": "taken"})
+                    memo.clear()
+                    return c
         deep = after(least) < pr.HALF_LIVES and not waited  # a power, then a bundle, only below half
         if waits:
             w = rank(lost, r, n)
