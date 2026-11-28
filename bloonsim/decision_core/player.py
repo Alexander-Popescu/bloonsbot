@@ -316,6 +316,8 @@ class PlanPlayer:
         self._think_at = self._last_think = 0
         self._kept: tuple | None = None  # :meth:`_key` after the last think
         self._kill_seen: dict = {}  # what the last fork of each kill candidate found (``react.kill``)
+        self._forecast: tuple | None = None  # the kill under way: (its start tick, his lives then, its forecast)
+        self._sp: tuple | None = None  # (a state, its copy with the kill's cash taken out): :meth:`_spare`
         self._defend_memo: dict = {}  # live: where ``react.defend``'s deadline last cut each stage
         self._kill_at: int | None = None  # the tick of the start a kill waits for
         self.kill_checks = self.kill_forks = 0
@@ -380,17 +382,17 @@ class PlanPlayer:
         acts: list[Any] = []
         self._of = {}
         self._answer = []
-        nx = P.next(self.steps, st, me, self.gd, self.dropped)
+        sp = self._spare(st, me)  # a kill under way: its cash is not the plan's or the economy's
+        nx = P.next(self.steps, sp, me, self.gd, self.dropped)
         # a due defence step the cash covers is played before any think (with an action on its way it waits)
         thought = tick >= self._think_at and (nx is None or bool(self._pending))
         # nothing the last think depends on changed and PERIOD_TICKS have not passed: its verdict and rows stand
         fresh = thought and not (tick - self._last_think < self.pr.THINK_TICKS and self._key(st, me) == self._kept)
         if fresh:
             acts = self._think(st, me, tick)
-        if not self._pending:  # a kill under way: no plan step is played with its cash
+        if not self._pending:  # a kill under way: plan steps and the economy from the cash beyond its own
             acts = acts or self._send(st, me) or (
-                [] if self._stream else self._step(st, me, tick, nx) if nx is not None
-                else self._economy(st, me, tick, thought))
+                self._step(sp, me, tick, nx) if nx is not None else self._economy(sp, me, tick, thought))
         self._issue(st, me, tick, acts)
         if fresh:
             self._kept = self._key(st, me)
@@ -847,6 +849,26 @@ class PlanPlayer:
         return None if q is None else PlaceTower(str(s.tower), *q)
 
     # ---- the triggers and their reactions ----
+    def _spare(self, st: Any, me: int) -> Any:
+        """``st`` with the cash the kill under way still takes taken out (its sends' price less what its sales not
+        issued yet pay, at least 0 left); ``st`` itself with no kill under way or when it is that copy already. One
+        copy per state, tick, cash and kill left (:attr:`_sp`)."""
+        if not self._stream or self._sp is not None and st is self._sp[1]:
+            return st
+        key = (id(st), int(st.tick), float(st.players[me].cash), len(self._stream), len(self._sales))
+        if self._sp is not None and self._sp[0] == key:
+            return self._sp[1]
+        from bloonsim.match.snapshot import clone_state
+
+        gd = self.gd
+        c = P.cost([a for a in self._stream if type(a).__name__ == "SendBloons"] or self._stream, st, me, gd)
+        tw = st.sides[me].towers  # the kill's sales not issued yet pay their share of it
+        owed = sum(R._sale(tw[int(a.tower_id)], st, me, gd) for a in self._sales if int(a.tower_id) in tw)
+        sp = clone_state(st)
+        sp.players[me].cash = max(0.0, float(st.players[me].cash) + owed - (c if c < float("inf") else 0.0))
+        self._sp = (key, sp)
+        return sp
+
     def _think(self, st: Any, me: int, tick: int) -> list[Any]:
         import time
 
@@ -858,23 +880,24 @@ class PlanPlayer:
         gd, towers, rows = self.gd, tuple(t for t in self.cfg.towers if t not in MANUAL_AIM_TOWERS), []
         self.n_thinks += 1
         self._last_think = tick
-        spare = st
         off: list = []
         # each call's actions land one after another (``react.landing``), from the tick they were issued at
         pend = [y for at in dict.fromkeys(x[1] for x in self._pending)
                 for y in R.landing([x[0] for x in self._pending if x[1] == at], at)]
-        if self._stream and R._his(st, me, self.his_extra_lives) <= 0:
+        his = R._his(st, me, self.his_extra_lives)
+        if self._stream and his <= 0:
             self._stream, self._sales = [], []  # he is dead: the kill has succeeded
             self._kill_sent.clear()  # its sends the loop did not send stay unsent (``not_enacted``)
             off = [{"kind": "answer", "what": "the kill has succeeded: his lives are 0", "state": "taken"}]
-        if self._stream:  # the cash the kill's sends still take is not the defence's
-            from bloonsim.match.snapshot import clone_state
-
-            c = P.cost([a for a in self._stream if type(a).__name__ == "SendBloons"] or self._stream, st, me, gd)
-            tw = st.sides[me].towers  # the kill's sales not issued yet pay their share of it
-            owed = sum(R._sale(tw[int(a.tower_id)], st, me, gd) for a in self._sales if int(a.tower_id) in tw)
-            spare = clone_state(st)
-            spare.players[me].cash = max(0.0, float(st.players[me].cash) + owed - (c if c < float("inf") else 0.0))
+        fc = self._forecast
+        if self._stream and fc is not None and R.behind(fc[2], tick - fc[0], fc[1] - his):
+            # behind its forecast: called off, its candidate failed on his board as it is now
+            self._kill_seen[fc[2][0]] = R.failed(st, me, gd, fc[2][1], self.his_extra_lives, self.pr)
+            self._stream, self._sales, self._forecast = [], [], None
+            self._kill_sent.clear()
+            off = [{"kind": "answer", "what": f"the kill is called off: {tick - fc[0]} ticks in he has lost "
+                    f"{fc[1] - his} lives, its fork had him lose more than twice that by then", "state": "taken"}]
+        spare = self._spare(st, me)  # the cash the kill's sends still take is not the defence's
         self.thinks_pending += bool(self._pending)
 
         def defend(s: Any) -> Any:
@@ -912,7 +935,8 @@ class PlanPlayer:
         if race:
             f1 = R.forks_here()
             k = R.kill(st, me, gd, tuple(st.config.loadouts[1 - me].towers), self._kill_rows, {},
-                       self.his_extra_lives, False, None, self.opening, self.pr, race=True)
+                       self.his_extra_lives, False, None, self.opening, self.pr, race=True,
+                       deadline=None if self.defend_s is None else t0 + self.defend_s)  # the think's own deadline
             self.kill_forks += R.forks_here() - f1
             self._racing = k is not None
         # our side holds as it is (the defence check's only row), no kill under way, none called off this round
@@ -922,6 +946,11 @@ class PlanPlayer:
         if k is not None:
             self.kills += 1
             self._sales, self._stream = list(k[0]), list(k[1])  # each sale only when a send needs it (_send)
+            self._forecast = None if k[3] is None else (tick, R._his(st, me, self.his_extra_lives), k[3])
+            # the plan goes on without the steps of the towers the kill sells
+            gone = {int(a.tower_id) for a in k[0]}
+            self.dropped.update(i for i, s in enumerate(self.steps.all)
+                                if getattr(P.tower_at(st, me, s.tower, s.spot), "id", None) in gone)
             self._note(f"t{tick}: {'race ' * race}kill started: {len(k[1])} actions, {len(k[0])} sales, our lives "
                        f"{int(st.players[me].lives)}, his {R._his(st, me, self.his_extra_lives)}")
             acts = self._send(st, me)
