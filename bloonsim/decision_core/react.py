@@ -725,7 +725,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     bought from cash as soon as the cash covers it (``late``), in
     the answers' order, until one holds: that one is the waiting fork (the purchase a think buys once the cash
     is there); when none holds, the one that loses fewest lives (its row's ``keep``: it loses fewer than the fork
-    with no answer). When that waiting fork is past the life budget (not :func:`within`) and the fork with no answer
+    with no answer). When that waiting fork is past the life budget on lives alone (:func:`within` without its
+    regrow clause: the life floor and the round's spare) and the fork with no answer
     loses lives to his sent bloons, each of the purchases forked so that farm sales pay (:func:`_paid`: the fewest)
     is forked bought now, its sales first, and the first that holds is taken; a wait within the budget keeps the
     farms.
@@ -737,8 +738,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     (``deep``); above that the bot buys from cash, waits for cash or takes the leak (the cash answers hold by the
     round's lives budget, ``plan.past``). The emergency bundles are forked when no answer or power holds, no power is
     good enough, no waiting fork holds and the fork with no answer loses lives to his sent bloons; not ``deep``, only
-    when the waiting fork (none: the fork with no answer) is past the life budget, and only a bundle that holds is
-    taken.
+    when the waiting fork (none: the fork with no answer) is past the life budget on lives alone, and only a bundle
+    that holds is taken.
     A power whose fork ends at or above half counting the margin is good enough (:data:`HOLD_N` of them
     per resort are forked): when no cash answer holds, the good-enough one whose fork ends with the most economy
     is taken, the earlier in the order on a tie. The emergency bundles: the
@@ -780,7 +781,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     # f: a ``run`` result (f[0] the lives lost, f[5] those lost to his sent bloons)
     holds = lambda f: f[0] == 0 if zero else within(end_of(f, me), lives, start, pr) \
         and f[0] - f[5] <= nat0  # noqa: E731
-    over = lambda f: not within(end_of(f, me), lives, start, pr)  # noqa: E731 - a fork past the life budget
+    # a fork past the life budget on lives alone (the floor, the round's spare; no regrow clause): the farm-sale gate
+    over = lambda f: not within((int(f[0]), int(f[5]), False), lives, start, pr)  # noqa: E731
     # the order of fork ends: ``plan.score`` of the lives left after the margin, from the round's start lives, and
     # the economy with what the board retains (:func:`retained`); dead, of the lives the fork's leak takes past
     # zero, then the ticks to the death
