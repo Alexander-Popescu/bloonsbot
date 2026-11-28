@@ -231,7 +231,7 @@ class NetLivePlayer(PlanPlayer):
         """``farm_idle_cash``: the plan bot's economy purchase (``PlanPlayer._economy``, its ``react.licensed``
         test) in place of the network's "wait"."""
         env = self.env
-        acts = self._economy(st, me, tick, True, None)
+        acts = self._economy(st, me, tick, True)
         if acts:
             self.farm_steps += 1
             self._note(f"t{tick}: farm step (idle cash): {acts}, cash {float(st.players[me].cash):.0f}")

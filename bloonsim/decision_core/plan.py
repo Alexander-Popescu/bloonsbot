@@ -55,10 +55,6 @@ class Params:
     FARM_COLLECT: float = 0.98
     #: a defence holds only if it would still hold with this many times the lives the fork loses
     DEFEND_MARGIN: float = 1.25
-    #: the late defence (``PlanPlayer._late``): (round, tower type, path index, tier on that path, towers, tier on the
-    #: other path): from 3 rounds before the round on, until that many towers of the type have both tiers
-    LATE_SET: tuple = ((13, "MonkeyApprentice", 1, 3, 2, 0), (21, "MonkeyApprentice", 1, 3, 4, 0),
-                       (24, "Bloonchipper", 0, 4, 1, 2))
     # ---- react ----
     #: the least a hold fork looks ahead (ticks); it runs on while a sent bloon is left (``run``'s ``sent``)
     HOLD_TICKS: int = 1200
@@ -95,6 +91,25 @@ class Params:
     CHUNK_TICKS: int = 30
     #: the measured spots a new tower of a type is offered at (``react._spots``)
     NEW_SPOTS: int = 3
+    #: the core tiers, (tower, path-0 tier, path-1 tier) (``react.retained``, ``react.answers``' chains): a tower at
+    #: or on the way to one (both tiers at most its) keeps ``RETAIN_CORE`` of its cumulative cost in a fork end's
+    #: order; each tower with both tiers at most 1 beyond the ``CLUTTER_FREE`` of its type that cost most keeps
+    #: ``RETAIN_SPARE``; any other its sale value
+    CORE_TIERS: tuple = (("MonkeyApprentice", 2, 2), ("MonkeyApprentice", 2, 3), ("MonkeyApprentice", 2, 4),
+                         ("Bloonchipper", 3, 2), ("Bloonchipper", 4, 2))
+    RETAIN_CORE: float = 0.9
+    RETAIN_SPARE: float = 0.6
+    CLUTTER_FREE: int = 2
+    #: a tower at or past one of these (tower, path-0 tier, path-1 tier) on both paths is played on Strong targeting
+    STRONG_TIERS: tuple = (("Bloonchipper", 3, 0),)
+    #: the readiness check (``react.reserve``) looks at his rush to the end of this many rounds after the current
+    AHEAD_ROUNDS: int = 1
+    #: his money for a rush (``react._threats``) is rounded to the nearest power of this
+    WEALTH_STEP: float = 1.25
+    #: the readiness check (``react.reserve``) starts no fork after this many wall seconds in one call
+    READY_S: float = 0.4
+    #: an emergency bundle (``react._bundles``) merges at most this many single purchases
+    BUNDLE_N: int = 4
     # ---- danger ----
     #: the share of its route a bloon has covered from which it counts as deep
     REACT_PROGRESS: float = 0.6
