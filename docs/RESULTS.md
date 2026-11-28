@@ -17,7 +17,8 @@ Every live match, one line per session folder under `game_data/live_sessions/` t
 <!-- ledger:begin -->
 | session | date | core | map | result | round | loss label |
 |---|---|---|---|---|---|---|
-| `arena_20261127_p2m1` | 2026-11-27 | plan bot, main with `p2_eco_v2` merged (goldenPlan Phase 2 live check) | (see trace reading) | win (lives 130 to 0; orders 188, 188 ok) | 17 | - |
+| `arena_20261128_p3m1` | 2026-11-28 | plan bot, main with `p3_def2` merged (goldenPlan Phase 3 live check) | supermonkey | win (lives 150 to 0; orders 182, 181 ok; 15 camo Zebra groups + Bloon Boost from round 14, three farms sold for it) | 16 | - |
+| `arena_20261127_p2m1` | 2026-11-27 | plan bot, main with `p2_eco_v2` merged (goldenPlan Phase 2 live check) | temple | win (lives 130 to 0; orders 188, 188 ok) | 17 | - |
 | `arena_20261127_p1m2` | 2026-11-27 | plan bot, main after `p1_hotfix` (goldenPlan Phase 1 match 2) | mine | win (lives 150 to 0; orders 133, 132 ok; Bloon Boost + 58 regrow Pink groups from round 10, three farms and two Apprentices sold for it) | 12 | - (earliest fault: strategy, income 271 at round 10) |
 | `arena_20261127_p1m1` | 2026-11-27 | plan bot, main 26656d1f (goldenPlan Phase 1 match 1) | shipwreck | win (lives 150 to 0; orders 167, 167 ok; Bloon Boost + 1 BFB at round 22; no farm placed: `map_spots` gave no farm spot on this side) | 23 | - (earliest fault: strategy, empty plan) |
 | `arena_20261127_net8` | 2026-11-27 | net corrR_6 (kill check, defence answer, no own farm sale, both kill fixes) | leaky_pipes | loss (lives 0 to 89; orders 379, 373 ok) | 28 | actuation |
