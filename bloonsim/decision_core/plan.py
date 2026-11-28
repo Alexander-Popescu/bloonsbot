@@ -46,7 +46,7 @@ class Params:
     #: half the starting lives: leaks down to here are free, every life below is kept if anything keeps it
     HALF_LIVES: int = 75
     #: the life budget (``react.within``): a fork's lives left, after ``DEFEND_MARGIN`` times its loss, are at least
-    #: the larger of ``LIFE_FLOOR`` and ``LIFE_SHARE`` x our lives
+    #: the larger of ``LIFE_FLOOR`` and ``LIFE_SHARE`` x the match's starting lives
     LIFE_FLOOR: int = 60
     LIFE_SHARE: float = 0.55
     #: the lives above half are spread over this many rushes (:func:`spare`)
@@ -55,10 +55,6 @@ class Params:
     FARM_COLLECT: float = 0.98
     #: a defence holds only if it would still hold with this many times the lives the fork loses
     DEFEND_MARGIN: float = 1.25
-    #: the late defence (``PlanPlayer._late``): (round, tower type, path index, tier on that path, towers, tier on the
-    #: other path): from 3 rounds before the round on, until that many towers of the type have both tiers
-    LATE_SET: tuple = ((13, "MonkeyApprentice", 1, 3, 2, 0), (21, "MonkeyApprentice", 1, 3, 4, 0),
-                       (24, "Bloonchipper", 0, 4, 1, 2))
     # ---- react ----
     #: the least a hold fork looks ahead (ticks); it runs on while a sent bloon is left (``run``'s ``sent``)
     HOLD_TICKS: int = 1200
