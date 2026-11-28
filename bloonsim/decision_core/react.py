@@ -197,7 +197,7 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
     ``counter_lag`` ticks from now; every
     send of either stream when its sender's cash pays it too. ``foe``:
     the stream's target uses every defensive power he holds (:func:`powers`; ours: the bot's) as soon as the engine
-    takes it while sent bloons are on his track. With a stream the fork ends
+    takes it from the end of the first chunk in which he has lost a life in the fork on. With a stream the fork ends
     when the streams are out and their bloons gone (``whole``: not then; it runs its ``ticks``, the plan followed
     and, with ``towers``, the defence thinking to its last chunk); with ``need`` (the race of a kill) also once he has lost ``need``
     lives or we have lost ours (no margin: a kill's start puts :data:`DEFEND_MARGIN` on the lives returned).
@@ -321,16 +321,16 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
             break
         r.step(pr.CHUNK_TICKS)
         now = int(r.lives(him))
-        if foe and r.sent_alive(1 - by):
-            from bloonsim.league.game import BOT_POWERS
-
-            for a in powers(r.state, 1 - by, gd, BOT_POWERS if 1 - by == me else None):
-                r.submit(1 - by, a.actions[0])
         if answer is not None:
             answer(r, int(r.tick) - t0)
         hurt, was = hurt + (was - now if 0 < was - now < _EXTRA_LIVES // 2 else 0), now
         now = int(r.lives(me))
         lost, ml = lost + (ml - now if ml - now < _EXTRA_LIVES // 2 else 0), now
+        if foe and (hurt if 1 - by == him else lost) > 0:
+            from bloonsim.league.game import BOT_POWERS
+
+            for a in powers(r.state, 1 - by, gd, BOT_POWERS if 1 - by == me else None):
+                r.submit(1 - by, a.actions[0])
         died = died if died is not None or lost < real else int(r.tick) - t0
         if need is not None and (hurt >= need or lost >= real):
             break
@@ -1747,8 +1747,8 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFA
     (:func:`answers` on the fork's board, no sale, no tower ordered on in the same chunk) that his cash pays; his
     income comes as the fork pays it. The list is made again only when his towers or the camo on his side
     (:func:`_camo`) changed, or his cash now pays one it did not pay when listed. One the engine refuses is not
-    tried again. His powers (Tower Boost among them) are not used here: he uses them when the bloons are on his
-    track (:func:`run` with ``foe``)."""
+    tried again. His powers (Tower Boost among them) are not used here: he uses them once he has lost a life in the
+    fork (:func:`run` with ``foe``)."""
     from bloonsim.match.actions import SellTower
     from bloonsim.opponent.types import band_of
 
