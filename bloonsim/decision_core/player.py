@@ -969,7 +969,7 @@ class PlanPlayer:
             if r is not None:
                 snap, his = clone_state(st), tuple(st.config.loadouts[1 - me].towers)
                 j.start(lambda: ("holds", r, R.kill_holds(snap, me, self.gd, his, r[0], r[1], self.his_extra_lives,
-                                                          self.pr), int(snap.players[me].lives)))
+                                                          self.pr, self.opening), int(snap.players[me].lives)))
                 return None
         elif out is not None and out[0] == "holds":
             j.passed += bool(out[2])
