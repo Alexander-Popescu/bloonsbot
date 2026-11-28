@@ -726,8 +726,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     the answers' order, until one holds: that one is the waiting fork (the purchase a think buys once the cash
     is there); when none holds, the one that loses fewest lives (its row's ``keep``: it loses fewer than the fork
     with no answer). While the fork with no answer loses lives to his sent bloons, each such purchase that farm
-    sales pay (:func:`_paid`: the fewest) is also forked bought now, its sales first: the first that holds and loses
-    fewer lives than its waiting fork is taken (the liquidity :func:`reserve` counts is the liquidity used).
+    sales pay (:func:`_paid`: the fewest) is also forked bought now, its sales first: the first that holds while its
+    waiting fork is past the life budget (not :func:`within`) is taken; a wait within the budget keeps the farms.
     An answer that does not hold is bought only if its fork ends better than the waiting one.
     While a think finds the position not holding, no economy purchase is made (:func:`money_step`). A power (Red Hot
     Spikes, Tower Boost) is forked only when no answer the cash pays holds,
@@ -736,7 +736,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     (``deep``); above that the bot buys from cash, waits for cash or takes the leak (the cash answers hold by the
     round's lives budget, ``plan.past``). The emergency bundles are forked when no answer or power holds, no power is
     good enough, no waiting fork holds and the fork with no answer loses lives to his sent bloons; not ``deep``, only
-    a bundle that holds is taken.
+    when the waiting fork (none: the fork with no answer) is past the life budget, and only a bundle that holds is
+    taken.
     A power whose fork ends at or above half counting the margin is good enough (:data:`HOLD_N` of them
     per resort are forked): when no cash answer holds, the good-enough one whose fork ends with the most economy
     is taken, the earlier in the order on a tie. The emergency bundles: the
@@ -778,6 +779,7 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     # f: a ``run`` result (f[0] the lives lost, f[5] those lost to his sent bloons)
     holds = lambda f: f[0] == 0 if zero else within(end_of(f, me), lives, start, pr) \
         and f[0] - f[5] <= nat0  # noqa: E731
+    over = lambda f: not within(end_of(f, me), lives, start, pr)  # noqa: E731 - a fork past the life budget
     # the order of fork ends: ``plan.score`` of the lives left after the margin, from the round's start lives, and
     # the economy with what the board retains (:func:`retained`); dead, of the lives the fork's leak takes past
     # zero, then the ticks to the death
@@ -925,8 +927,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             if b.sells and base[5] > 0:  # paid now by farm sales while his bloons cost lives: forked bought now
                 f = fork(b.actions)
                 row("answer", b.label, f, "refused by the engine in the fork" if f[4] else None, cost=b.cost,
-                    sells=list(b.sells))
-                if not f[4] and holds(f[6]) and f[2] < waits[-1][0][0]:  # holds, and waiting loses more lives
+                    sells=list(b.sells), wait=waits[-1][0][0])  # wait: the lives its waiting fork loses
+                if not f[4] and holds(f[6]) and over(waits[-1][0]):  # holds, and waiting is past the budget
                     rows.append({"kind": "answer", "what": b.label, "state": "taken"})
                     memo.clear()
                     return b
@@ -960,7 +962,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             held.append(a)
         elif f[2] < base[2]:
             bestp = max(bestp or (f[1], a, f[2]), (f[1], a, f[2]), key=lambda x: x[0])
-    bundled = sales and not held and not good and not waited and base[5] > 0
+    bundled = sales and not held and not good and not waited and base[5] > 0 and \
+        (deep or over(w0 if waits else base[6]))
     bestb: tuple[Any, Answer | None, int] | None = None  # (rank, bundle, lives lost) of the bundle losing fewest
     if bundled:  # the emergency bundles (:func:`_bundles`) bought now in one order
         money, farms = float(state.players[int(me)].cash) - spent, _farm_sales(state, me, gd)
