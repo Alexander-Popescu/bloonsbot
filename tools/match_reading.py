@@ -1179,6 +1179,7 @@ KILL_WINDOW_TAIL = 1800
 SCAN_MAX_LOSS = 10
 _KILL_ORDER = re.compile(r"^t(?P<t>\d+) r(?P<r>\d+) kill (?P<label>\S+\|\S*) \$(?P<cost>\d+)")
 _KILL_ISSUED = re.compile(r"^t(?P<t>\d+) r\d+ kill issued (?P<label>\S+?): ")
+_KILL_START = re.compile(r"^t(?P<t>\d+): (?:race )?kill started: ")
 _SCAN_FORECAST = re.compile(r"^t(?P<t>\d+) r(?P<r>\d+) scan: .*?the board loses (?P<lost>\d+) of (?P<of>\d+) lives"
                             r"(?P<dead> \(dead at t\d+\))? \[forecast t(?P<f>\d+), (?P<n>\d+) ticks\] -> (?P<then>.*)$")
 _BLOONSET = re.compile(r"bloonset='(?P<b>[^']+)'")
@@ -1190,9 +1191,38 @@ def plan_sets(label: str) -> dict[str, int]:
     modifiers dropped: the act row names the bloonset)."""
     out: dict[str, int] = {}
     for part in label.split("|")[0].split("+"):
-        m = re.match(r"(\d+)x(\S+)", part)
+        m = re.match(r"(\d+)x ?(\S+)", part.strip())
         if m:
             out[m.group(2)] = out.get(m.group(2), 0) + int(m.group(1))
+    return out
+
+
+def plan_kills(dec: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The kills of the plan player's records (``type`` "plan", ``decision_core/player.py``): each "kill started"
+    note with the last GUARANTEED KILL row of a think before it (its sends, price, the predicted lives: its damage up
+    to his lives), its
+    ``end`` the think that called it off or found it succeeded, the next start, or none (the log's end)."""
+    out: list[dict[str, Any]] = []
+    row = cur = None
+    for r in dec:
+        if r.get("type") != "plan":
+            continue
+        for x in (r.get("rows") or ()) if r.get("think") in (None, r.get("tick")) else ():
+            what = str(x.get("what") or "")
+            if x.get("state") == "GUARANTEED KILL":
+                row = x
+            elif cur is not None and x.get("state") == "taken" and ("called off" in what or "has succeeded" in what):
+                cur["end"], cur = int(r["tick"]), None
+        for n in r.get("notes") or ():
+            m = _KILL_START.match(str(n))
+            if m and row is not None:
+                if cur is not None:
+                    cur["end"] = int(m.group("t"))
+                cur = {"tick": int(m.group("t")), "round": int(r.get("round") or 0), "label": str(row.get("what")),
+                       "cost": int(row.get("cost") or 0), "predicted": min(int(row.get("damage") or 0),
+                                                                           int(row.get("lives") or 0)), "think": None,
+                       "plan_s": None, "end": 10 ** 9}
+                out.append(cur)
     return out
 
 
@@ -1284,13 +1314,15 @@ def verdicts(R: dict[str, Any]) -> dict[str, Any] | None:
             m = _KILL_ISSUED.match(o)
             if m:
                 issued_at.setdefault(m.group("label"), int(m.group("t")))
+    old = len(orders)
+    orders += plan_kills(dec)  # the plan player's records: its sends are those of the kill's bloonsets in its window
     for k, o in enumerate(orders):
-        nxt = next((x["tick"] for x in orders[k + 1:] if x["label"] != o["label"]), None)
-        end = issued_at.get(o["label"], nxt if nxt is not None else 10 ** 9)
+        nxt = next((x["tick"] for x in orders[k + 1:old] if x["label"] != o["label"]), None)
+        end = o.pop("end") if k >= old else issued_at.get(o["label"], nxt if nxt is not None else 10 ** 9)
         sets = plan_sets(o["label"])
         sends = [a for a in act if a.get("kind") == "SendBloons" and a.get("tick") is not None
-                 and o["tick"] <= int(a["tick"]) <= end and o["label"] in plans_of.get(str(a.get("decision_id")), ())
-                 and bloonset(a) in sets]
+                 and o["tick"] <= int(a["tick"]) <= end and bloonset(a) in sets
+                 and (k >= old or o["label"] in plans_of.get(str(a.get("decision_id")), ()))]
         landed = [a for a in sends if a.get("ok")]
         drops = Counter(d for d in (_drop_kind(a) for a in sends) if d)
         refused = sum(1 for a in sends if not a.get("ok") and not _drop_kind(a))
@@ -1546,7 +1578,8 @@ def markdown(R: dict[str, Any]) -> str:
     pl = rec["players"]
     L = [f"# Match reading: {Path(R['trace']).stem}", ""]
     # 1. match
-    room = (rec.get("room") or {}).get("name") or None
+    # the trace's room, else the arena the live runner entered (summary.json ``arena.arena``)
+    room = (rec.get("room") or {}).get("name") or (((sess or {}).get("summary") or {}).get("arena") or {}).get("arena")
     t0, t1 = rec["ticks"]
     L += ["## 1. Match", ""]
     L.append(f"* Map **{rec['map']}**, mode {rec['mode']} ({rec['ruleset']}), arena room "
