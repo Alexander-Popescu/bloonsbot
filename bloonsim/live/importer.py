@@ -66,7 +66,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
-from bloonsim.constants import BLOON_TYPE_FLAGS, DT, STATUS_FLAGS, TARGET_MODE_FLAGS
+from bloonsim.constants import BLOON_TYPE_FLAGS, DT, REGROW_INTERVAL_S, STATUS_FLAGS, TARGET_MODE_FLAGS
 from bloonsim.f32 import f32
 from bloonsim.trace import format as F
 
@@ -336,6 +336,10 @@ class Importer:
         self.head: list[tuple[str, int] | None] = [None, None]
         self.prev: dict[int, "Frame"] = {}
         self.sent_ids: list[set[int]] = [set(), set()]
+        #: per field: regrow bloon id -> (its Regen type history, ``BloonTable.regrow_history``; its regrow timer),
+        #: tracked from the spawns seen (:meth:`_bloons`)
+        self.regrow_ids: list[dict[int, tuple[tuple[int, ...], float]]] = [{}, {}]
+        self.regrow_unknown = 0  # regrow bloons first seen with no spawn and no parent (no history: they never regrow)
         self.grabbed: list[set[int]] = [set(), set()]  # bloon ids seen with BloonChipperSuck (a chipper's store)
         self.grab_origin: list[dict[int, tuple[float, float]]] = [{}, {}]  # grab task id -> its first frame's px/py
         self.natural_ids: list[dict[int, int]] = [{}, {}]  # natural top-level bloon id -> type flag at spawn
@@ -1304,6 +1308,46 @@ class Importer:
                    for p in (self.prev[s].bloons if s in self.prev else ())
                    if p["flags"][F.BLOON_FLAG_POPPED_BYTE] and not p["removed"]
                    and _BLOON_BY_FLAG.get(int(p["type"])) in index]
+        # the frame has no sent mark and no parent id: a new bloon that is not a fresh spawn (a child of a pop, or the
+        # new bloon of a regrow, UpgradeBloon) takes the sent mark of the nearest bloon of the previous frame on its
+        # path that was popped or is gone in this one (engine.bloons._pop / _regrow copy ``sent`` the same way)
+        now_ids = {int(b["id"]) for b in fr.bloons if not b["removed"]}
+        gone = [(int(p["path_index"]), float(p["distance"]), int(p["id"]))
+                for p in (self.prev[s].bloons if s in self.prev else ())
+                if not p["removed"] and (p["flags"][F.BLOON_FLAG_POPPED_BYTE] or int(p["id"]) not in now_ids)]
+        # the frame has no Regen type history and no regrow timer either (the Regen status record's duration and
+        # remaining stay 2.0). A fresh spawn's history is its type and its timer starts at 0, then runs with the
+        # frames; a new bloon that is
+        # not a fresh spawn takes them from the nearest gone bloon on its path whose history can make its type: a
+        # type of the history is a regrow (the history cut back to it, the timer at 0: engine.bloons._regrow), a
+        # descendant of its last type is a child (the types down to it pushed; the parent's timer for its first
+        # child listed, 0 for the others: engine.bloons._pop)
+        from bloonsim.engine.status import _GLUE_MASK, _PAUSE_MASK
+
+        rg = self.regrow_ids[s]
+        desc = tables(gd).descendants
+        timed: set[int] = set()  # gone bloons whose timer a child has taken
+
+        def lineage(path: int, d: float, c: int) -> tuple[tuple[int, ...], float] | None:
+            best = None
+            for g in gone:
+                h = rg.get(g[2])
+                if g[0] != path or h is None or not (c in h[0] or c in desc[h[0][-1]]):
+                    continue
+                if best is None or abs(d - g[1]) < abs(d - best[1]):
+                    best = g
+            if best is None:
+                return None
+            h, t0 = rg[best[2]]
+            if c in h:
+                return h[:h.index(c) + 1], 0.0
+            while h[-1] != c:  # the layers between (a pop through several layers within one frame)
+                h += (next(k for k in kids[h[-1]] if k == c or c in desc[k]),)
+            if best[2] in timed:
+                return h, 0.0
+            timed.add(best[2])
+            return h, t0
+
         for b in fr.bloons:
             if b["removed"]:
                 continue
@@ -1315,22 +1359,52 @@ class Importer:
             x, y = self.ctx.xy(s, float(b["x"]), float(b["y"]))
             dist = f32(float(b["distance"]))
             route = self.routes.resolve(s, int(b["path_index"]), float(dist), x, y)
-            if bid not in prev_ids and self.n > 0 and float(dist) <= SPAWN_DISTANCE:
-                par = next((p for p in parents if p[0] == int(b["path_index"]) and index[name] in p[2]
-                            and abs(float(dist) - p[1]) <= CHILD_DISTANCE), None)
-                if par is not None:
-                    par[2].remove(index[name])
-                elif head_spawned and head_spawned[0] == name and head_spawned[1] > 0:
-                    self.sent_ids[s].add(bid)
-                    head_spawned = (name, head_spawned[1] - 1)
-                elif spawning:
-                    nat[bid] = int(b["type"])
             mask = int(b["status_mask"])
+            if bid not in prev_ids:
+                h = None
+                if self.n > 0:
+                    par = next((p for p in parents if p[0] == int(b["path_index"]) and index[name] in p[2]
+                                and abs(float(dist) - p[1]) <= CHILD_DISTANCE), None) \
+                        if float(dist) <= SPAWN_DISTANCE else None
+                    if par is not None or float(dist) > SPAWN_DISTANCE:
+                        if par is not None:
+                            par[2].remove(index[name])
+                        src = min((g for g in gone if g[0] == int(b["path_index"])),
+                                  key=lambda g: abs(float(dist) - g[1]), default=None)
+                        if src is not None and src[2] in self.sent_ids[s]:
+                            self.sent_ids[s].add(bid)
+                        h = lineage(int(b["path_index"]), float(dist), index[name])
+                    else:
+                        h = ((index[name],), 0.0)
+                        if head_spawned and head_spawned[0] == name and head_spawned[1] > 0:
+                            self.sent_ids[s].add(bid)
+                            head_spawned = (name, head_spawned[1] - 1)
+                        elif spawning:
+                            nat[bid] = int(b["type"])
+                if mask & _REGEN:
+                    if h is not None:
+                        rg[bid] = h
+                    else:
+                        self.regrow_unknown += 1
+                        if self.regrow_unknown == 1:
+                            self.ctx.notes.append(f"regrow bloon {bid} ({name}) of field {s} first seen at tick {T} "
+                                                  "with no spawn and no parent: no regrow history (counted in "
+                                                  "Importer.regrow_unknown)")
+            elif bid in rg:
+                # the timer of engine.bloons (status.regrow_rate: paused, also while a Bloonchipper's grab holds the
+                # bloon, the engine's BF_LOCKED; half rate when glued)
+                h, t = rg[bid]
+                t += 0.0 if mask & (_PAUSE_MASK | STATUS_FLAGS["BloonChipperSuck"]) else \
+                    float(DT) * (0.5 if mask & _GLUE_MASK else 1.0)
+                rg[bid] = (h, t - REGROW_INTERVAL_S if t >= REGROW_INTERVAL_S else t)
             r = routes.get(route)
             ug = bool(r.underground_mask(np.array([dist], dtype=np.float32))[0]) if (r is not None and r.underground) \
                 else False
+            h = rg.get(bid) if mask & _REGEN else None
             rows.append({"id": bid, "alive": True, "popped": bool(b["flags"][F.BLOON_FLAG_POPPED_BYTE]),
-                         "type_idx": index[name], "spawned_type_idx": index[name], "health": f32(float(b["health"])),
+                         "type_idx": index[name], "spawned_type_idx": h[0][0] if h else index[name],
+                         "regrow_timer": f32(h[1]) if h else f32(0.0),
+                         "health": f32(float(b["health"])),
                          "max_health": f32(float(b["max_health"])), "route": route, "distance": dist, "x": x, "y": y,
                          "camo": bool(mask & _CAMO), "regrow": bool(mask & _REGEN), "sent": bid in self.sent_ids[s],
                          "natural": bid in nat, "underground": ug, "spawn_round": side.round.round,
@@ -1344,8 +1418,11 @@ class Importer:
             if bid in nat and int(b["type"]) != nat[bid]:
                 del nat[bid]
         self.sent_ids[s] &= alive_now
+        for bid in [k for k in rg if k not in alive_now]:
+            del rg[bid]
         tb = BloonTable()
         tb.append_rows(rows)
+        tb.regrow_history = {k: h[0] for k, h in rg.items()}
         side.bloons = tb
         if alive_now:  # engine-created bloons (a fork's next spawns) must sort after the client's ids
             self.ms.ids.next_id = max(self.ms.ids.next_id, max(alive_now) + 1)

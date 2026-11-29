@@ -58,6 +58,29 @@ def landing(sessions: list[Path]) -> None:
         for k in sorted(by):
             print(row(k, by[k]))
         print(row("every kind", [x for v in by.values() for x in v]))
+    from bloonsim.decision_core.react import PANEL_DELAY_TICKS, PANEL_KINDS
+
+    print(f" panel actions by decision (forks assume {PANEL_DELAY_TICKS} each): the decision's state tick -> its first "
+          "action's event; the event before -> each later action's event")
+    for label, ss in (("arena sessions from 2026-11-26", [s for s in sessions if s.name >= "arena_20261126"
+                                                          and s.name.startswith("arena_")]),
+                      ("the last arena session", [s for s in sessions if s.name.startswith("arena_")][-1:])):
+        first, later = [], []
+        for s in ss:
+            at = {r["seq"]: r["tick"] for r in jl(s / "lat.jsonl")}
+            last: dict[int, int] = {}
+            for r in jl(s / "act.jsonl"):
+                ev = (r.get("effect") or {}).get("event_tick")
+                if ev is None or r["kind"] not in PANEL_KINDS or r["decision"] not in at:
+                    continue
+                d = r["decision"]
+                (later if d in last else first).append(ev - last.get(d, at[d]))
+                last[d] = ev
+        print(f" {label} ({len(ss)} sessions)")
+        print(row("first action", first))
+        print(row("each later action", later))
+        for name, xs in (("first", first), ("later", later)):
+            print(f"  {name}: p25 {q(xs, .25):.0f} p75 {q(xs, .75):.0f} mean {sum(xs) / max(1, len(xs)):.0f}" if xs else "")
     print(" plan sessions, the action's own frame -> first ring input -> last ring input -> game event, ticks at 60 Hz"
           " (check: verify ticks / wall ticks)")
     parts: dict[str, list[list[float]]] = defaultdict(lambda: [[], [], [], []])

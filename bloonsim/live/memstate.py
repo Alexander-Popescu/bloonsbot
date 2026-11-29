@@ -246,7 +246,9 @@ RECORDER_GAPS: tuple[RecorderGap, ...] = (
         "bloon natural / sent flag and regrow state",
         "fork: round completion (natural list), regrow target and timer",
         "bloon record: CBloon natural-list membership, spawned type (CRegenStatusEffect type), regrow timer.",
-        "sent = spawned while a sent wave was head; regrow target = current type"),
+        "sent = spawned while a sent wave was head; regrow history and timer tracked from the spawn seen, a child's "
+        "or a regrown bloon's from the nearest gone bloon on its path (Importer._bloons); none for a bloon first "
+        "seen with neither"),
     RecorderGap(
         "status-effect parameters",
         "fork: slows, glue, stun, DoT on bloons",

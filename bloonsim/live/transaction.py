@@ -3,7 +3,9 @@
 A decision's actions become one :class:`Transaction`: ordered :class:`Step` s, each with its input, the gap before
 it (commit to commit: the burst's schedule for sends, ``RushPlan.burst()``; the pro executor table's median of the
 pair otherwise, ``rush/human_timing.json`` key ``executor``), a deadline (ticks from the decision tick: the
-step's offset + the p95 of its gap kind + 60) and a verify predicate on the memory feed (:func:`verify_predicate`).
+step's offset + the p95 of its gap kind + 60; a step submitted after its offset: that window from its submit; a
+step other than a send has none before its submit, it waits for the step before it) and a verify predicate on the
+memory feed (:func:`verify_predicate`).
 
 :class:`Runner` holds one active transaction (a new one queues behind it) and
 
@@ -302,7 +304,7 @@ class _Live:
     tx: Transaction
     seq: int
     next: int = 0
-    #: index -> [ticket, before obs, t_submit, t_input]
+    #: index -> [ticket, before obs, t_submit, t_input, the tick it was submitted at]
     inflight: dict[int, list[Any]] = field(default_factory=dict)
     results: dict[int, StepResult] = field(default_factory=dict)
     cancelled: str | None = None
@@ -571,10 +573,15 @@ class Runner:
         live, tk = self._active, self._now_tick()
         if live is None or tk is None:
             return
-        base = live.tx.decision_tick if live.base_tick is None else live.base_tick
+        start = live.tx.decision_tick if live.base_tick is None else live.base_tick
         for i, st in enumerate(live.tx.steps):
             if i in live.results:
                 continue
+            ent = live.inflight.get(i)
+            if ent is None and st.verify != "send_queued":
+                continue  # it waits for the step before it: its deadline counts from its own submit
+            # a step submitted after its offset (the steps before it took longer) keeps its whole window
+            base = start if ent is None or ent[4] is None else max(start, int(ent[4]) - st.offset_ticks)
             if tk > base + st.deadline_ticks:
                 inflight = i in live.inflight
                 if not inflight and st.verify == "send_queued" and i >= live.next:
@@ -680,13 +687,13 @@ class Runner:
                     ticket = self.enactor.submit(st.action, tick=int(tk if tk is not None else live.tx.decision_tick),
                                                  obs=self._obs, decision=dec, early=False)
             except Exception as e:  # noqa: BLE001 - a submit that raises is a failed step, never re-issued
-                live.inflight[i] = [None, self._obs, t0, None]
+                live.inflight[i] = [None, self._obs, t0, None, tk]
                 self._final(live, i, "failed", f"submit raised {type(e).__name__}: {e}")
                 continue
             self.submitted += 1
             live.sent += 1
             live.sent_idx.add(i)
-            live.inflight[i] = [ticket, self._obs, t0, None]
+            live.inflight[i] = [ticket, self._obs, t0, None, tk]
             self._by_ticket[id(ticket)] = (live, i)
             # an enactor that finished the ticket inside submit (FakeEnactor threaded=False) reports it on its next
             # poll: nothing to do here
