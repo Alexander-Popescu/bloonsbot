@@ -185,6 +185,7 @@ class NavConfig:
     # the match
     match_start_s: float = 180.0
     lobby_reready_s: float = 8.0
+    lobby_dead_s: float = 45.0  # a lobby with no module change and no input this long: left by its quit exit
     # the rematch lobby (e10_match4): its exit not live yet (Setup / WaitForOpponent / PayOut / REMATCH? entering)
     # waited this long from the first read of it, then stuck; after the exit press took (or the lobby backs out by
     # itself: CLobbyModule_BackOut), the way out to the menu is waited for this long, then stuck
@@ -1376,6 +1377,9 @@ class PickLoadout(Goal):
             return _fail(f"the lobby closed ({c.role})", **self.detail())
         if self.lobby_t0 is None:
             self.lobby_t0 = now
+        dead = nav.lobby_dead(snap, c)
+        if dead is not None:
+            return dead
         stage_fn = getattr(snap, "lobby_stage", None)
         stage = stage_fn() if callable(stage_fn) else None
         if stage is not None and stage != "CLobbyModule_TowerSelect" and self.picker_t0 is not None \
@@ -1554,7 +1558,8 @@ def _same_place(a: tuple, b: tuple) -> bool:
 class WaitMatchStart(Goal):
     """Wait for the match after READY. [e10_match7] A map skip sends the lobby back to CLobbyModule_TowerSelect with
     the picks reset: then the loadout is picked again (a fresh :class:`PickLoadout` over the towers of the last
-    ``pick_loadout``) and READY pressed again; the stuck rule never ends a live lobby."""
+    ``pick_loadout``) and READY pressed again. A lobby with no module change and no input for ``lobby_dead_s`` is
+    left by its quit exit (:meth:`Navigator2.lobby_dead`); once it is gone the goal fails with 'the lobby closed'."""
 
     name = "wait_match_start"
     ends_on_disconnect = True
@@ -1583,6 +1588,11 @@ class WaitMatchStart(Goal):
             stage_fn = getattr(snap, "lobby_stage", None)
             stage = stage_fn() if callable(stage_fn) else None
             wanted = getattr(nav, "last_loadout", None)
+            dead = nav.lobby_dead(snap, c)
+            if dead is not None:
+                return dead
+            if stage is not None and stage != "CLobbyModule_TowerSelect":
+                self.picker = None  # the lobby left the tower select: nothing to pick there
             if self.picker is None and wanted and stage == "CLobbyModule_TowerSelect" \
                     and set(wanted) - {s.tower for s in nav._slots(ws) if s.tower}:
                 # the picks are gone (a map skip): pick the loadout again
@@ -1660,6 +1670,7 @@ class Navigator2:
         self.last_snapshot: Any = None
         self.last_card_texts: list[str] = []
         self._lobby_stage: str | None = None
+        self._lobby_stage_t = 0.0
         self._truncated_logged = False
         self._trunc_note: tuple | None = None
         #: the informational window flags last logged (``Geometry.window_notes``; never a hold)
@@ -1960,7 +1971,7 @@ class Navigator2:
         stage_fn = getattr(snap, "lobby_stage", None)
         stage = stage_fn() if callable(stage_fn) else None
         if stage != self._lobby_stage:  # ui-tree-2: the lobby's module (TowerSelect, WaitForOpponent, ...)
-            self._lobby_stage = stage
+            self._lobby_stage, self._lobby_stage_t = stage, self.clock()
             if stage is not None:
                 lb = snap.screen_widget("CLobbyScreen") if callable(getattr(snap, "screen_widget", None)) else None
                 ex = getattr(lb, "extra", None) or {}
@@ -2736,6 +2747,22 @@ class Navigator2:
         ex = getattr(lb, "extra", None) or {}
         return {k: ex.get(k) for k in ("lobby_module", "lobby_state", "lobby_phase", "lobby_next")
                 if ex.get(k) is not None}
+
+    def lobby_dead(self, snap: Any, c: Classified) -> Act | None:
+        """The lobby goals' leave rule: on the lobby for over ``lobby_dead_s`` with no module change and no input
+        sent, its catalogued quit exit is pressed (only while the module is live, phase 2: the only phase
+        CLobbyScreen::Process hands a press on). The goal then fails with 'the lobby closed' when the screen is
+        left, and the caller enters the arena again. None: not that long yet / no live quit exit in the tree."""
+        idle = self.clock() - max(self._dwell_t0, self._lobby_stage_t, self._last_input or 0.0)
+        info = self.lobby_info(snap)
+        if idle <= self.cfg.lobby_dead_s or info.get("lobby_phase") not in (None, LOBBY_LIVE_PHASE):
+            return None
+        e = next((x for x in (c.spec.exits if c.spec is not None else ()) if x.meaning == "quit"), None)
+        rk = self.rank_exit(snap, c, e) if e is not None else None
+        if rk is None or rk.best is None:
+            return None
+        return _click(rk.best, f"lobby: no module change and no input for {idle:.0f} s "
+                               f"({info.get('lobby_module')}): its quit exit", rk)
 
     def _rematch_act(self, snap: Any, c: Classified, st: LeaveState) -> Act:
         """The rematch lobby (e10_match4: Setup -> WaitForOpponent -> PayOut -> CLobbyModule_Rematch 'REMATCH?'):
