@@ -1331,15 +1331,13 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
     value (at least 0); no such purchase: (the price of the one whose fork loses fewest lives less the farms' sale
     value, None). ``memo`` (the caller's, emptied when our towers and tiers, the round or his farms change): each
     fork's end kept by his stream, our purchase and Tower Boost, and the result kept by his rushes and our lives, so
-    a call forks only what was not forked before. No fork is started ``pr.READY_S`` wall seconds after the call
-    began: the call returns the last result found (``memo``'s ``"last"``; none: (0, None)) and the next call goes
-    on from the forks kept."""
-    import time
-
+    a call forks only what was not forked before. A call starts at most ``pr.READY_FORKS`` forks not in ``memo``;
+    one more needed: the call returns the last result found (``memo``'s ``"last"``; none: (0, None)) and the next
+    call goes on from the forks kept."""
     from bloonsim.league.game import BOT_POWERS
     from bloonsim.match.snapshot import clone_state
 
-    me, him, memo, t_end = int(me), 1 - int(me), {} if memo is None else memo, time.perf_counter() + pr.READY_S
+    me, him, memo, new = int(me), 1 - int(me), {} if memo is None else memo, [0]
     if "answers" not in memo:
         memo["answers"] = sorted((a for a in answers(state, me, gd, towers, steps, sold, (), 0.0, pr) if a.cost > 0),
                                  key=lambda a: a.cost)
@@ -1360,9 +1358,10 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
         """(whether it holds, the lives it loses, the rank of its end) of ``stream`` at our board with ``buy``
         (price ``cost``) issued at his first send and Tower Boost (``boost``) once a bloon he sent is on our track."""
         k = (tuple(map(repr, stream)), tuple(map(repr, buy)), boost)
-        if k not in memo and time.perf_counter() > t_end:
-            raise _Late
         if k not in memo:
+            if new[0] >= pr.READY_FORKS:
+                raise _Late
+            new[0] += 1
             ms, paid, at = clone_state(state), _paid("", buy, cost, cash, mine), []
             if paid.short:  # a readiness purchase beyond our money: its price in our cash
                 ms.players[me].cash = max(cash, cost)
@@ -1394,7 +1393,7 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
 
 
 class _Late(Exception):
-    """:func:`reserve`'s wall time is spent."""
+    """:func:`reserve`'s forks of one call are spent."""
 
 
 def _ready(state: Any, me: int, gd: Any, todo: Sequence[Answer], rush: Sequence[Any] | None, fork: Any,

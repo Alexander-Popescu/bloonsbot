@@ -108,8 +108,8 @@ class Params:
     AHEAD_ROUNDS: int = 1
     #: his money for a rush (``react._threats``) is rounded to the nearest power of this
     WEALTH_STEP: float = 1.25
-    #: the readiness check (``react.reserve``) starts no fork after this many wall seconds in one call
-    READY_S: float = 0.4
+    #: the readiness check (``react.reserve``) starts at most this many new forks in one call
+    READY_FORKS: int = 12
     #: an emergency bundle (``react._bundles``) merges at most this many single purchases
     BUNDLE_N: int = 4
     # ---- danger ----
