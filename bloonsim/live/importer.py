@@ -1190,6 +1190,7 @@ class Importer:
         mx, my = rec.get("manual_x"), rec.get("manual_y")
         if not _nan(mx) and not _nan(my) and t.aim_point is not None:
             t.aim_point = self.ctx.xy(s, float(mx), float(my))
+            t.flags["hand_aimed"] = True  # the aim read from the game is the player's own: no fork re-aims it
         ang = rec.get("angle")
         if not _nan(ang):
             # the game's +0xbc (RadToDeg(atan2 in [0, 2pi)) + 90) and the simulator heading (0 = up, clockwise) it
