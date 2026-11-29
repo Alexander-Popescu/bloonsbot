@@ -27,9 +27,9 @@ Every call (:meth:`PlanPlayer.act`): bananas are collected; then
    cash; no new kill in the round of a call-off); else **the
    plan**: what :func:`~.plan.next` plays now (a due defence step, read before the think and played instead of
    it); else **the readiness purchase** (``react.reserve``'s second term: his rush to come is held by no bundle
-   our cash and farms pay) once the cash covers it, no economy purchase before it; else **the economy**
+   our cash pays) once the cash covers it, no economy purchase before it; else **the economy**
    (:meth:`PlanPlayer._economy`): the farm step or eco send of shortest payback (:meth:`PlanPlayer._choose_eco_action`) paid from the cash above the
-   defence reserve (:meth:`PlanPlayer._defense_reserve`: what defence needs less our farms' sale value), made when its fork is within the life budget
+   defence reserve (:meth:`PlanPlayer._defense_reserve`: the price of what defence needs), made when its fork is within the life budget
    or loses no more than the last think's loss that no purchase reduces (``react.licensed``, ``react.unreduced``:
    such a think counts as holding, for the kill too). What is done is read from the board.
 
@@ -640,17 +640,17 @@ class PlanPlayer:
         economy purchase (``react.money_step``: after a think that bought nothing and found the position holding;
         ``react.licensed``: its fork within the life budget). A refusal of ``licensed`` is not asked again while
         what the think depends on (:meth:`_key`), our lives and the purchase's first action are the same. The
-        readiness purchase (``react.reserve``'s second term, the promote, priced on the board now) in its place while
-        our cash pays it now or within two payouts of our income (the farm step's hold): bought from cash, by
-        ``money_step`` alone and in the round of a sale too (it is defence: no ``licensed`` fork); further off (or
-        no longer priced on this board), the economy goes on with no reserve held for it."""
+        readiness purchase (``react.reserve``'s second term, the promote, priced on the board now) is the next
+        purchase: no economy purchase while it is named (its price is held), and it is bought from cash once our cash
+        covers it, by ``money_step`` alone and in the round of a sale too (it is defence: no ``licensed`` fork); no
+        longer priced on this board, the economy goes on with no reserve held for it."""
         from bloonsim.lab.answers import price_actions
 
         reserve, promote = self._defense_reserve(st, me)
-        cash, income = float(st.players[me].cash), float(st.players[me].income)
+        cash = float(st.players[me].cash)
         if promote is not None:
             c = price_actions(st, me, self.gd, promote[0])
-            promote, reserve = (None, 0.0) if c is None or c > cash + 2 * income + 1e-6 else ((promote[0], c), reserve)
+            promote, reserve = (None, 0.0) if c is None else ((promote[0], c), reserve)
         if promote is not None:
             self.economy_words = f"readiness purchase {promote[0][0]} ${promote[1]:,.0f}"
         acts = self._choose_eco_action(st, me, reserve) if promote is None else \
@@ -679,8 +679,8 @@ class PlanPlayer:
         over the income period; a farm step (:meth:`_farm_steps`) the best prefix of its upgrade chain.
         Every move with a positive gain is a candidate, ranked by payback: this is called only while the last think
         found the position holding (``react.money_step``), so no end of the match is in sight. The surplus is the
-        cash above ``reserve`` (:meth:`_economy`'s: :meth:`_defense_reserve`'s, the defence money his rush needs
-        less what our farms sell for, 0 when it is a promote out of reach); for a farm step ``n`` is the
+        cash above ``reserve`` (:meth:`_economy`'s: :meth:`_defense_reserve`'s, the price of the defence his rush
+        needs); for a farm step ``n`` is the
         payouts until the surplus covers it. The farm steps that pay back sooner than the send, shortest first: the
         first the surplus covers is bought, unless one before it has ``n`` 1 or 2 (nothing: the cash is held for
         that one); else as many sends as the surplus pays and the queue takes; else the farm step of shortest

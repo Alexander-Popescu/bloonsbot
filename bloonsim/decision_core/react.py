@@ -1310,27 +1310,26 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
             memo: dict | None = None) -> tuple[float, tuple | None]:
     """The readiness check (``PlanPlayer._defense_reserve``): (the cash we keep now against his worst rush, forked
     to the end of the round ``AHEAD_ROUNDS`` after this one, the purchase bought before any economy purchase or None).
-    The rush: of the rushes he can send now (:func:`_threats` with no ticks ahead: his cash now with
-    ``KILL_FARM_SHARE`` of his farms' sale, in his wealth bucket, no income to come; the sends unlocked now), the most
-    RBE first, the first our board as it stands does not hold (the life budget, :func:`within`; also not with Tower
-    Boost used as soon as a bloon he sent is on our track) sent at it (his farms sold in the fork, each send as his
-    cash and its unlock round allow); (0, None) when there is none. Nothing of ours is sold outside a fork: the farm
-    sales are in the fork, at his first send. Else our purchases (:func:`answers` that cost money,
-    cheapest first), then the emergency bundles of them (:func:`_bundles`, fewest lives lost first, each without
-    and with Tower Boost, at most 2 x ``BUNDLE_N`` forks), each forked issued at his first send (the first chunk a
-    send of his is in our queue, on its way or on our track), its farm sales first (:func:`_paid` from our cash; a
-    purchase our cash and farms do not pay: with its price in our cash), each action after the one before has
-    landed (:func:`landing`): the first whose fork holds and whose price our cash and our farms' sales pay gives
-    (its price less what our farms sell for, at least 0: the reserve is held in what can be sold; an eco send is
-    not; None). None holds: of the purchases and bundles, only those whose fork loses fewer lives than the rush's
-    fork with nothing bought (with Tower Boost alike) count; none: (0, None). Else the promote, the second term
-    (its actions, its price; bought from cash, the caller's):
+    Readiness is our board plus what our cash buys: nothing of ours is sold, in a fork or out of one (farm sales
+    are the emergency answer's, :func:`defend`). The rush: of the rushes he can send now (:func:`_threats` with no
+    ticks ahead: his cash now with ``KILL_FARM_SHARE`` of his farms' sale, in his wealth bucket, no income to come;
+    the sends unlocked now) that our board as it stands does not hold (the life budget, :func:`within`; also not
+    with Tower Boost used as soon as a bloon he sent is on our track), sent at it (his farms sold in the fork, each
+    send as his cash and its unlock round allow), the one whose fork takes most lives (the fewer of the forks
+    without and with Tower Boost; the most RBE first on a tie); (0, None) when there is none. Else our purchases
+    (:func:`answers` that cost money, cheapest first), then the emergency bundles of them (:func:`_bundles`, fewest
+    lives lost first, each without and with Tower Boost, at most 2 x ``BUNDLE_N`` forks), each forked issued at his
+    first send (the first chunk a send of his is in our queue, on its way or on our track) from our cash (a purchase
+    our cash does not pay: with its price in our cash), each action after the one before has landed
+    (:func:`landing`): the first whose fork holds and whose price our cash pays gives (its price, None). None
+    holds: of the purchases and bundles, only those whose fork loses fewer lives than the rush's fork with nothing
+    bought (with Tower Boost alike) count; none: (0, None). Else the promote, the second term (its actions, its
+    price; bought from cash, the caller's):
     of the upgrades of a standing tower that bring it to or on the way to a core tier (:func:`_core`), and of the
     new towers of a type of which no standing tower has a core tier ahead of it (or none stands), the one whose fork
-    ends best by ``plan.score`` (the economy with :func:`retained`); the first term its price less the farms' sale
-    value (at least 0); no such purchase: (the price of the one whose fork loses fewest lives less the farms' sale
-    value, None). ``memo`` (the caller's, emptied when our towers and tiers, the round or his farms change): each
-    fork's end kept by his stream, our purchase and Tower Boost, and the result kept by his rushes and our lives, so
+    ends best by ``plan.score`` (the economy with :func:`retained`); the first term its price; no such purchase:
+    (the price of the one whose fork loses fewest lives, None). ``memo`` (the caller's, emptied when our towers and
+    tiers, the round or his farms change): each fork's end kept by his stream, our purchase and Tower Boost, and the result kept by his rushes and our lives, so
     a call forks only what was not forked before. A call starts at most ``pr.READY_FORKS`` forks not in ``memo``;
     one more needed: the call returns the last result found (``memo``'s ``"last"``; none: (0, None)) and the next
     call goes on from the forks kept."""
@@ -1341,12 +1340,9 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
     if "answers" not in memo:
         memo["answers"] = sorted((a for a in answers(state, me, gd, towers, steps, sold, (), 0.0, pr) if a.cost > 0),
                                  key=lambda a: a.cost)
-        memo["farms"] = _farm_sales(state, me, gd)
-    todo, mine = memo["answers"], memo["farms"]
-    farms, until = sum(v for _i, v, _w in mine), next_end(state, gd, pr, pr.AHEAD_ROUNDS)
+    todo, until = memo["answers"], next_end(state, gd, pr, pr.AHEAD_ROUNDS)
     threats = sorted(_threats(state, me, gd, 0, pr)[1], key=lambda c: -c[1])  # what he can send now
     lives, start, cash = int(state.players[me].lives), (opening or lives_now(state))[me], float(state.players[me].cash)
-    liquid = cash + farms
     key = (tuple(repr(c[3]) for c in threats), lives)
     if memo.get("out", (None,))[0] == key:
         return memo["out"][1]
@@ -1362,7 +1358,7 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
             if new[0] >= pr.READY_FORKS:
                 raise _Late
             new[0] += 1
-            ms, paid, at = clone_state(state), _paid("", buy, cost, cash, mine), []
+            ms, paid, at = clone_state(state), _paid("", buy, cost, cash, ()), []
             if paid.short:  # a readiness purchase beyond our money: its price in our cash
                 ms.players[me].cash = max(cash, cost)
 
@@ -1384,8 +1380,10 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
 
     boosts = [False, True][:1 + ready]
     try:
-        rush = next((c[3] for c in threats if not any(fork(c[3], boost=b)[0] for b in boosts)), None)
-        memo["out"] = key, _ready(state, me, gd, todo, rush, fork, boosts, farms, liquid, pr)
+        bare = [(min(fork(c[3], boost=b)[1] for b in boosts), c[3]) for c in threats
+                if not any(fork(c[3], boost=b)[0] for b in boosts)]  # the rushes our board does not hold
+        rush = max(bare, key=lambda h: h[0], default=(0, None))[1]
+        memo["out"] = key, _ready(state, me, gd, todo, rush, fork, boosts, cash, pr)
     except _Late:
         return memo.get("last", (0.0, None))
     memo["last"] = memo["out"][1]
@@ -1397,7 +1395,7 @@ class _Late(Exception):
 
 
 def _ready(state: Any, me: int, gd: Any, todo: Sequence[Answer], rush: Sequence[Any] | None, fork: Any,
-           boosts: Sequence[bool], farms: float, liquid: float, pr: Params = DEFAULT) -> tuple[float, tuple | None]:
+           boosts: Sequence[bool], liquid: float, pr: Params = DEFAULT) -> tuple[float, tuple | None]:
     """:func:`reserve`'s answer to ``rush`` (None: our board holds every rush: (0, None)), forked by ``fork``."""
     if rush is None:
         return 0.0, None
@@ -1420,12 +1418,12 @@ def _ready(state: Any, me: int, gd: Any, todo: Sequence[Answer], rush: Sequence[
 
     base = {b: fork(rush, boost=b)[1] for b in boosts}  # the lives the rush takes with nothing bought
     singles, cuts = [], []  # cuts: (lives lost, price) of the purchases that lose fewer lives than nothing bought
-    for a in todo:  # one our cash and farms do not pay is forked only as a readiness purchase
+    for a in todo:  # one our cash does not pay is forked only as a readiness purchase
         if a.cost > liquid + 1e-6 and not scales(a):
             continue
         ok, lost, end = fork(rush, buy(a), cost=a.cost)
         if ok and a.cost <= liquid + 1e-6:
-            return max(0.0, a.cost - farms), None
+            return a.cost, None
         singles.append((lost, end, a))
         cuts += [(lost, a.cost)] * (lost < base[False])
     n = 0
@@ -1436,15 +1434,15 @@ def _ready(state: Any, me: int, gd: Any, todo: Sequence[Answer], rush: Sequence[
             if n <= 2 * pr.BUNDLE_N:
                 ok, lost, _w = fork(rush, acts, b, c)
                 if ok:
-                    return max(0.0, c - farms), None
+                    return c, None
                 cuts += [(lost, c)] * (lost < base[b])
     if not cuts:  # no purchase or bundle loses fewer lives to the rush than nothing bought: no reserve, no promote
         return 0.0, None
     core = [(end, a) for lost, end, a in singles if scales(a) and lost < base[False]]
     if core:
         a = max(core, key=lambda x: x[0])[1]
-        return max(0.0, a.cost - farms), (buy(a), a.cost)
-    return max(0.0, min(cuts)[1] - farms), None
+        return a.cost, (buy(a), a.cost)
+    return min(cuts)[1], None
 
 
 def _board(state: Any, me: int, gd: Any) -> tuple[tuple, float, float, list]:
