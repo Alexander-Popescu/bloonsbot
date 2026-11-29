@@ -640,16 +640,20 @@ class PlanPlayer:
         economy purchase (``react.money_step``: after a think that bought nothing and found the position holding;
         ``react.licensed``: its fork within the life budget). A refusal of ``licensed`` is not asked again while
         what the think depends on (:meth:`_key`), our lives and the purchase's first action are the same. The
-        readiness purchase (``react.reserve``'s second term, the promote) in its place while our cash pays it now or
-        within two payouts of our income (the farm step's hold): bought from cash, by ``money_step`` alone and in the
-        round of a sale too (it is defence: no ``licensed`` fork); further off, the economy goes on."""
-        promote = self._defense_reserve(st, me)[1]
+        readiness purchase (``react.reserve``'s second term, the promote, priced on the board now) in its place while
+        our cash pays it now or within two payouts of our income (the farm step's hold): bought from cash, by
+        ``money_step`` alone and in the round of a sale too (it is defence: no ``licensed`` fork); further off (or
+        no longer priced on this board), the economy goes on with no reserve held for it."""
+        from bloonsim.lab.answers import price_actions
+
+        reserve, promote = self._defense_reserve(st, me)
         cash, income = float(st.players[me].cash), float(st.players[me].income)
-        if promote is not None and promote[1] > cash + 2 * income + 1e-6:
-            promote = None
+        if promote is not None:
+            c = price_actions(st, me, self.gd, promote[0])
+            promote, reserve = (None, 0.0) if c is None or c > cash + 2 * income + 1e-6 else ((promote[0], c), reserve)
         if promote is not None:
             self.economy_words = f"readiness purchase {promote[0][0]} ${promote[1]:,.0f}"
-        acts = self._choose_eco_action(st, me) if promote is None else \
+        acts = self._choose_eco_action(st, me, reserve) if promote is None else \
             promote[0] if promote[1] <= cash + 1e-6 else ()
         if not acts:
             return []
@@ -669,14 +673,14 @@ class PlanPlayer:
                            or self._spare(st, me) is not st, lambda: self._think(st, me, tick), ok)
         return list(acts) if ans is None else ans
 
-    def _choose_eco_action(self, st: Any, me: int) -> tuple:
+    def _choose_eco_action(self, st: Any, me: int, reserve: float) -> tuple:
         """The economy actions of shortest payback now (``docs/league/ECO_MATH_PHASE2.md`` sections 4-5); ():
         none. Payback ``T`` = cost / cash a second it adds: an eco send (:func:`~.plan.eco_set`) its income change
         over the income period; a farm step (:meth:`_farm_steps`) the best prefix of its upgrade chain.
         Every move with a positive gain is a candidate, ranked by payback: this is called only while the last think
         found the position holding (``react.money_step``), so no end of the match is in sight. The surplus is the
-        cash above the defence reserve (:meth:`_defense_reserve`: the defence money his rush needs less what our
-        farms sell for); for a farm step ``n`` is the
+        cash above ``reserve`` (:meth:`_economy`'s: :meth:`_defense_reserve`'s, the defence money his rush needs
+        less what our farms sell for, 0 when it is a promote out of reach); for a farm step ``n`` is the
         payouts until the surplus covers it. The farm steps that pay back sooner than the send, shortest first: the
         first the surplus covers is bought, unless one before it has ``n`` 1 or 2 (nothing: the cash is held for
         that one); else as many sends as the surplus pays and the queue takes; else the farm step of shortest
@@ -693,7 +697,7 @@ class PlanPlayer:
         ts = inf if cs == inf else tau * cs / float(q.income_change)
         if cash + 1e-6 < min([c for _t, _a, c in opts] + [cs]):
             return ()
-        surplus = cash - self._defense_reserve(st, me)[0]
+        surplus = cash - reserve
         out, what = None, "nothing"
         for t, a, c in opts:
             if t >= ts:
@@ -759,15 +763,15 @@ class PlanPlayer:
         """(the cash kept for defence, the readiness purchase or None) (``react.reserve``), once a call; its answers
         and forks are kept (its ``memo``) while our towers and tiers, the plan steps dropped, whether a camo bloon is
         on our side (``react.answers``' camo tiers), the round and his farms are the same; a new memo keeps the last
-        reserve found (without its promote) until the check has run on the new board."""
+        result found (the reserve with its promote: :meth:`_economy` prices the promote on the board now) until the
+        check has run on the new board."""
         from bloonsim.loadout.loadouts import MANUAL_AIM_TOWERS
 
         key = (tuple((i, t.type_name, tuple(t.upgrade_seq)) for i, t in sorted(st.sides[me].towers.items())),
                len(self.dropped), R._camo(st.sides[me]), P.clock(st)[0],
                tuple(i for i, _v, _w in R._farm_sales(st, 1 - me, self.gd)))
         if self._reserve is None or self._reserve[0] != key:
-            last = (0.0, None) if self._reserve is None else self._reserve[1].get("last", (0.0, None))
-            self._reserve = (key, {"last": (last[0], None)})
+            self._reserve = (key, {"last": (0.0, None) if self._reserve is None else self._reserve[1].get("last", (0.0, None))})
         memo = self._reserve[1]
         if memo.get("at") != (self._at, id(st)):
             towers = tuple(t for t in self.cfg.towers if t not in MANUAL_AIM_TOWERS)
