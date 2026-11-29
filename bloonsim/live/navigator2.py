@@ -396,6 +396,7 @@ class LeaveState:
         self.quit_t: float | None = None
         self.yes_clicks = 0
         self.tutorial_clicks = 0
+        self.placement_clicks = 0
         #: the rematch lobby: first read of it, the exit press, when it was seen leaving (BackOut / the press took)
         self.rematch_t0: float | None = None
         self.rematch_press_t: float | None = None
@@ -403,11 +404,20 @@ class LeaveState:
 
 
 class LeaveMatch(Goal):
+    """Out of the match. An open tower placement is cancelled first by its own Trash button (it keeps the end screen
+    from showing). ``wait_end_s`` > 0: the caller says the match ended by itself; the end screen is waited for that
+    long, and after it the HUD's Quit? flag (the surrender button) is pressed only when ``over`` is given: the run's
+    game-over read from the game's own state (``run.RunFeed._game_over``: a slot's over2, CGame+0xe16, risen 0 -> 1
+    during the run or its lives at 0, held on 3 snapshots over 0.5 s). No ``over``: the goal fails, nothing pressed. A
+    surrender dialog opening after that press says the match is live: YES is not pressed, the goal fails.
+    ``wait_end_s`` 0: the caller abandons a match that is not over (a stop, an unexpected match): Quit? -> YES."""
     name = "leave_match"
 
-    def __init__(self, nav: "Navigator2", wait_end_s: float = 0.0) -> None:
+    def __init__(self, nav: "Navigator2", wait_end_s: float = 0.0, over: str | None = None) -> None:
         super().__init__(nav, wait_end_s)
         self.until = self.t0 + float(wait_end_s or 0.0)
+        self.ended = self.until > self.t0
+        self.over = over
         self.st = LeaveState()
 
     @property
@@ -420,13 +430,29 @@ class LeaveMatch(Goal):
         return None
 
     def popup(self, snap: Any, c: Classified) -> Act | None:
-        return self.nav._leave_popup(snap, c, self.st)
+        a = self.nav._leave_popup(snap, c, self.st)
+        if a is not None and self.ended:
+            return _fail(f"the Quit? flag opened a surrender dialog ({c.popup_cls}): the match is not over, YES is "
+                         f"not pressed")
+        return a
 
     def act(self, snap: Any, c: Classified) -> Act:
-        if c.role == "game" and self.nav.clock() < self.until:
-            return _wait("waiting for the match to end by itself")
-        a = self.nav._leave_act(snap, c, self.st)
-        return a if a is not None else self.nav._route_act(snap, c, "menu")
+        nav = self.nav
+        why = "surrender: the caller leaves a match that is not over"
+        if c.role == "game":
+            a = nav._cancel_placement(snap, c, self.st)
+            if a is not None:
+                return a
+            if self.ended:
+                if nav.clock() < self.until:
+                    return _wait("the match ended: waiting for the end screen")
+                waited = self.until - self.t0
+                if not self.over:
+                    return _fail(f"no end screen within {waited:g} s and no game-over read from the game's state: "
+                                 f"the Quit? flag (surrender) is not pressed")
+                why = f"no end screen within {waited:g} s; the game's state says the match is over: {self.over}"
+        a = nav._leave_act(snap, c, self.st, why)
+        return a if a is not None else nav._route_act(snap, c, "menu")
 
 
 class ToMainMenu(LeaveMatch):
@@ -1723,8 +1749,8 @@ class Navigator2:
     def wait_match_start(self) -> GoalResult:
         return self._goal(WaitMatchStart(self))
 
-    def leave_match(self, wait_end_s: float = 0.0) -> GoalResult:
-        return self._goal(LeaveMatch(self, wait_end_s))
+    def leave_match(self, wait_end_s: float = 0.0, over: str | None = None) -> GoalResult:
+        return self._goal(LeaveMatch(self, wait_end_s, over))
 
     def to_main_menu(self) -> GoalResult:
         return self._goal(ToMainMenu(self))
@@ -2698,7 +2724,20 @@ class Navigator2:
         return self.no_exit(snap, c, f"{c.role}: no exit widget toward {target} ({'; '.join(whys)})",
                             missing=self.exit_names(c, ranked[0][1].meaning) if ranked else ())
 
-    def _leave_act(self, snap: Any, c: Classified, st: LeaveState) -> Act | None:
+    def _cancel_placement(self, snap: Any, c: Classified, st: LeaveState) -> Act | None:
+        """A tower placement left open on the match HUD (the actuator was disarmed between the shop card and the
+        field click): its own Trash button (derived CTowerPlacementScreen.Trash), at most twice. None: no placement
+        up / no Trash in the tree / both clicks spent."""
+        tp = self.cat.by_id("tower_placement")
+        if tp is None or tp.cls not in c.stack or st.placement_clicks >= 2:
+            return None
+        w, _ = Catalogue.find(Catalogue.scope(snap, tp.cls), self.cat.locs("placement_cancel"))
+        if w is None:
+            return None
+        st.placement_clicks += 1
+        return _click(w, "cancel the open tower placement (derived CTowerPlacementScreen.Trash)")
+
+    def _leave_act(self, snap: Any, c: Classified, st: LeaveState, why: str) -> Act | None:
         cfg = self.cfg
         if c.role == "game":
             ws = list(getattr(snap, "widgets", ()) or ())
@@ -2725,7 +2764,7 @@ class Navigator2:
                 return _wait("no Quit? flag in the HUD yet")
             st.quit_clicks += 1
             st.quit_t = self.clock()
-            return _click(w, "the HUD's Quit? flag (surrender; derived CGameHudScreen_Tablet.Quit)")
+            return _click(w, f"the HUD's Quit? flag (derived CGameHudScreen_Tablet.Quit): {why}")
         if c.role == "end":
             ws = self.scope(snap, c)
             w, _ = Catalogue.find(ws, self.cat.locs("end_home"))

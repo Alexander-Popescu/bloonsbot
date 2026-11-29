@@ -1194,9 +1194,9 @@ class Navigator:
         return r
 
     # ---- out of it ----
-    def leave_match(self, *, to_menu: bool = False, wait_end_s: float = 0.0) -> ScreenRead:
+    def leave_match(self, *, to_menu: bool = False, wait_end_s: float = 0.0, over: str | None = None) -> ScreenRead:
         """Leave the match (runs 15-17). ``wait_end_s``: first wait that long for the end screen (the match ended by
-        itself: no surrender). On the HUD: an open aim screen is closed by a field click (:data:`AIM_CLOSE`), then
+        itself: no surrender). ``over``: read by the tree navigator only (``navigator2.LeaveMatch``). On the HUD: an open aim screen is closed by a field click (:data:`AIM_CLOSE`), then
         the "Quit?" flag (:data:`QUIT_FIXED`, clicked a second time when nothing opened: a panel may have taken the
         first click) -> SURRENDER? (``nav_quit_popup.png``) -> YES (:data:`QUIT_YES`). On the end screen
         (``end_training.png`` when wanted): its home art, else its continue. ``to_menu``: then wait for the main
@@ -1665,8 +1665,8 @@ class PracticeGame:
             self.nav.say(f"  the match's loadout {got} does not hold the picks {list(wanted)} (playing it anyway)")
         return got
 
-    def leave_match(self, *, to_menu: bool = True, wait_end_s: float = 0.0) -> ScreenRead:
-        return self._step("leave match", self.nav.leave_match, to_menu=to_menu, wait_end_s=wait_end_s)
+    def leave_match(self, *, to_menu: bool = True, wait_end_s: float = 0.0, over: str | None = None) -> ScreenRead:
+        return self._step("leave match", self.nav.leave_match, to_menu=to_menu, wait_end_s=wait_end_s, over=over)
 
     def find_window(self) -> dict | None:
         """The game window (``backends.find_game_window`` of this pid; also off the visible Space)."""

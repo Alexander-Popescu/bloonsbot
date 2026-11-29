@@ -519,8 +519,8 @@ class UIGame:
     def enter_practice(self, loadout: Sequence[str] | None = None) -> Any:
         return self._into_match(loadout, self.nav2.enter_practice, "enter practice")
 
-    def leave_match(self, *, to_menu: bool = True, wait_end_s: float = 0.0) -> Any:
-        r = self._goal("leave match", lambda: self.nav2.leave_match(wait_end_s))
+    def leave_match(self, *, to_menu: bool = True, wait_end_s: float = 0.0, over: str | None = None) -> Any:
+        r = self._goal("leave match", lambda: self.nav2.leave_match(wait_end_s, over))
         self.nav.exit_match("left the match (ui)")
         if to_menu and r.role != "menu":
             r = self._goal("main menu", self.nav2.to_main_menu)
@@ -1512,7 +1512,8 @@ def cmd_practice(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable
                       window_finder=window_finder or game.find_window, sink=sink)
         ended = sink[-1].get("ended") if sink else None
         try:
-            game.leave_match(to_menu=True, wait_end_s=30.0 if ended == "match ended" else 0.0)
+            game.leave_match(to_menu=True, wait_end_s=30.0 if ended == "match ended" else 0.0,
+                             over=sink[-1].get("end_detail") if ended == "match ended" else None)
             block["left"] = "ok"
         except PR.Abort as e:
             block["left"] = f"stopped: {e} (screen {e.state})"
@@ -1855,7 +1856,8 @@ def cmd_arena(a: Any, *, opener: Callable[..., Any] | None, confirm: Callable[[s
         ended = last.get("ended")
         over = ended == "match ended" or fin.get("result") in END_SHOTS
         try:
-            game.leave_match(to_menu=True, wait_end_s=60.0 if over else 0.0)
+            game.leave_match(to_menu=True, wait_end_s=60.0 if over else 0.0,
+                             over=last.get("end_detail") if ended == "match ended" else None)
             block["left"] = "ok"
         except PR.Abort as e:
             if e.state == "EXITED" and over:  # E10 match 2: the game quit by itself on the rematch screen

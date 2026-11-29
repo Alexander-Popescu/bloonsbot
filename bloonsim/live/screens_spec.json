@@ -1130,7 +1130,7 @@
    "priority": 0,
    "cls": "CTowerPlacementScreen",
    "decor": true,
-   "notes": "the placement ghost after a shop card click (TryPlaceTower validates the spot: mask, edge, overlap, water; the ghost is red when invalid); too short-lived for the 1 Hz nav reads, so never in a nav log, but present in the tree between the card click and the field click. Read its validity flag before the field click; Escape cancels it",
+   "notes": "the placement ghost after a shop card click (TryPlaceTower validates the spot: mask, edge, overlap, water; the ghost is red when invalid); too short-lived for the 1 Hz nav reads, so never in a nav log, but present in the tree between the card click and the field click. Read its validity flag before the field click; Escape cancels it. Left open when the actuator is disarmed between the card click and the field click (arena_20261129_p5m14: on the stack for 60 s after the game over, no CEndGameScreen until it closed); leave_match clicks its Trash (widget key placement_cancel)",
    "seen": []
   },
   {
@@ -2161,6 +2161,11 @@
   "quit_flag": [
    {
     "derived": "CGameHudScreen_Tablet.Quit"
+   }
+  ],
+  "placement_cancel": [
+   {
+    "derived": "CTowerPlacementScreen.Trash"
    }
   ],
   "quit_yes": [
