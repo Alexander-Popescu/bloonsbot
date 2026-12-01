@@ -69,13 +69,72 @@ def encode_default() -> np.ndarray:
     return u
 
 
-def eval_params(params: dict[str, Any], mode: str, workers: int) -> dict[str, Any]:
-    jobs = FE.build_jobs(mode, params)
+#: High-signal 14-game screening subset of triage (5 tight/slow/draw main games + 9 push_vis covering all baseline deaths)
+SCREEN_IDS = frozenset({
+    "human|DUEKHHY/0|seat|0",
+    "human|DUEKWVA/0|seat|0",
+    "human|live:arena_20261106T043203Z|seat|0",
+    "real|rush_engineer|in_ruins|0",
+    "real|rush_sub_app|baggage_claim|0",
+    "push_vis|P2|game|0",
+    "push_vis|P2|in_ruins|0",
+    "push_vis|P2|interchange|0",
+    "push_vis|P2|sprinkler|0",
+    "push_vis|P3|game|0",
+    "push_vis|P3|in_ruins|0",
+    "push_vis|P6|game|0",
+    "push_vis|P6|interchange|0",
+    "push_vis|P7|sprinkler|0",
+})
+
+
+def _job_priority(job: dict[str, Any]) -> tuple[int, str]:
+    """Schedule longest games first to eliminate multiprocessing pool tail stalls."""
+    jid = str(job["id"])
+    if "|P7|" in jid:
+        return (0, jid)
+    if "|P6|" in jid:
+        return (1, jid)
+    if jid.startswith("real|"):
+        return (2, jid)
+    if "|P3|" in jid or "|P2|" in jid:
+        return (3, jid)
+    return (4, jid)
+
+
+def encode_params(params: dict[str, Any]) -> np.ndarray:
+    u = np.zeros(len(KEYS), dtype=float)
+    for i, k in enumerate(KEYS):
+        lo, hi, _ = SPACE[k]
+        u[i] = np.clip((float(params[k]) - lo) / (hi - lo), 0.0, 1.0)
+    return u
+
+
+def eval_params(params: dict[str, Any], mode: str, workers: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    base_mode = "triage" if mode == "screen" else mode
+    jobs = FE.build_jobs(base_mode, params)
+    if mode == "screen":
+        jobs = [j for j in jobs if j["id"] in SCREEN_IDS]
+    jobs.sort(key=_job_priority)
     t0 = time.time()
     with mp.get_context("spawn").Pool(workers) as pool:
         rows = list(pool.imap_unordered(FE._run_one, jobs))
     summary = FE.summarize(rows, time.time() - t0)
-    return summary
+    push_by_tier: dict[str, int] = {}
+    cuts = 0
+    for r in rows:
+        if r.get("why") == "cut":
+            cuts += 1
+        if r["group"] == "push_vis" and r["result"] == "loss":
+            tier = r["id"].split("|")[1]
+            push_by_tier[tier] = push_by_tier.get(tier, 0) + 1
+    diag = {
+        "n_games": len(rows),
+        "cuts": cuts,
+        "push_deaths_by_tier": dict(sorted(push_by_tier.items())),
+        "main_loss_ids": sorted(r["id"] for r in rows if r["group"] == "main" and r["result"] == "loss"),
+    }
+    return summary, diag
 
 
 def propose_next(X: np.ndarray, y: np.ndarray, rng: np.random.Generator, kappa: float = 1.8) -> np.ndarray:
@@ -102,9 +161,10 @@ def propose_next(X: np.ndarray, y: np.ndarray, rng: np.random.Generator, kappa: 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Bayesian (GP-UCB) optimizer for bloonsBot plan.Params")
-    ap.add_argument("--trials", type=int, default=8, help="Total evaluations including default + Sobol warm start")
+    ap.add_argument("--trials", type=int, default=8, help="Total evaluations including default + warm start")
     ap.add_argument("--workers", type=int, default=14)
-    ap.add_argument("--mode", choices=("triage", "full"), default="triage")
+    ap.add_argument("--mode", choices=("screen", "triage", "full"), default="triage")
+    ap.add_argument("--confirm-top", type=int, default=0, help="If >0 in screen mode, confirm top-K distinct configs on full triage")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--layer", type=int, default=2)
     ap.add_argument("--table", default="bot-eval")
@@ -115,59 +175,143 @@ def main(argv: list[str] | None = None) -> int:
 
     rng = np.random.default_rng(args.seed)
     branch, commit = FE._git_info(ROOT)
+    out_path = Path(args.out) if args.out else ROOT / "game_data" / "test" / f"gp_tune_{commit}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     history: list[dict[str, Any]] = []
     X_list: list[np.ndarray] = []
     y_list: list[float] = []
 
-    # Warm start: default params, then 3 structured perturbations, then GP-UCB
-    warm: list[np.ndarray] = [encode_default()]
-    for scale in (0.18, 0.25, 0.35):
-        warm.append(np.clip(encode_default() + rng.normal(0.0, scale, size=len(KEYS)), 0.0, 1.0))
+    # Warm start: default, informed pilot extremes (aggro-kill, high-defense, balanced), then GP-UCB
+    warm: list[tuple[str, np.ndarray]] = [
+        ("default", encode_default()),
+        ("warm_aggro", encode_params({
+            "LIFE_FLOOR": 48, "LIFE_SHARE": 0.45, "DEFEND_MARGIN": 1.10, "KILL_MARGIN": 1.08,
+            "KILL_FARM_SHARE": 0.50, "BAIT_SHARE": 0.25, "RETAIN_CORE": 0.95, "RETAIN_SPARE": 0.75,
+            "BUFFER_RUSHES": 2, "WEALTH_STEP": 1.35,
+        })),
+        ("warm_highdef", encode_params({
+            "LIFE_FLOOR": 95, "LIFE_SHARE": 0.78, "DEFEND_MARGIN": 1.45, "KILL_MARGIN": 1.15,
+            "KILL_FARM_SHARE": 0.90, "BAIT_SHARE": 0.20, "RETAIN_CORE": 1.00, "RETAIN_SPARE": 0.40,
+            "BUFFER_RUSHES": 5, "WEALTH_STEP": 1.12,
+        })),
+        ("warm_balanced", encode_params({
+            "LIFE_FLOOR": 55, "LIFE_SHARE": 0.50, "DEFEND_MARGIN": 1.15, "KILL_MARGIN": 1.12,
+            "KILL_FARM_SHARE": 0.58, "BAIT_SHARE": 0.22, "RETAIN_CORE": 0.98, "RETAIN_SPARE": 0.70,
+            "BUFFER_RUSHES": 3, "WEALTH_STEP": 1.28,
+        })),
+    ]
 
     best: dict[str, Any] | None = None
     for t in range(args.trials):
         if t < len(warm):
-            u = warm[t]
-            src = "default" if t == 0 else "warm_perturb"
+            src, u = warm[t]
         else:
-            u = propose_next(np.vstack(X_list), np.array(y_list, dtype=float), rng)
-            src = "gp_ucb"
+            # Anneal exploration kappa gently in later trials for sharper local exploitation
+            frac = (t - len(warm)) / max(1, args.trials - len(warm) - 1)
+            kappa = 2.0 - 0.9 * frac
+            u = propose_next(np.vstack(X_list), np.array(y_list, dtype=float), rng, kappa=kappa)
+            src = f"gp_ucb(k={kappa:.2f})"
         params = decode(u)
-        print(f"\n--- Trial {t + 1}/{args.trials} ({src}) ---", flush=True)
+        print(f"\n--- Trial {t + 1}/{args.trials} ({src}) [{args.mode}] ---", flush=True)
         print("params:", json.dumps(params), flush=True)
-        summary = eval_params(params, args.mode, args.workers)
-        # Hard penalty for any main loss or extreme think latency
-        obj = float(summary["survival_win_score"]) - (10.0 if summary["main_losses"] > 0 else 0.0) - max(
-            0.0, float(summary["p95_slowest_think_s"]) - 3.5
+        summary, diag = eval_params(params, args.mode, args.workers)
+        # Hard penalty for any main loss, timeout cuts, or extreme think latency
+        obj = (
+            float(summary["survival_win_score"])
+            - (10.0 if summary["main_losses"] > 0 else 0.0)
+            - 0.5 * max(0.0, float(summary["p95_slowest_think_s"]) - 3.5)
+            - 2.0 * float(diag["cuts"])
         )
         X_list.append(u)
         y_list.append(obj)
-        entry = {"trial": t + 1, "source": src, "params": params, "summary": summary, "objective": round(obj, 3)}
+        entry = {
+            "trial": t + 1,
+            "source": src,
+            "params": params,
+            "summary": summary,
+            "diag": diag,
+            "objective": round(obj, 3),
+        }
         history.append(entry)
         print(
             f"result: score={summary['survival_win_score']} wins={summary['main_wins']} "
-            f"losses={summary['main_losses']} push_vis={summary['push_deaths_vis']} "
+            f"losses={summary['main_losses']} push_vis={summary['push_deaths_vis']} {diag['push_deaths_by_tier']} "
             f"r15_tot={summary['r15_total_money_6s']} p95={summary['p95_slowest_think_s']}s "
-            f"wall={summary['wall_s']}s obj={obj:.3f}",
+            f"cuts={diag['cuts']} wall={summary['wall_s']}s obj={obj:.3f}",
             flush=True,
         )
         if best is None or entry["objective"] > best["objective"]:
             best = entry
+        out_path.write_text(json.dumps({"best": best, "history": history}, indent=2), encoding="utf-8")
 
     assert best is not None
-    out_path = Path(args.out) if args.out else ROOT / "game_data" / "test" / f"gp_tune_{commit}.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps({"best": best, "history": history}, indent=2), encoding="utf-8")
-    print(f"\n=== BEST PARAMS (trial {best['trial']}) ===", flush=True)
-    print(json.dumps(best["params"], indent=2), flush=True)
+    confirmed: list[dict[str, Any]] = []
+    final_best = best
+    final_mode = args.mode
+    if args.mode == "screen" and args.confirm_top > 0:
+        ranked = sorted(history, key=lambda e: (-e["objective"], e["trial"]))
+        seen: set[str] = set()
+        to_confirm: list[dict[str, Any]] = []
+        for e in ranked:
+            sig = json.dumps(e["params"], sort_keys=True)
+            if sig not in seen and e["source"] != "default":
+                seen.add(sig)
+                to_confirm.append(e)
+            if len(to_confirm) >= args.confirm_top:
+                break
+        final_best = None
+        final_mode = "triage"
+        for idx, cand in enumerate(to_confirm, 1):
+            print(f"\n=== FULL TRIAGE CONFIRMATION {idx}/{len(to_confirm)} (from trial {cand['trial']}) ===", flush=True)
+            print("params:", json.dumps(cand["params"]), flush=True)
+            summary, diag = eval_params(cand["params"], "triage", args.workers)
+            obj = (
+                float(summary["survival_win_score"])
+                - (10.0 if summary["main_losses"] > 0 else 0.0)
+                - 0.5 * max(0.0, float(summary["p95_slowest_think_s"]) - 3.5)
+            )
+            centry = {
+                "from_trial": cand["trial"],
+                "source": cand["source"],
+                "params": cand["params"],
+                "summary": summary,
+                "diag": diag,
+                "objective": round(obj, 3),
+            }
+            confirmed.append(centry)
+            print(
+                f"triage: score={summary['survival_win_score']} wins={summary['main_wins']} "
+                f"losses={summary['main_losses']} draws={summary['main_draws']} "
+                f"push_vis={summary['push_deaths_vis']} {diag['push_deaths_by_tier']} "
+                f"r15_tot={summary['r15_total_money_6s']} p95={summary['p95_slowest_think_s']}s "
+                f"cuts={diag['cuts']} wall={summary['wall_s']}s obj={obj:.3f}",
+                flush=True,
+            )
+            if final_best is None or (
+                (centry["summary"]["main_losses"] == 0, centry["summary"]["survival_win_score"], centry["objective"])
+                > (final_best["summary"]["main_losses"] == 0, final_best["summary"]["survival_win_score"], final_best["objective"])
+            ):
+                final_best = centry
+            out_path.write_text(
+                json.dumps({"best": final_best, "confirmed": confirmed, "screen_best": best, "history": history}, indent=2),
+                encoding="utf-8",
+            )
+        assert final_best is not None
+
+    out_path.write_text(
+        json.dumps({"best": final_best, "confirmed": confirmed, "screen_best": best, "history": history}, indent=2),
+        encoding="utf-8",
+    )
+    print(f"\n=== FINAL BEST PARAMS ===", flush=True)
+    print(json.dumps(final_best["params"], indent=2), flush=True)
     print(f"Saved tuning log -> {out_path}", flush=True)
 
     if args.task_id:
         record = {
-            **best["summary"],
+            **final_best["summary"],
             "layer": int(args.layer),
             "approach": str(args.approach),
-            "mode": str(args.mode),
+            "mode": str(final_mode),
             "branch": branch,
             "commit": commit,
         }
