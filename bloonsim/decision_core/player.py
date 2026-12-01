@@ -697,25 +697,27 @@ class PlanPlayer:
         ts = inf if cs == inf else tau * cs / float(q.income_change)
         if cash + 1e-6 < min([c for _t, _a, c in opts] + [cs]):
             return ()
-        surplus = cash - reserve
+        farms = sum(v for _i, v, _w in R._farm_sales(st, me, gd))
+        farm_surplus = cash - max(0.0, reserve - farms)
+        eco_surplus = cash - reserve
         out, what = None, "nothing"
         for t, a, c in opts:
             if t >= ts:
                 break
-            n = 0 if c <= surplus + 1e-6 else math.ceil((c - surplus) / income) if income > 0 else inf
+            n = 0 if c <= farm_surplus + 1e-6 else math.ceil((c - farm_surplus) / income) if income > 0 else inf
             if n == 0:
                 out, what = a, f"farm step {a[0]}"
                 break
             if n <= 2:
                 out, what = (), f"cash held for farm step {a[0]}"
                 break
-        k = 0 if cs == inf else min(P._room(st, me), int((surplus + 1e-6) // cs))
+        k = 0 if cs == inf else min(P._room(st, me), max(0, int((eco_surplus + 1e-6) // cs)))
         if out is None and k > 0:
             out, what = tuple(SendBloons(name) for _ in range(k)), f"eco {name}"
         if out is None:
-            out = next((a for _t, a, c in opts if c <= surplus + 1e-6), ())
+            out = next((a for _t, a, c in opts if c <= farm_surplus + 1e-6), ())
             what = f"farm step {out[0]}" if out else what
-        self.economy_words = f"{what} (reserve {cash - surplus:,.0f}, eco payback {ts:.0f} s" + (
+        self.economy_words = f"{what} (reserve {reserve:,.0f}, farms {farms:,.0f}, eco payback {ts:.0f} s" + (
             f", farm step payback {opts[0][0]:.0f} s)" if opts else ")")
         return out
 
