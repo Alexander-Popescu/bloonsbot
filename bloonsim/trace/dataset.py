@@ -694,6 +694,8 @@ def _decisions(ctx: TraceContext, actions: Sequence[I.TimedAction], scan: StateS
 
 def _sends(ctx: TraceContext, scan: StateScan, send_cash: dict) -> list[dict[str, Any]]:
     """Every sent wave from the receivers' queues (independent of the deriver's SendBloons)."""
+    from bloonsim.match.sends import is_moab_class
+
     gd = ctx.gd
     out = []
     for s in (0, 1):
@@ -705,9 +707,15 @@ def _sends(ctx: TraceContext, scan: StateScan, send_cash: dict) -> list[dict[str
             sd = _send_def(gd, name)
             # [every-send] the definition's quantity: a wave first seen spawning shows a reduced count
             count = int(sd.quantity) if sd is not None else w["count"]
+            cost = float(sd.cost) if sd is not None else None
+            if cost is not None and not is_moab_class(gd, sd.bloon):
+                if w["camo"]:
+                    cost *= float(gd.rules.camo_cost_mod)
+                if w["regen"]:
+                    cost *= float(gd.rules.regen_cost_mod)
             e = {"tick": t, "p": sender, "r": r, "dt": dt, "bloonset": name, "bloon": w["bloon"],
                  "count": count, "interval": round(w["interval"], 4), "camo": w["camo"], "regen": w["regen"],
-                 "cost": float(sd.cost) if sd is not None else None,
+                 "cost": round(cost, 2) if cost is not None else None,
                  "eco": float(sd.income_change) if sd is not None else None,
                  "arrive": w["arrive"], "head": w["head"], "end": w["end"], "queue_pos": w["queue_pos"],
                  "wave_id": wid}
