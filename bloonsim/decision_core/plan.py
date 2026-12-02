@@ -47,14 +47,14 @@ class Params:
     HALF_LIVES: int = 75
     #: the life budget (``react.within``): a fork's lives left, after ``DEFEND_MARGIN`` times its loss, are at least
     #: the larger of ``LIFE_FLOOR`` and ``LIFE_SHARE`` x our lives
-    LIFE_FLOOR: int = 60
-    LIFE_SHARE: float = 0.55
+    LIFE_FLOOR: int = 78
+    LIFE_SHARE: float = 0.7712
     #: the lives above half are spread over this many rushes (:func:`spare`)
-    BUFFER_RUSHES: int = 3
+    BUFFER_RUSHES: int = 5
     #: the share of a farm's bananas counted (collection loss)
     FARM_COLLECT: float = 0.98
     #: a defence holds only if it would still hold with this many times the lives the fork loses
-    DEFEND_MARGIN: float = 1.25
+    DEFEND_MARGIN: float = 1.4294
     # ---- react ----
     #: the least a hold fork looks ahead (ticks); it runs on while a sent bloon is left (``run``'s ``sent``)
     HOLD_TICKS: int = 1200
@@ -67,7 +67,7 @@ class Params:
     #: the bloon sets tried per budget: the largest by total RBE, each plain, camo, regrow and camo regrow
     RUSH_N: int = 3
     #: a kill is guaranteed only when the fork's damage is at least his lives times this (latency, fork error)
-    KILL_MARGIN: float = 1.25
+    KILL_MARGIN: float = 1.175
     #: a kill candidate whose fork does no damage is forked once more with the sends this many times our money pays;
     #: when that is short too, it is not forked again until our money, the rounds or his lives have moved past it
     KILL_AHEAD: float = 2.0
@@ -86,9 +86,9 @@ class Params:
     ANSWER_PACE_TICKS: int = 51
     #: his answer to a kill sells, with his first order, farms whose sale pays up to this share of what all his farms'
     #: sales pay (``react._answer``)
-    KILL_FARM_SHARE: float = 0.7
+    KILL_FARM_SHARE: float = 0.8499
     #: a boost-bait (``react.kill``) costs at most this share of our net worth (our cash and every tower's sale)
-    BAIT_SHARE: float = 0.15
+    BAIT_SHARE: float = 0.1685
     #: a fork is stepped in chunks of this many ticks
     CHUNK_TICKS: int = 30
     #: the measured spots a new tower of a type is offered at (``react._spots``)
@@ -99,15 +99,15 @@ class Params:
     #: ``RETAIN_SPARE``; any other its sale value
     CORE_TIERS: tuple = (("MonkeyApprentice", 2, 2), ("MonkeyApprentice", 2, 3), ("MonkeyApprentice", 2, 4),
                          ("Bloonchipper", 3, 2), ("Bloonchipper", 4, 2))
-    RETAIN_CORE: float = 0.9
-    RETAIN_SPARE: float = 0.6
+    RETAIN_CORE: float = 0.7741
+    RETAIN_SPARE: float = 0.4233
     CLUTTER_FREE: int = 2
     #: a tower at or past one of these (tower, path-0 tier, path-1 tier) on both paths is played on Strong targeting
     STRONG_TIERS: tuple = (("Bloonchipper", 3, 0),)
     #: the readiness check (``react.reserve``) forks his rush to the end of this many rounds after the current
     AHEAD_ROUNDS: int = 1
     #: his money for a rush (``react._threats``) is rounded to the nearest power of this
-    WEALTH_STEP: float = 1.25
+    WEALTH_STEP: float = 1.3649
     #: the readiness check (``react.reserve``) starts at most this many new forks in one call
     READY_FORKS: int = 12
     #: an emergency bundle (``react._bundles``) merges at most this many single purchases
