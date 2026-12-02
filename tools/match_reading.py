@@ -140,6 +140,17 @@ def qs(xs: Sequence[float]) -> dict[str, Any]:
     return {"n": len(s), "p50": round(q(0.5), 1), "p90": round(q(0.9), 1), "max": round(s[-1], 1)}
 
 
+def _is_dec(r: dict[str, Any]) -> bool:
+    """Whether a dec.jsonl record is a decision row (legacy ``decision`` or ``plan/1`` ``plan``)."""
+    return r.get("type") in ("decision", "plan")
+
+
+def _dec_tick(r: dict[str, Any]) -> int | None:
+    """Engine tick of a decision or plan row."""
+    t = (r.get("ids") or {}).get("tick") if r.get("type") == "decision" else r.get("tick")
+    return None if t is None else int(t)
+
+
 def resolve(p: Any, *bases: Path) -> Path | None:
     """``p`` as given, else under each base and each base's parents, else under the repo roots."""
     if not p:
@@ -155,7 +166,7 @@ def resolve(p: Any, *bases: Path) -> Path | None:
 
     seen += repo_roots(Path(__file__))
     for d in seen:
-        for cand in (d / q, d / q.name):
+        for cand in (d / q, d / q.name, d / "traces" / "validation" / q.name, d / "traces" / q.name):
             if cand.is_file():
                 return cand
     return None
@@ -536,8 +547,7 @@ def decision_view(m: dict[str, Any], dec: list[dict[str, Any]], act: list[dict[s
     def frame(t: Any) -> int:
         return int(t) + offset - 1
 
-    rows = [r for r in dec if r.get("type") == "decision" and lo <= frame((r.get("ids") or {}).get("tick", -10 ** 9))
-            <= hi]
+    rows = [r for r in dec if _is_dec(r) and _dec_tick(r) is not None and lo <= frame(_dec_tick(r)) <= hi]
     forks = [r for r in dec if r.get("type") == "fork" and (r.get("ids") or {}).get("role") in
              ("threat", "event", "survive") and lo <= frame((r.get("context") or {}).get("tick", -10 ** 9)) <= hi]
     thinks = [think_line(t) for r in rows for t in (r.get("thinks") or []) if (t.get("role") or t.get("kind"))
@@ -589,11 +599,11 @@ def perception_check(dec: list[dict[str, Any]], scan: FieldScan, slot: int, offs
     bad = []
     n = 0
     for r in dec:
-        if r.get("type") != "decision":
+        if not _is_dec(r):
             continue
         st = r.get("state") or {}
         me = st.get("me") or {}
-        t = (r.get("ids") or {}).get("tick")
+        t = _dec_tick(r)
         if t is None:
             continue
         truths = [scan.truth.get((slot, f)) for f in _log_tick_frames(int(t), offset)]
@@ -922,8 +932,8 @@ def classify(R: dict[str, Any]) -> dict[str, Any]:
                                  if rx.get("delay") is not None else ""))
     foreign: list[str] = []
     if has_logs:
-        dec = [d for d in R["session"]["decision"] if d.get("type") == "decision"]
-        idle = sum(1 for d in dec if not ((d.get("choices") or {}).get("emitted")))
+        dec = [d for d in R["session"]["decision"] if _is_dec(d)]
+        idle = sum(1 for d in dec if not ((d.get("choices") or {}).get("emitted") or d.get("acts")))
         loadout = set(rec["players"][slot]["towers"]) if not logs_only else set()
         steps = Counter(c["key"] for d in dec for c in (d.get("candidates") or []) if c.get("kind") == "line_step"
                         and (c.get("cost") is None or not c.get("open")))
@@ -998,9 +1008,9 @@ def log_lives(dec: list[dict[str, Any]], who: str) -> list[list[int]]:
     """``[[tick, lives]]`` of ``state.<who>`` over the decision rows (engine ticks, one row about every second)."""
     out = []
     for r in dec:
-        if r.get("type") != "decision":
+        if not _is_dec(r):
             continue
-        t = (r.get("ids") or {}).get("tick")
+        t = _dec_tick(r)
         v = (((r.get("state") or {}).get(who)) or {}).get("lives")
         if t is not None and v is not None:
             out.append([int(t), int(v)])
@@ -1010,8 +1020,8 @@ def log_lives(dec: list[dict[str, Any]], who: str) -> list[list[int]]:
 
 def log_round_starts(dec: list[dict[str, Any]], lat: list[dict[str, Any]]) -> dict[int, int]:
     """Round -> the first tick a decision or latency row saw it."""
-    seen = [(int((r.get("ids") or {}).get("tick")), int((r.get("state") or {}).get("round")))
-            for r in dec if r.get("type") == "decision" and (r.get("ids") or {}).get("tick") is not None
+    seen = [(int(_dec_tick(r)), int((r.get("state") or {}).get("round")))
+            for r in dec if _is_dec(r) and _dec_tick(r) is not None
             and (r.get("state") or {}).get("round") is not None]
     seen += [(int(r["tick"]), int(r["round"])) for r in lat if r.get("tick") is not None and r.get("round") is not None]
     starts: dict[int, int] = {}
@@ -1133,7 +1143,7 @@ def read_match(trace: str | Path | None = None, session: str | Path | None = Non
     want: set[int] = set()
     dec = sess["decision"] if sess is not None else []
     for r in dec:
-        t = (r.get("ids") or {}).get("tick") if r.get("type") == "decision" else None
+        t = _dec_tick(r) if _is_dec(r) else None
         if t is not None:
             want.update(_log_tick_frames(int(t), off))
     scan = FieldScan(ctx.trace, want)
