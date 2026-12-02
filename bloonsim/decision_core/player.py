@@ -644,13 +644,26 @@ class PlanPlayer:
         our cash pays it now or within two payouts of our income (the farm step's hold): bought from cash, by
         ``money_step`` alone and in the round of a sale too (it is defence: no ``licensed`` fork); further off (or
         no longer priced on this board), the economy goes on with no reserve held for it."""
+        from bloonsim.decision_core.map_spots import FARM
+        from bloonsim.economy.ledger import farm_rate
         from bloonsim.lab.answers import price_actions
 
         reserve, promote = self._defense_reserve(st, me)
         cash, income = float(st.players[me].cash), float(st.players[me].income)
         if promote is not None:
-            c = price_actions(st, me, self.gd, promote[0])
-            promote, reserve = (None, 0.0) if c is None or c > cash + 2 * income + 1e-6 else ((promote[0], c), reserve)
+            farms = [(FARM, tuple(t.upgrade_seq).count(0), tuple(t.upgrade_seq).count(1))
+                     for t in st.sides[me].towers.values()
+                     if getattr(t, "kind", "tower") == "tower" and t.type_name == FARM]
+            rt = max(60.0, float(P._length(self.gd, max(1, P.clock(st)[0]))))
+            rate_6s = income + (self.pr.FARM_COLLECT * float(farm_rate(self.gd, farms)) * (360.0 / rt) if farms else 0.0)
+            budget = cash + 2 * rate_6s + 1e-6
+            acts_p = promote[0]
+            c = price_actions(st, me, self.gd, acts_p)
+            if len(acts_p) > 1 and (c is None or c > cash + 1e-6):
+                c0 = price_actions(st, me, self.gd, acts_p[:1])
+                if c0 is not None and c0 <= budget:
+                    acts_p, c = acts_p[:1], c0
+            promote, reserve = (None, 0.0) if c is None or c > budget else ((acts_p, c), reserve)
         if promote is not None:
             self.economy_words = f"readiness purchase {promote[0][0]} ${promote[1]:,.0f}"
         acts = self._choose_eco_action(st, me, reserve) if promote is None else \

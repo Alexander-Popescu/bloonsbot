@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Sequence
 
 from bloonsim.decision_core import plan as P
@@ -407,27 +407,84 @@ def _coming(sd: Any, gd: Any, test: Any) -> bool:
     return any(test(x) for x in names)
 
 
+def _step_costs(ms: Any, side: int, gd: Any, acts: Sequence[Any]) -> list[float] | None:
+    """Incremental cash cost of each action in ``acts`` in order (None if ``price_actions`` refuses)."""
+    from bloonsim.lab.answers import price_actions
+
+    out, prev = [], 0.0
+    for k in range(len(acts)):
+        tot = price_actions(ms, side, gd, acts[:k + 1])
+        if tot is None:
+            return None
+        out.append(max(0.0, float(tot) - prev))
+        prev = float(tot)
+    return out
+
+
 def _paid(label: str, acts: Sequence[Any], c: float, cash: float, farms: Sequence[tuple[int, float, str]],
-          group: int = 1) -> Answer:
-    """Purchase ``acts`` (price ``c``) as an answer paid from ``cash`` and the fewest of ``farms``
-    (:func:`_farm_sales` rows, the one with least in it first) whose sales with the cash cover it, the sales
-    first; ``short`` when everything sold does not pay it."""
+          group: int = 1, *, ms: Any = None, side: int | None = None, gd: Any = None) -> Answer:
+    """Purchase ``acts`` (price ``c``) as an answer paid from ``cash`` and minimal ``farms``
+    (:func:`_farm_sales` rows). When ``ms``, ``side``, ``gd`` are given, interleaves minimal farm sales
+    immediately before each purchase that needs more cash (picking the smallest farm that covers the shortfall
+    in one sale, else the largest remaining farm); otherwise sells upfront; ``short`` when all farms do not pay."""
     from bloonsim.match.actions import SellTower
 
-    sells: list[tuple[int, float, str]] = []
-    while cash + sum(x[1] for x in sells) < c and len(sells) < len(farms):
-        sells.append(farms[len(sells)])
-    if cash + sum(x[1] for x in sells) < c:
+    if cash + 1e-6 >= c:
+        return Answer(label, tuple(acts), float(c), (), group)
+    if cash + sum(x[1] for x in farms) + 1e-6 < c:
         return Answer(label, tuple(acts), float(c), (), group, True)
-    return Answer(label, tuple(SellTower(x[0]) for x in sells) + tuple(acts), float(c), tuple(x[2] for x in sells),
-                  group)
+    costs = _step_costs(ms, int(side), gd, acts) if ms is not None and side is not None and gd is not None and acts else None
+    if costs is None:
+        sells: list[tuple[int, float, str]] = []
+        while cash + sum(x[1] for x in sells) + 1e-6 < c and len(sells) < len(farms):
+            sells.append(farms[len(sells)])
+        return Answer(label, tuple(SellTower(x[0]) for x in sells) + tuple(acts), float(c),
+                      tuple(x[2] for x in sells), group)
+    bal, rem = float(cash), list(farms)
+    sells_i: list[tuple[int, float, str]] = []
+    ordered: list[Any] = []
+    for a, sc in zip(acts, costs):
+        while bal + 1e-6 < sc and rem:
+            need = sc - bal
+            idx = next((i for i, x in enumerate(rem) if x[1] + 1e-6 >= need), len(rem) - 1)
+            f = rem.pop(idx)
+            sells_i.append(f)
+            ordered.append(SellTower(f[0]))
+            bal += f[1]
+        if bal + 1e-6 < sc:
+            return Answer(label, tuple(acts), float(c), (), group, True)
+        bal -= sc
+        ordered.append(a)
+    return Answer(label, tuple(ordered), float(c), tuple(x[2] for x in sells_i), group)
+
+
+def _with_boost(acts: Sequence[Any], boost: Sequence[Any]) -> tuple:
+    """Insert ``boost`` (e.g. Tower Boost) after the first standing tower's upgrades (and its targeting),
+    or after the first placement if there are no upgrades, so boost covers upgraded towers rather than sales."""
+    if not boost:
+        return tuple(acts)
+    first_tid = next((int(x.tower_id) for x in acts if type(x).__name__ == "UpgradeTower"), None)
+    idx = None
+    if first_tid is not None:
+        for i, x in enumerate(acts):
+            nm = type(x).__name__
+            if nm in ("UpgradeTower", "SetTargeting") and int(x.tower_id) == first_tid:
+                idx = i + 1
+    else:
+        for i, x in enumerate(acts):
+            if type(x).__name__ == "PlaceTower":
+                idx = i + 1
+                break
+    if idx is None:
+        return tuple(boost) + tuple(acts)
+    return tuple(acts[:idx]) + tuple(boost) + tuple(acts[idx:])
 
 
 def _merge(ms: Any, side: int, gd: Any, parts: Sequence[Answer]) -> tuple | None:
-    """The purchases of answers ``parts`` (their sales left out) as one, in this order: the powers and
-    abilities; each standing tower's upgrades, as many on each path as the part with most has (path 0 first, else
-    path 1 first: the first order the engine prices); the new towers; the targeting orders. None: an upgrade order
-    the engine does not take, or a new tower overlapping one before it."""
+    """The purchases of answers ``parts`` (their sales left out) as one, in this order: each standing tower's
+    upgrades (path 0 first, else path 1 first: the first order the engine prices) with its targeting right after;
+    powers and abilities; new towers; any remaining targeting orders. None: an upgrade order the engine does not
+    take, or a new tower overlapping one before it."""
     from bloonsim.data.mask import footprints_overlap
     from bloonsim.engine.placement import footprint_of
     from bloonsim.engine.targeting import field_origin
@@ -443,20 +500,27 @@ def _merge(ms: Any, side: int, gd: Any, parts: Sequence[Answer]) -> tuple | None
                                        (i, path) for x in p.actions))
         other += [x for x in p.actions if type(x).__name__ not in ("UpgradeTower", "SellTower") and x not in other]
     kind = lambda x: type(x).__name__  # noqa: E731
-    acts = [x for x in other if kind(x) in ("ActivatePower", "UseAbility")]
+    targets = [x for x in other if kind(x) == "SetTargeting"]
+    placed_targets: set[int] = set()
+    acts: list = []
     for i, (u0, u1) in ups.items():
         for seq in ([0] * u0 + [1] * u1, [1] * u1 + [0] * u0):
             if price_actions(ms, side, gd, tuple(acts) + tuple(UpgradeTower(i, p) for p in seq)) is not None:
                 acts += [UpgradeTower(i, p) for p in seq]
+                for t in targets:
+                    if int(t.tower_id) == i:
+                        acts.append(t)
+                        placed_targets.add(i)
                 break
         else:
             return None
+    acts += [x for x in other if kind(x) in ("ActivatePower", "UseAbility")]
     new = [x for x in other if kind(x) == "PlaceTower"]
     org = field_origin(ms.sides[int(side)])
     if any(footprints_overlap(footprint_of(gd, x.tower), (x.x, x.y), footprint_of(gd, y.tower), (y.x, y.y), org)
            for j, x in enumerate(new) for y in new[:j]):
         return None
-    return tuple(acts + new + [x for x in other if kind(x) == "SetTargeting"])
+    return tuple(acts + new + [t for t in targets if int(t.tower_id) not in placed_targets])
 
 
 def _bundles(ms: Any, side: int, gd: Any, singles: Sequence[Answer], pays: Any,
@@ -475,14 +539,20 @@ def _bundles(ms: Any, side: int, gd: Any, singles: Sequence[Answer], pays: Any,
         for x in s.actions:
             if type(x).__name__ == "UpgradeTower":
                 first.setdefault(int(x.tower_id), k)
-    parts: list[Answer] = []
+    wave1: list[Answer] = []
+    wave2: list[Answer] = []
     for t in sorted(_defence(ms, side), key=lambda t: first.get(int(t.id), len(singles))):
         (a0, b0), name = _tiers(t), P.NAMES.get(t.type_name, t.type_name)
-        for _n, ca, cb in sorted((ca + cb, ca, cb) for x, ca, cb in pr.CORE_TIERS
-                                 if x == t.type_name and a0 <= ca and b0 <= cb and (ca, cb) != (a0, b0)):
-            parts.append(Answer(f"{name} {ca}/{cb}", tuple(UpgradeTower(int(t.id), p) for p in
-                                                           [0] * (ca - a0) + [1] * (cb - b0))
-                                + _strong(ms, gd, t, ca, cb, pr), 0.0, (), 1))
+        tiers = sorted((ca + cb, ca, cb) for x, ca, cb in pr.CORE_TIERS
+                       if x == t.type_name and a0 <= ca and b0 <= cb and (ca, cb) != (a0, b0))
+        low = [x for x in tiers if max(x[1], x[2]) <= 3]
+        primary = low if low else tiers[:1]
+        for group_out, seq in ((wave1, primary), (wave2, [x for x in tiers if x not in primary])):
+            for _n, ca, cb in seq:
+                group_out.append(Answer(f"{name} {ca}/{cb}", tuple(UpgradeTower(int(t.id), p) for p in
+                                                                   [0] * (ca - a0) + [1] * (cb - b0))
+                                        + _strong(ms, gd, t, ca, cb, pr), 0.0, (), 1))
+    parts = wave1 + wave2
     out, chosen = [], []
     for s in [*parts, *singles]:
         acts = _merge(ms, side, gd, [*chosen, s])
@@ -564,7 +634,8 @@ def _camo(sd: Any) -> bool:
 
 
 def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = P.Plan(), sold: Any = (),
-            only: Sequence[str] | None = None, spent: float = 0.0, pr: Params = DEFAULT) -> list[Answer]:
+            only: Sequence[str] | None = None, spent: float = 0.0, pr: Params = DEFAULT,
+            camo_threat: bool = False, core_n: int = 1) -> list[Answer]:
     """The answers of ``side`` in the order they are tried: (0) the open defence steps of its plan (``steps``) in
     list order, one, then it and the next, as far as the cash covers them (the first alone also paid by farm
     sales), cut at a step that cannot be played now (a tier of a tower not standing); (1) the
@@ -590,7 +661,7 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
     side = int(side)
     buys: list[tuple[int, str, Any]] = []
     sd = ms.sides[side]
-    camo = _camo(sd)
+    camo = _camo(sd) or camo_threat
 
     def helps(t: Any, path: int) -> bool:
         """Whether the next tier of ``path`` can help tower ``t`` against what is on the track: not a tier that
@@ -635,8 +706,8 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
         seqs = [[p] if helps(t, p) else [p, p] for p in (0, 1)]
         core = sorted((ca + cb, ca, cb) for x, ca, cb in pr.CORE_TIERS
                       if x == t.type_name and a0 <= ca and b0 <= cb and (ca, cb) != (a0, b0))
-        if core:
-            _n, ca, cb = core[0]
+        picks = core[:1] + [x for x in core[1:core_n] if max(x[1], x[2]) <= 3]
+        for _n, ca, cb in picks:
             seqs += [s for s in ([0] * (ca - a0) + [1] * (cb - b0), [1] * (cb - b0) + [0] * (ca - a0))
                      if price_actions(ms, side, gd, up(t, s)) is not None][:1]
         for seq in seqs:
@@ -665,7 +736,7 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
     for group, label, a in buys:
         c = price_actions(ms, side, gd, a)
         if c is not None:
-            out.append(_paid(label, a, c, cash, farms, group))
+            out.append(_paid(label, a, c, cash, farms, group, ms=ms, side=side, gd=gd))
     out += powers(ms, side, gd, only)
     # stable: (0) in plan order; the purchases from cash, then the powers, then the rest
     return sorted(out, key=lambda x: (2 if x.sells or x.short else x.group in (2, 3), x.group, x.cost * (x.group != 0)))
@@ -854,6 +925,8 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
                 break
             forked[id(a)] = f = fork(a.actions)
             nat0 = nat0 if f[4] else min(nat0, f[2] - f[5])
+            if nat0 == 0:
+                break
     row("attack", "what is on our side", base, "does not hold: the deadline cut the cash answers' forks"
         if "nat" in cut else None)
     if holds(base[6]) and "nat" not in cut:
@@ -920,7 +993,25 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     deep = False
     if not held:  # the purchases the cash does not pay: a fork each that waits for its cash
         waits, waited = [], False
-        for wkey, j, b in turn("wait", [b for b in todo if b.sells or b.short]):
+        base_end = base[6][3].state
+        spent0 = sum(float(t.total_spent) for t in state.sides[int(me)].towers.values())
+        spent1 = sum(float(t.total_spent) for t in base_end.sides[int(me)].towers.values())
+        cash_cap = float(base_end.players[int(me)].cash) + max(0.0, spent1 - spent0) + 500.0
+        seen_new: set[str] = set()
+        wait_list: list[Answer] = []
+        for b in todo:
+            if not (b.sells or b.short):
+                continue
+            if b.short and b.cost > cash_cap:
+                continue
+            if b.group == 4:
+                typ = next((str(x.tower) for x in b.actions if type(x).__name__ == "PlaceTower"), None)
+                if typ is not None and typ in seen_new:
+                    continue
+                if typ is not None:
+                    seen_new.add(typ)
+            wait_list.append(b)
+        for wkey, j, b in turn("wait", wait_list):
             if late(wkey, j):
                 break
             buy = new(x for x in b.actions if type(x).__name__ != "SellTower")
@@ -978,11 +1069,11 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         order = [s for _l, _w, s in sorted(singles, key=lambda x: (x[0], -x[1]))]
         n = 0
         for label, acts, c in _bundles(state, me, gd, order, lambda c: not _paid("", (), c, money, farms).short, pr):
-            paid = _paid("bundle: " + label, acts, c, money, farms)
+            paid = _paid("bundle: " + label, acts, c, money, farms, ms=state, side=me, gd=gd)
             for extra in [(), *boost]:  # without Tower Boost first: it wins a tie
                 if n == 2 * pr.BUNDLE_N or late("bundle", 0):
                     break
-                a, n = Answer(paid.label + " + Tower Boost" * bool(extra), tuple(extra) + paid.actions, c,
+                a, n = Answer(paid.label + " + Tower Boost" * bool(extra), _with_boost(paid.actions, extra), c,
                               paid.sells, 1), n + 1
                 f = fork(a.actions)
                 if not weigh(a, f):
@@ -1256,17 +1347,52 @@ def _counter(state: Any, me: int, gd: Any, sales: Sequence[Any] = (), until: int
     farms' sale and his income times the payouts in the next ``until`` ticks) that takes
     most lives from our board after ``sales``; ("", []) with none. A fork a candidate (his farms sold now, each send
     as his cash and its unlock round allow, to ``until`` plus :data:`RUSH_TICKS`). Kept in :data:`_COUNTER` per
-    (state, tick, our side, ``pr``, ``sales``, payouts): the entries of one think."""
+    (state, tick, our side, ``pr``, defence ``sales``, threats): the entries of one think."""
+    from bloonsim.engine.weapons import tower_camo
+
     him = 1 - int(me)
-    n, cs = _threats(state, me, gd, until, pr)
-    key = (id(state), int(state.tick), int(me), pr, tuple(repr(a) for a in sales), n)
+    def_tw = _defence(state, me)
+    def_ids = {int(t.id) for t in def_tw}
+    def_sales = tuple(a for a in sales if int(getattr(a, "tower_id", -1)) in def_ids)
+    sold_ids = {int(a.tower_id) for a in def_sales}
+    rem_tw = [t for t in def_tw if int(t.id) not in sold_ids]
+    _n, cs = _threats(state, me, gd, until, pr)
+    if rem_tw and all(tower_camo(gd, t) for t in rem_tw):
+        cs = [c for c in cs if " camo" not in c[0]]
+    if not cs:
+        return "", []
+    if not rem_tw:  # no defence towers left: every bloon leaks, highest-RBE rush is exact without forking
+        top = max(cs, key=lambda c: c[1])
+        return top[0], top[3]
+    key = (id(state), int(state.tick), int(me), pr, tuple(repr(a) for a in def_sales), tuple(c[0] for c in cs))
     hit = _COUNTER.get(key)  # (the live decider and its kill job's thread both read it: no lookup after a fork)
-    if hit is None:  # once a think, a funding level and a payout count: every candidate there reuses it
+    if hit is None:  # once a think, a funding level and a threat set: every candidate there reuses it
         if any(k[:4] != key[:4] for k in list(_COUNTER)):
             _COUNTER.clear()
+        ranked = sorted(cs, key=lambda c: -c[1])
+        picked: list[tuple] = []
+        seen_mod: set[tuple[bool, bool]] = set()
+        for c in ranked:
+            mod = (" camo" in c[0], " regrow" in c[0])
+            if mod not in seen_mod:
+                seen_mod.add(mod)
+                picked.append(c)
+        for c in ranked:
+            if len(picked) >= 6:
+                break
+            if c not in picked:
+                picked.append(c)
         his = _sold(_farm_sales(state, him, gd))
-        hit = _COUNTER[key] = max(((c[0], c[3]) for c in cs), default=("", []), key=lambda c: run(
-            state, me, gd, ours=sales, his=his, stream=c[1], by=him, ticks=until + pr.RUSH_TICKS, pr=pr)[0])
+        cticks = min(int(until) + pr.RUSH_TICKS, pr.KILL_LAG + pr.RUSH_TICKS)
+        lives = int(state.players[int(me)].lives)
+        best_c, best_dmg = ("", []), -1
+        for c in picked:
+            dmg = run(state, me, gd, ours=def_sales, his=his, stream=c[3], by=him, ticks=cticks, pr=pr)[0]
+            if dmg > best_dmg:
+                best_dmg, best_c = dmg, (c[0], c[3])
+            if best_dmg >= 2 * lives:
+                break
+        hit = _COUNTER[key] = best_c
     return hit
 
 
@@ -1305,46 +1431,88 @@ def _sold(farms: Sequence[tuple[int, float, str]]) -> tuple:
 _COUNTER: dict[tuple, tuple[str, list]] = {}
 
 
+def _readiness_threats(state: Any, me: int, gd: Any, pr: Params = DEFAULT) -> list[tuple]:
+    """Compact high-coverage threat candidates for :func:`reserve`: uses his current wealth bucket (no future
+    income) with sends unlocked up to ``pr.AHEAD_ROUNDS`` rounds ahead, keeping at most 5 distinct threat shapes
+    (max total RBE plain, max burst plain, max burst regrow, and when not every standing defence tower sees camo,
+    max burst camo and max burst camo regrow)."""
+    from bloonsim.engine.weapons import tower_camo
+
+    him = 1 - int(me)
+    lives = int(state.players[int(me)].lives)
+    p = state.players[him]
+    up = lambda m: pr.WEALTH_STEP ** round(math.log(m, pr.WEALTH_STEP)) if m >= 1.0 else m  # noqa: E731
+    money = up(float(p.cash) + pr.KILL_FARM_SHARE * sum(v for _i, v, _w in _farm_sales(state, him, gd)))
+    then = int(state.sides[him].round.round) + max(2, int(pr.AHEAD_ROUNDS))
+    raw = [c for c in rushes(state, him, gd, money, pr, then) if c[1] * pr.DEFEND_MARGIN >= lives]
+    if not raw:
+        return []
+    burst = lambda c: c[1] / max(1, sum(type(a).__name__ == "SendBloons" for a in c[3]))  # noqa: E731
+    defs = _defence(state, me)
+    all_camo = bool(defs) and all(tower_camo(gd, t) for t in defs)
+    plain = [c for c in raw if " camo" not in c[0] and " regrow" not in c[0]]
+    regrow = [c for c in raw if " camo" not in c[0] and " regrow" in c[0]]
+    camo_only = [] if all_camo else [c for c in raw if " camo" in c[0] and " regrow" not in c[0]]
+    camo_reg = [] if all_camo else [c for c in raw if " camo" in c[0] and " regrow" in c[0]]
+    picked, seen = [], set()
+    for c in (
+        max(plain, key=lambda x: x[1], default=None),
+        max(plain, key=burst, default=None),
+        max(regrow, key=burst, default=None),
+        max(camo_only, key=burst, default=None),
+        max(camo_reg, key=burst, default=None),
+    ):
+        if c is not None and c[0] not in seen:
+            seen.add(c[0])
+            picked.append(c)
+    return picked
+
+
 def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, sold: Any,
             opening: tuple[int, int] | None = None, pr: Params = DEFAULT,
             memo: dict | None = None) -> tuple[float, tuple | None]:
     """The readiness check (``PlanPlayer._defense_reserve``): (the cash we keep now against his worst rush, forked
     to the end of the round ``AHEAD_ROUNDS`` after this one, the purchase bought before any economy purchase or None).
-    The rush: of the rushes he can send now (:func:`_threats` with no ticks ahead: his cash now with
-    ``KILL_FARM_SHARE`` of his farms' sale, in his wealth bucket, no income to come; the sends unlocked now), the most
-    RBE first, the first our board as it stands does not hold (the life budget, :func:`within`; also not with Tower
-    Boost used as soon as a bloon he sent is on our track) sent at it (his farms sold in the fork, each send as his
-    cash and its unlock round allow); (0, None) when there is none. Nothing of ours is sold outside a fork: the farm
-    sales are in the fork, at his first send. Else our purchases (:func:`answers` that cost money,
-    cheapest first), then the emergency bundles of them (:func:`_bundles`, fewest lives lost first, each without
-    and with Tower Boost, at most 2 x ``BUNDLE_N`` forks), each forked issued at his first send (the first chunk a
-    send of his is in our queue, on its way or on our track), its farm sales first (:func:`_paid` from our cash; a
-    purchase our cash and farms do not pay: with its price in our cash), each action after the one before has
-    landed (:func:`landing`): the first whose fork holds and whose price our cash and our farms' sales pay gives
-    (its price less what our farms sell for, at least 0: the reserve is held in what can be sold; an eco send is
-    not; None). None holds: of the purchases and bundles, only those whose fork loses fewer lives than the rush's
-    fork with nothing bought (with Tower Boost alike) count; none: (0, None). Else the promote, the second term
-    (its actions, its price; bought from cash, the caller's):
-    of the upgrades of a standing tower that bring it to or on the way to a core tier (:func:`_core`), and of the
-    new towers of a type of which no standing tower has a core tier ahead of it (or none stands), the one whose fork
-    ends best by ``plan.score`` (the economy with :func:`retained`); the first term its price less the farms' sale
-    value (at least 0); no such purchase: (the price of the one whose fork loses fewest lives less the farms' sale
-    value, None). ``memo`` (the caller's, emptied when our towers and tiers, the round or his farms change): each
-    fork's end kept by his stream, our purchase and Tower Boost, and the result kept by his rushes and our lives, so
-    a call forks only what was not forked before. A call starts at most ``pr.READY_FORKS`` forks not in ``memo``;
-    one more needed: the call returns the last result found (``memo``'s ``"last"``; none: (0, None)) and the next
-    call goes on from the forks kept."""
+    The rush: of the compact threat shapes his current wealth pays up to ``AHEAD_ROUNDS`` rounds ahead
+    (:func:`_readiness_threats`), the worst-damage rush our board as it stands does not hold (even with Tower Boost
+    if ready: lethal threats ranked by fastest death, else most lives lost); (0, None) when there is none. Nothing
+    of ours is sold outside a fork: the farm sales are in the fork, at his first send. Else our purchases
+    (:func:`answers` that cost money, cheapest first), then the emergency bundles of them (:func:`_bundles`, fewest
+    lives lost first, each without and with Tower Boost, at most 2 x ``BUNDLE_N`` forks), each forked issued at his
+    first send (the first chunk a send of his is in our queue, on its way or on our track), its farm sales first
+    (:func:`_paid` from our cash; a purchase our cash and farms do not pay: with its price in our cash), each action
+    after the one before has landed (:func:`landing`): the first whose fork holds and whose price our cash and our
+    farms' sales pay gives (its price less what our farms sell for, at least 0: the reserve is held in what can be
+    sold; an eco send is not; None). None holds: of the purchases and bundles, only those whose fork loses fewer
+    lives than the rush's fork with nothing bought (with Tower Boost alike) count; none: (0, None). Else the promote,
+    the second term (its actions, its price; bought from cash, the caller's): of the upgrades of a standing tower
+    that bring it to or on the way to a core tier (:func:`_core`), and of the new towers of a type of which no
+    standing tower has a core tier ahead of it (or none stands), the one whose fork ends best by ``plan.score`` (the
+    economy with :func:`retained`); the first term its price less the farms' sale value (at least 0); no such
+    purchase: (the price of the one whose fork loses fewest lives less the farms' sale value, None). ``memo`` (the
+    caller's, emptied when our towers and tiers, the round or his farms change): each fork's end kept by his stream,
+    our purchase and Tower Boost, and the result kept by his rushes and our lives, so a call forks only what was not
+    forked before. A call starts at most ``pr.READY_FORKS`` forks not in ``memo``; one more needed: the call returns
+    the last result found (``memo``'s ``"last"``; none: (0, None)) and the next call goes on from the forks kept."""
+    from bloonsim.engine.weapons import tower_camo
     from bloonsim.league.game import BOT_POWERS
+    from bloonsim.match.sends import is_moab_class
     from bloonsim.match.snapshot import clone_state
 
     me, him, memo, new = int(me), 1 - int(me), {} if memo is None else memo, [0]
-    if "answers" not in memo:
-        memo["answers"] = sorted((a for a in answers(state, me, gd, towers, steps, sold, (), 0.0, pr) if a.cost > 0),
-                                 key=lambda a: a.cost)
+    threats = _readiness_threats(state, me, gd, pr)
+    has_camo = any(" camo" in c[0] for c in threats)
+    if "answers" not in memo or memo.get("camo_threat") != has_camo:
+        memo["answers"] = sorted(
+            (a for a in answers(state, me, gd, towers, steps, sold, (), 0.0, pr, camo_threat=has_camo, core_n=2)
+             if a.cost > 0),
+            key=lambda a: a.cost,
+        )
+        memo["camo_threat"] = has_camo
         memo["farms"] = _farm_sales(state, me, gd)
     todo, mine = memo["answers"], memo["farms"]
-    farms, until = sum(v for _i, v, _w in mine), next_end(state, gd, pr, pr.AHEAD_ROUNDS)
-    threats = sorted(_threats(state, me, gd, 0, pr)[1], key=lambda c: -c[1])  # what he can send now
+    farms = sum(v for _i, v, _w in mine)
+    then = int(state.sides[him].round.round) + max(2, int(pr.AHEAD_ROUNDS))
     lives, start, cash = int(state.players[me].lives), (opening or lives_now(state))[me], float(state.players[me].cash)
     liquid = cash + farms
     key = (tuple(repr(c[3]) for c in threats), lives)
@@ -1352,17 +1520,26 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
         return memo["out"][1]
     his = _sold(_farm_sales(state, him, gd))
     ready = any(a.group == 3 for a in powers(state, me, gd, BOT_POWERS))
+    by_name = {s.name: s.bloon for s in gd.sends}
+    any_moab = any(
+        type(a).__name__ == "SendBloons" and is_moab_class(gd, by_name.get(a.bloonset, ""))
+        for c in threats for a in c[3]
+    )
+    fork_cap = max(4, pr.READY_FORKS // 2) if any_moab else pr.READY_FORKS
 
     def fork(stream: Sequence[Any], buy: Sequence[Any] = (), boost: bool = False,
-             cost: float = 0.0) -> tuple[bool, int, float]:
-        """(whether it holds, the lives it loses, the rank of its end) of ``stream`` at our board with ``buy``
-        (price ``cost``) issued at his first send and Tower Boost (``boost``) once a bloon he sent is on our track."""
+             cost: float = 0.0) -> tuple[bool, int, float, int]:
+        """(whether it holds, the lives it loses, the rank of its end, ticks to death) of ``stream`` at our board
+        with ``buy`` (price ``cost``) issued at his first send and Tower Boost (``boost``) once a bloon he sent is on
+        our track."""
         k = (tuple(map(repr, stream)), tuple(map(repr, buy)), boost)
         if k not in memo:
-            if new[0] >= pr.READY_FORKS:
+            if new[0] >= fork_cap:
                 raise _Late
             new[0] += 1
-            ms, paid, at = clone_state(state), _paid("", buy, cost, cash, mine), []
+            ms, paid, at = clone_state(state), _paid("", buy, cost, cash, mine, ms=state, side=me, gd=gd), []
+            if int(ms.sides[him].round.round) < then:
+                ms.sides[him].round.round = then
             if paid.short:  # a readiness purchase beyond our money: its price in our cash
                 ms.players[me].cash = max(cash, cost)
 
@@ -1375,16 +1552,35 @@ def reserve(state: Any, me: int, gd: Any, towers: Sequence[str], steps: P.Plan, 
                     for a in powers(r.state, me, gd, BOT_POWERS):
                         if a.group == 3:
                             r.submit(me, a.actions[0])
-            f = run(ms, me, gd, his=his, stream=stream, by=him, sent=True, ticks=until + pr.RUSH_TICKS,
+            moab = any(type(a).__name__ == "SendBloons" and is_moab_class(gd, by_name.get(a.bloonset, "")) for a in stream)
+            horizon = min(pr.RUSH_TICKS, 1800) if moab else pr.HOLD_TICKS
+            f = run(ms, me, gd, his=his, stream=stream, by=him, sent=False, ticks=horizon,
                     answer=answer, pr=pr)
             left = lives - math.ceil(f[0] * pr.DEFEND_MARGIN) if f[0] < lives else 0
             worth = economy_of(f[3].state, me, gd, pr) + retained(f[3].state, me, gd, pr) if left > 0 else 0.0
-            memo[k] = end_of(f, me), P.score(worth, left if left > 0 else min(0, lives - f[0]), start, f[2], pr)
-        return within(memo[k][0], lives, start, pr), memo[k][0][0], memo[k][1]
+            memo[k] = end_of(f, me), P.score(worth, left if left > 0 else min(0, lives - f[0]), start, f[2], pr), int(f[2])
+        return within(memo[k][0], lives, start, pr), memo[k][0][0], memo[k][1], memo[k][2]
 
     boosts = [False, True][:1 + ready]
+    defs = _defence(state, me)
+    no_camo = not any(tower_camo(gd, t) for t in defs)
     try:
-        rush = next((c[3] for c in threats if not any(fork(c[3], boost=b)[0] for b in boosts)), None)
+        worst_key: tuple[int, int, int, int, int] | None = None
+        rush = None
+        for c in threats:
+            ok, lost, _end, died = fork(c[3], boost=ready)
+            if not ok:
+                is_camo = int(" camo" in c[0])
+                is_regrow = int(" regrow" in c[0])
+                sev = (
+                    int(no_camo and is_camo),
+                    int(lost >= lives),
+                    -(died // 60) if lost >= lives else lost,
+                    is_regrow,
+                    lost,
+                )
+                if worst_key is None or sev > worst_key:
+                    worst_key, rush = sev, c[3]
         memo["out"] = key, _ready(state, me, gd, todo, rush, fork, boosts, farms, liquid, pr)
     except _Late:
         return memo.get("last", (0.0, None))
@@ -1423,7 +1619,7 @@ def _ready(state: Any, me: int, gd: Any, todo: Sequence[Answer], rush: Sequence[
     for a in todo:  # one our cash and farms do not pay is forked only as a readiness purchase
         if a.cost > liquid + 1e-6 and not scales(a):
             continue
-        ok, lost, end = fork(rush, buy(a), cost=a.cost)
+        ok, lost, end, _died = fork(rush, buy(a), cost=a.cost)
         if ok and a.cost <= liquid + 1e-6:
             return max(0.0, a.cost - farms), None
         singles.append((lost, end, a))
@@ -1434,7 +1630,7 @@ def _ready(state: Any, me: int, gd: Any, todo: Sequence[Answer], rush: Sequence[
         for b in boosts:
             n += 1
             if n <= 2 * pr.BUNDLE_N:
-                ok, lost, _w = fork(rush, acts, b, c)
+                ok, lost, _w, _died = fork(rush, acts, b, c)
                 if ok:
                     return max(0.0, c - farms), None
                 cuts += [(lost, c)] * (lost < base[b])
@@ -1735,6 +1931,42 @@ def kill_holds(state: Any, me: int, gd: Any, his_towers: Sequence[str], sales: S
         _starts(state, me, gd, stream, (), pr.KILL_LAG, None, pr)[0] is None
 
 
+def _sees_camo(gd: Any, typ: str, p0: int, p1: int) -> bool:
+    """Whether ``typ`` at tiers ``p0``/``p1`` (or its aircraft) detects camo."""
+    try:
+        r = gd.resolved(typ, (0,) * int(p0) + (1,) * int(p1))
+    except Exception:  # noqa: BLE001
+        return False
+    ac = getattr(r, "aircraft", None)
+    return bool(r.can_target_camo or (ac is not None and ac.can_target_camo))
+
+
+def _camo_step(ms: Any, side: int, gd: Any, a: Answer) -> int:
+    """2 if ``a`` immediately grants camo sight, 1 if an upgrade of ``a`` is one tier away from camo sight, else 0."""
+    tw = ms.sides[int(side)].towers
+    ups: dict[int, list[int]] = {}
+    for x in a.actions:
+        kind = type(x).__name__
+        if kind == "PlaceTower":
+            if _sees_camo(gd, str(x.tower), 0, 0):
+                return 2
+        elif kind == "UpgradeTower":
+            tid = int(x.tower_id)
+            if tid in tw:
+                u = ups.setdefault(tid, [0, 0])
+                u[int(x.path)] += 1
+    best = 0
+    for tid, (d0, d1) in ups.items():
+        t = tw[tid]
+        a0, b0 = _tiers(t)
+        na, nb = a0 + d0, b0 + d1
+        if _sees_camo(gd, t.type_name, na, nb):
+            return 2
+        if (d0 and _sees_camo(gd, t.type_name, na + 1, nb)) or (d1 and _sees_camo(gd, t.type_name, na, nb + 1)):
+            best = 1
+    return best
+
+
 def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFAULT,
             see: bool = True) -> tuple[Any, list[str]]:
     """(the ``answer`` of :func:`run`, the words it fills) by which ``him`` defends with all he has: from the first
@@ -1742,15 +1974,18 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFA
     median latency of the fitted defender type (:func:`_human`) for the round band later (``see`` False: at that
     first chunk, bloons of ours or not) and then one order every :data:`ANSWER_PACE_TICKS` ticks. With his first
     order he sells his farms, least in it first, while their sales pay at most :data:`KILL_FARM_SHARE` of what all
-    of them pay (that cash counts once the sales have landed). Each order is the costliest answer of his list
-    (:func:`answers` on the fork's board, no sale, no tower ordered on in the same chunk) that his cash pays; his
-    income comes as the fork pays it. The list is made again only when his towers or the camo on his side
-    (:func:`_camo`) changed, or his cash now pays one it did not pay when listed. One the engine refuses is not
-    tried again. His powers (Tower Boost among them) are not used here: he uses them once he has lost a life in the
-    fork (:func:`run` with ``foe``)."""
+    of them pay (that cash counts once the sales have landed). When camo is present (:func:`_camo`) and no standing
+    defence tower sees camo, he first buys the cheapest affordable camo detection (or cheapest upgrade one tier from
+    camo); otherwise each order is the costliest answer of his list (:func:`answers` on the fork's board, no sale, no
+    tower ordered on in the same chunk) that his cash pays; his income comes as the fork pays it. The list is made
+    again only when an order is due and his towers or the camo on his side (:func:`_camo`) changed. One the engine
+    refuses is not tried again. His powers (Tower Boost among them) are not used here: he uses them once he has lost
+    a life in the fork (:func:`run` with ``foe``)."""
+    from bloonsim.engine.weapons import tower_camo
     from bloonsim.match.actions import SellTower
     from bloonsim.opponent.types import band_of
 
+    pr_ans = replace(pr, NEW_SPOTS=1) if pr.NEW_SPOTS != 1 else pr
     human = _human()
     refused: list[tuple] = []
     said: list[str] = []
@@ -1772,11 +2007,16 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFA
                    and x.action in acts]
             (refused.append(acts) if any(not x.accepted for x in res) else said.append(label))
         last.clear()
+        if due[0] >= now + pr.CHUNK_TICKS:
+            return
         cash, used = float(ms.players[him_].cash), set()
         sd = ms.sides[him_]
-        key = (tuple((i, tuple(t.upgrade_seq)) for i, t in sorted(sd.towers.items())), _camo(sd))
-        if not have or have[0] != key or any((a.sells or a.short) and a.cost <= cash + 1e-6 for a in have[1]):
-            have[:] = key, answers(ms, him_, gd, towers, only=(), pr=pr)  # listed again: his board or what he affords moved
+        camo_now = _camo(sd)
+        def_his = _defence(ms, him_)
+        key = (tuple((int(t.id), tuple(t.upgrade_seq)) for t in def_his), camo_now)
+        if not have or have[0] != key:
+            have[:] = key, answers(ms, him_, gd, towers, only=(), spent=-1e9, pr=pr_ans)
+        need_camo = camo_now and not any(tower_camo(gd, t) for t in def_his)
         while due[0] < now + pr.CHUNK_TICKS:  # the orders due before the next chunk, one at a time
             when = max(now, due[0])
             due[0] += pr.ANSWER_PACE_TICKS
@@ -1790,8 +2030,20 @@ def _answer(him: int, gd: Any, towers: Sequence[str], at: int, pr: Params = DEFA
                                  when))
                     for y in last[-1][0]:
                         r.submit(him_, y, when)
-            a = max((a for a in have[1] if not (a.sells or a.short or a.actions in refused or a.cost > cash + 1e-6)
-                     and _key(a) not in used), key=lambda a: a.cost, default=None)
+            avail = [a for a in have[1] if not (a.sells or a.short or a.actions in refused or a.cost > cash + 1e-6)
+                     and _key(a) not in used]
+            a = None
+            if need_camo and avail:
+                direct = [x for x in avail if _camo_step(ms, him_, gd, x) == 2]
+                if direct:
+                    a = min(direct, key=lambda x: x.cost)
+                    need_camo = False
+                else:
+                    step1 = [x for x in avail if _camo_step(ms, him_, gd, x) == 1]
+                    if step1:
+                        a = min(step1, key=lambda x: x.cost)
+            if a is None:
+                a = max(avail, key=lambda x: x.cost, default=None)
             if a is None:
                 continue
             used.add(_key(a))
