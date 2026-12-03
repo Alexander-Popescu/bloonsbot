@@ -56,26 +56,26 @@ PYTHONHASHSEED=0 python -m bloonsim.live.run practice --ui --armed --overlay
 
 Each command below plays **one** armed live Battle Arena match using the live UI tree (`--ui`, no `--calib` required), saves a new folder under `game_data/live_sessions/arena_<UTC>/`, and automatically generates `reading.md` when the match ends.
 
-When prompted, type `I accept the ban risk` (or add `--accept-ban-risk "I accept the ban risk"` to skip the prompt).
+> **Important:** `--accept-ban-risk "I accept the ban risk"` is included in every command below because `arena` otherwise prompts a **second time** on stdin right after the match loads, pausing the bot while the match clock is already running.
 
 ```bash
 # Tier 1: Yellow Stadium
-PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --arena-room Yellow --overlay
+PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --accept-ban-risk "I accept the ban risk" --arena-room Yellow --overlay
 
 # Tier 2: Rainbow Ruins
-PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --arena-room Rainbow --overlay
+PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --accept-ban-risk "I accept the ban risk" --arena-room Rainbow --overlay
 
 # Tier 3: Ceramic Crucible
-PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --arena-room Ceramic --overlay
+PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --accept-ban-risk "I accept the ban risk" --arena-room Ceramic --overlay
 
 # Tier 4: MOAB Pit
-PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --arena-room MOAB --overlay
+PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --accept-ban-risk "I accept the ban risk" --arena-room MOAB --overlay
 
 # Tier 5: BFB Colosseum
-PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --arena-room BFB --overlay
+PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --accept-ban-risk "I accept the ban risk" --arena-room BFB --overlay
 
 # Tier 6: ZOMG Superdome
-PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --arena-room ZOMG --overlay
+PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --accept-ban-risk "I accept the ban risk" --arena-room ZOMG --overlay
 ```
 
 **Graduation rule:** Aim for 3–5 consecutive clean wins (zero actuation/perception faults) before moving up a room. Stop immediately if a match shows a recurring perception or actuation fault.
