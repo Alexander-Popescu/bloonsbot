@@ -289,7 +289,7 @@ perception path. Real input goes only through the in-process ring and is verifie
 With the recorder running (docs/io/LIVE_MEMORY.md §7, G3 plan §5.1) the bot reads the match from game memory and
 verifies every action it clicks against the next frames in memory, not against the screen. The tool is
 `bloonsim/live/run.py` (G3 plan §3.9); its building blocks are in `bloonsim/live/actuate.py`. Run every command from
-the repository root (`python3 -I tools/venv_run.py . -m bloonsim.live.run ...`).
+the repository root (`PYTHONHASHSEED=0 python3 tools/venv_run.py . -m bloonsim.live.run ...`).
 
 **Safety.** These rules hold for every command below; the tests pin them (`tests/live/test_actuate.py`,
 `tests/live/test_run.py`).
@@ -385,7 +385,7 @@ held:
 1. Dry run on the live memory feed while you play a Training match by hand (nothing is sent; it prints the clicks it
    would make):
    ```
-   python3 -I tools/venv_run.py . -m bloonsim.live.run live --calib screen_calibration/calib.json --dry-run --workers 8 \
+   PYTHONHASHSEED=0 python3 tools/venv_run.py . -m bloonsim.live.run live --calib screen_calibration/calib.json --dry-run --workers 8 \
        --latency-log screen_calibration/e6_dry_lat.jsonl --decision-log screen_calibration/e6_dry_dec.jsonl.gz \
        --actuation-log screen_calibration/e6_dry_act.jsonl --summary screen_calibration/e6_dry_sum.json
    ```
@@ -394,7 +394,7 @@ held:
 3. The probe (real input through the in-process ring; Training only; about 30 s): a cheap loadout tower on the first legal book spot, a
    targeting change on it, its sale, one action every 2 s, 10 actions:
    ```
-   python3 -I tools/venv_run.py . -m bloonsim.live.run probe --calib screen_calibration/calib.json --armed --count 10 \
+   PYTHONHASHSEED=0 python3 tools/venv_run.py . -m bloonsim.live.run probe --calib screen_calibration/calib.json --armed --count 10 \
        --actuation-log screen_calibration/e6_probe_<map>.jsonl --latency-log screen_calibration/e6_probe_lat_<map>.jsonl \
        --summary screen_calibration/e6_probe_sum_<map>.json
    ```
@@ -411,7 +411,7 @@ step: it launches the game itself and needs no hand on the mouse.
    2026-11-02). `--calib` may hold `{map}` / `{side}`, filled from the match (`screen_calibration/calib_{map}.json`).
 2. Armed run (stop with Ctrl-C or `touch game_data/traces/STOP`):
    ```
-   python3 -I tools/venv_run.py . -m bloonsim.live.run practice --calib 'screen_calibration/calib_{map}.json' --armed \
+   PYTHONHASHSEED=0 python3 tools/venv_run.py . -m bloonsim.live.run practice --calib 'screen_calibration/calib_{map}.json' --armed \
        --loadout DartMonkey,MortarTower,DartlingGun --workers 8 \
        --latency-log game_data/traces/e4_lat.jsonl --decision-log game_data/traces/e4_dec.jsonl.gz \
        --actuation-log game_data/traces/e4_act.jsonl --summary game_data/traces/e4_sum.json
@@ -441,7 +441,7 @@ step: it launches the game itself and needs no hand on the mouse.
 ### E10: one arena match (`live.run arena`, branch `e10-first-match`; only on the owner's go per match)
 
 ```
-python3 -I tools/venv_run.py . -m bloonsim.live.run arena --armed --online --preset default,behaviour=pro --workers 8 \
+PYTHONHASHSEED=0 python3 tools/venv_run.py . -m bloonsim.live.run arena --armed --online --preset default,behaviour=pro --workers 8 \
     --calib 'screen_calibration/calib_{map}_{side}.json' --max-ticks 60000 --loadout BananaFarm,DartlingGun,GlueGunner \
     --trace-dir game_data/live_sessions/<s>/traces --nav-dir game_data/live_sessions/<s>/nav \
     --shots-dir screen_calibration/lobby --latency-log ... --decision-log ... --actuation-log ... --summary ...
@@ -467,7 +467,7 @@ likely swallowed every placement. Both fixed on the branch (tests with fakes onl
 submit, uncapped).
 
 **Offline check of the chain** (no game; what the coordinator runs before these sessions):
-`python3 -I tools/venv_run.py . -m bloonsim.live.run replay <trace> --calib synthetic --fast` plays a recorded trace
+`PYTHONHASHSEED=0 python3 tools/venv_run.py . -m bloonsim.live.run replay <trace> --calib synthetic --fast` plays a recorded trace
 through the decision player, the memory planner and `DryRunBackend` and counts the plan errors by kind (exit 1 when
 there is one; game rule refusals are counted apart under `rejected`; `--calib synthetic` is the bloonsim UI layout
 on the trace's map, or pass a real calibration file).
@@ -488,7 +488,7 @@ one block per match (the log files are reopened per match: keep one match per in
 The report (offline, no game):
 
 ```
-python3 -I tools/venv_run.py . tools/live_session_report.py game_data/traces/e4_sum.json [--md e4_report.md]
+PYTHONHASHSEED=0 python3 tools/venv_run.py . tools/live_session_report.py game_data/traces/e4_sum.json [--md e4_report.md]
 ```
 
 takes a summary or a folder (its summaries, else its logs grouped by session id) and prints per session the actions
@@ -511,7 +511,7 @@ the pro p10 is flagged **below pro p10**. Hold times are "not logged" until the 
   `act.jsonl`) and its reading, written offline with no game:
 
   ```
-  python3 -I tools/venv_run.py . tools/match_reading.py --session game_data/live_sessions/<name> [--md reading.md]
+  PYTHONHASHSEED=0 python3 tools/venv_run.py . tools/match_reading.py --session game_data/live_sessions/<name> [--md reading.md]
   ```
 
   The reading (ROADMAP E10) takes the trace the summary names (or `--trace`; a Battles TV trace alone works too, its
@@ -534,7 +534,7 @@ these screenshots: the click maps' points and the reading areas come from them. 
 points, backing scale, frame px per shot) into `screen_calibration/lobby/`; `--list` shows which mode takes which
 shot, `--only` picks some, `--no-launch` uses a game already running with the dylib.
 
-**Autonomous (the default):** `python3 -I tools/venv_run.py . tools/take_lobby_shots.py`. It launches the game
+**Autonomous (the default):** `PYTHONHASHSEED=0 python3 tools/venv_run.py . tools/take_lobby_shots.py`. It launches the game
 binary with the recorder dylib (features `trace,screen,input`; no online variable), waits for the dylib, the
 in-process input, the window and the main menu, and walks by itself: settings -> `settings_version.png`, Weekly Boards
 -> `weekly_leaderboard.png`, then a **Training** match. Training is Battle School (the Training traces of 2026-10-17
@@ -620,7 +620,7 @@ close / no / ok).
 | `in_match_mortar_aim_screen.png` | the Mortar's aim screen, before any click | the reticle over the map |
 | `end_training.png` | right after leaving a Training match through the pause menu's home | whatever the client shows then |
 
-Then `python3 -I tools/venv_run.py . -m bloonsim.live.lobby --init-maps` writes the placeholder maps
+Then `PYTHONHASHSEED=0 python3 tools/venv_run.py . -m bloonsim.live.lobby --init-maps` writes the placeholder maps
 (`screen_calibration/lobby/<state>.json`, each naming its screenshot), the rectangles are filled from the shots,
 and `--status` lists what is still missing. The owner alone sets `"approved": true` and `"approved_by"` in each map;
 until then an armed lobby is refused.

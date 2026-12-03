@@ -1,4 +1,4 @@
-"""The W3 opponent package by its SPEC names (docs/SPEC.md §2.2): the names the search codes against."""
+"""The opponent package interface used by the search package."""
 
 from __future__ import annotations
 

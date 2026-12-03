@@ -1,4 +1,4 @@
-"""The evaluator (docs/SPEC.md §2.4, PLAN §3D): every candidate forked from the belief to the horizon under the
+"""The evaluator: every candidate forked from the belief to the horizon under the
 opponent branches, the outcomes calibrated, P1 / P3 checked, V and the score computed.
 
 Branches per candidate:

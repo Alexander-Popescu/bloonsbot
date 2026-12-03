@@ -321,11 +321,11 @@ The recorder is read-only and goes **dormant in any live online match** (RUNBOOK
 online match. Running the feed in matchmaking needs the recorder gap "live online recording" closed by the user's
 decision (ban-risk caveats, RUNBOOK §0).
 
-1. Build the recorder once: `python3 -I tools/venv_run.py . tools/trace/build.py --regen` (expect `310/310 static
+1. Build the recorder once: `PYTHONHASHSEED=0 python3 tools/venv_run.py . tools/trace/build.py --regen` (expect `310/310 static
    checks passed`).
-2. Launch the game with the recorder: `python3 -I tools/venv_run.py . tools/trace/launch_traced.py --wait`.
+2. Launch the game with the recorder: `PYTHONHASHSEED=0 python3 tools/venv_run.py . tools/trace/launch_traced.py --wait`.
 3. In a second terminal, start the live feed (it only reads the file the recorder writes):
-   `python3 -I tools/venv_run.py . -m bloonsim.live.feed watch --dir game_data/traces --log game_data/traces/live_feed.jsonl`
+   `PYTHONHASHSEED=0 python3 tools/venv_run.py . -m bloonsim.live.feed watch --dir game_data/traces --log game_data/traces/live_feed.jsonl`
 4. Play a **Training** (offline) match to round 5 or later: place, upgrade and sell towers, change a targeting mode,
    send bloons, use a power. The watcher prints one line per second: tick, round, phase, our cash / income / lives,
    the opponent's cash (with its age) and lives, tower and bloon counts, waves seen on our track, observation age

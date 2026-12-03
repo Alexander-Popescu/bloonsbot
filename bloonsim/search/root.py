@@ -1,4 +1,4 @@
-"""The root (docs/SPEC.md §2.5, PLAN §3E): one decision = generate, evaluate, then
+"""The root: one decision = generate, evaluate, then
 
 1. drop every candidate that fails P1 (or was not read: ``budget`` / ``wall`` / ``unread``); when none passes,
    regenerate with ``lethal=True`` (sells of every farm tier, deeper chains, compounds; the deadline = the hold's

@@ -1,4 +1,4 @@
-"""The search (PLAN §3C-F, docs/SPEC.md §2.3-§2.5, §2.9): candidates -> evaluate -> root, one decision per call.
+"""The search package: candidates -> evaluate -> root, one decision per call (used by live transaction/decision types).
 
 Modules: ``candidates`` (generators, BOSS economy schedules, pruning), ``moves`` (the board helpers: spots, prices,
 units, compounds, the position signature), ``horizon`` (H, the timing knobs), ``evaluate`` (branches, forks,

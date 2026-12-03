@@ -1,4 +1,4 @@
-"""The value V of one fork end state (docs/SPEC.md §2.4, PLAN §3D): economy only, in the win-probability scale.
+"""The value V of one fork end state: economy only, in the win-probability scale.
 
     E(side)  = cash + bananas (alive + expired) x 0.98 + bank + income x P_rem + farm_rate x R_rem x 0.98 + resale
     lead     = E(ours) - E(his) - (the defence towers our candidate sold: a sale turns a tower into cash, no economy)

@@ -1,6 +1,6 @@
 """The smoke check.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/smoke.py [--skip-game] [--skip-live]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/smoke.py [--skip-game] [--skip-live]
 
 1. ``import bloonsim``; the bot's plan loads and the map spots of both sides of every map (``step_maps``);
 2. one round-1 ladder game on the first ladder seat (``ladder.py one``, about 20 s, under

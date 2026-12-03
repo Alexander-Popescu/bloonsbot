@@ -1,4 +1,4 @@
-"""The candidate generator of the search (docs/SPEC.md §2.3, PLAN §3C): 5-15 macro moves per decision, each a short
+"""The candidate generator of the search: 5-15 macro moves per decision, each a short
 timed action list with an explicit choice point; the evaluator and the root choose among them.
 
 Generators (each a pure function of the context and the priors; ``ctx.state`` is never mutated, probes run on

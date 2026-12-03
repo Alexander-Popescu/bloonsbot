@@ -1,4 +1,4 @@
-"""The per-decision log row of the search (docs/SPEC.md §2.5): schema ``search/1``, one JSON row per decision into the
+"""The per-decision log row of the search: schema ``search/1``, one JSON row per decision into the
 player's decision log sink (``dec.jsonl.gz``), plus the ``search:`` human lines for the loop's echo."""
 
 from __future__ import annotations
