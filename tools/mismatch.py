@@ -1,4 +1,4 @@
-"""Print the behavioural mismatches M1-M11 (``docs/league/SEARCH_LOOPS.md``) of a ladder round from its files on disk:
+"""Print the behavioural mismatches M1-M11 of a ladder round from its files on disk:
 one line each, then ``round K: clean`` or ``round K: N mismatches (ids)``; exit 0 clean, 1 not. Nothing is played.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/mismatch.py --version V --round K [--to K2] [--map M]

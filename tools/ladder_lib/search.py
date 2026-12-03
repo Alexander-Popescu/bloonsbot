@@ -1,4 +1,4 @@
-"""The plan search (``docs/league/SEARCH_V2.md``): one build order per map side, found with no opponent in it.
+"""The plan search: one build order per map side, found with no opponent in it.
 
 The game searched is the map with the bot's fixed loadout against the test opponent playing live (:meth:`Game.play`:
 from the game's starting cash, his own thinks holding only when a fork loses no lives, against what is on his track,

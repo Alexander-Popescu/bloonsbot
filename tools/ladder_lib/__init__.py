@@ -1,4 +1,4 @@
-"""The round ladder (``docs/league/ROUND_LADDER.md``): round-capped league games against the pro in the seat.
+"""The round ladder: round-capped league games against the pro in the seat.
 
 Modules: ``params`` (the named parameters and the output folders), ``game`` (one ladder game, ``one`` / ``run``),
 ``ref`` (the pro reference runs P, ``ref``), ``hold`` (the frozen hold test, L2), ``table`` (the verdict and

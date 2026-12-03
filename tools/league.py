@@ -2,7 +2,7 @@
 
     python3 -I "<main>/tools/venv_run.py" "<repo>" tools/league.py <subcommand> [args...]
 
-Subcommands: run, submit, status, report, reference, pool, game, throughput, takeover (``archive/docs/DESIGN.md``
+Subcommands: run, submit, status, report, reference, pool, game, throughput, takeover, ledger.
 §1); losses and scorecard (M1, design §7 and §9); ledger (M1, the live ledger docs/RESULTS.md); repin, crown, validity-stub, rows, verdict (maintenance and checks). A subcommand whose module is not built yet
 prints "not built yet" and exits 3. ``game --a A --b B ...`` (no ``--fid``) is the arena's
 (``tools/league_lib/arena.py``: two player specs in one game); ``loop <cmd>`` is the league loop

@@ -29,7 +29,7 @@ ROUNDS = (3, 5, 8, 10, 12, 15, 18, 20, 22, 25, 28, 30)
 MOAB = ("Moab", "MOAB", "Bfb", "BFB", "Zomg", "ZOMG")
 WIN20 = 1200  # 20 s at 60 ticks/s
 OUT = ROOT / "game_data/reference/fwc.json"
-DOC = ROOT / "docs/league/REFERENCE_FWC_2026-11-27.md"
+DOC = ROOT / "game_data/reference/fwc.md"
 SHORT = {"BananaFarm": "Farm", "MonkeyApprentice": "App", "Bloonchipper": "Chip"}
 NOTES = """Source and definitions:
 - Every number is read from the record (no simulator replay): `round_state` per seat at each round start (cash,

@@ -1,4 +1,4 @@
-"""The round ladder's command line (``docs/league/ROUND_LADDER.md`` §2.7): a dispatcher to ``ladder_lib``.
+"""The round ladder's command line: a dispatcher to ``ladder_lib``.
 
     python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/ladder.py <subcommand> [args...]
 
