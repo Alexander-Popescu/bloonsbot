@@ -3,7 +3,7 @@ index of his schedule sent: 0, 1 the rounds before, then stream / rush / rush la
 ``react.defend`` and the answer taken. ``--game`` prints that game's thinks only; ``--rows N``: only thinks with at
 least N rows.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/think_probe.py --plan P2 --game 3
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/think_probe.py --plan P2 --game 3
 """
 
 from __future__ import annotations

@@ -24,7 +24,7 @@ their spread (:func:`spread`: value, each game's economy, dollars per tick of ro
 per rush game also the sends taken from the rush round's start and their dollars against what BlueGroup1 would
 land (:func:`traced`), flagged against the recorded median (:func:`rush_refs`, its table printed first). ``--why``: the first plan only, each round's last seen fields.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/line_probe.py [--map M ...] [--side S ...]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/line_probe.py [--map M ...] [--side S ...]
         [--shape [both] --apprentice measured|first] [--procs 3] [--profile] [--dump FILE] [--rush B]
         [--k K [--prefix FILE] [--why]] [--seed FILE]
 

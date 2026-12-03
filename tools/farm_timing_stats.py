@@ -8,7 +8,7 @@ the purchase's round, counted in the 360 ticks before the next start as ``late``
 (tier >= 3 on path 2, the 2-3 / 2-4 banks), and the game length: the final round's quantiles and, per round r, the
 remaining rounds of the matches that reached r (``rem_rounds``: the planner's R_rem, a match past r19 continues).
 
-    python3 -I tools/venv_run.py <repo> tools/farm_timing_stats.py [--dataset DIR] [--out FILE]
+    PYTHONHASHSEED=0 python3 tools/venv_run.py <repo> tools/farm_timing_stats.py [--dataset DIR] [--out FILE]
 """
 from __future__ import annotations
 

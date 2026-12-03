@@ -1,7 +1,7 @@
 """Print a game's decision log (the plan bot's ``plan/1`` records): per record the tick, what the bot issued, the
 plan's next steps and what it weighed.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/plan_log.py <log.jsonl.gz> [--acts]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/plan_log.py <log.jsonl.gz> [--acts]
 
 ``--acts``: only the records in which the bot issued something or weighed more than the hold fork.
 """

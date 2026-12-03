@@ -3,7 +3,7 @@ their ticks); at each think of its decision log the logged base-fork loss (1200 
 the replay (``react.defend``'s first row), the base fork cut at the game's end, the fork with our real purchases of
 the window issued at their ticks, the replay without his actions of the window, and the replay (the game).
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/fc_check.py <game.ladder.json> [--from 2]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/fc_check.py <game.ladder.json> [--from 2]
 """
 
 from __future__ import annotations

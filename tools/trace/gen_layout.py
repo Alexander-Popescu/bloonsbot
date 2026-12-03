@@ -9,7 +9,7 @@ table below). If every check passes it writes:
 * ``tools/trace/btdb_layout.json`` - the same data for ``lldb_checks.py`` and ``bloonsim.trace``.
 
 Usage (via the project runner, see docs/ground_truth/RUNBOOK.md):
-  python3 -I tools/venv_run.py <worktree> tools/trace/gen_layout.py [--binary PATH] [--check-only]
+  PYTHONHASHSEED=0 python3 tools/venv_run.py <worktree> tools/trace/gen_layout.py [--binary PATH] [--check-only]
 
 Exit code 0 = every check passed. ``tests/trace/test_layout_static.py`` runs ``--check-only`` when the binary
 copy is present.

@@ -25,9 +25,9 @@ Coordinates: one side = 240x320 mask px, origin top-left, x right, y down; ident
 the test (runtime scale factor, UNKNOWN value).  All functions here take side-local mask px.
 
 Usage (stdlib only):
-    python3 -I tools/decode_mask.py export            # all maps -> research/maps/masks/*.png + index.json
-    python3 -I tools/decode_mask.py info park left    # histogram
-    python3 -I tools/decode_mask.py check park left DartMonkey 120 200
+    PYTHONHASHSEED=0 python3 tools/decode_mask.py export            # all maps -> research/maps/masks/*.png + index.json
+    PYTHONHASHSEED=0 python3 tools/decode_mask.py info park left    # histogram
+    PYTHONHASHSEED=0 python3 tools/decode_mask.py check park left DartMonkey 120 200
 """
 import json
 import os

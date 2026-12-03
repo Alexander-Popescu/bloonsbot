@@ -1,6 +1,6 @@
 """The league's command line: a lazy dispatcher to ``bloonsim.league.<module>:<function>(argv)``.
 
-    python3 -I "<main>/tools/venv_run.py" "<repo>" tools/league.py <subcommand> [args...]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<repo>" tools/league.py <subcommand> [args...]
 
 Subcommands: run, submit, status, report, reference, pool, game, throughput, takeover, ledger.
 §1); losses and scorecard (M1, design §7 and §9); ledger (M1, the live ledger docs/RESULTS.md); repin, crown, validity-stub, rows, verdict (maintenance and checks). A subcommand whose module is not built yet

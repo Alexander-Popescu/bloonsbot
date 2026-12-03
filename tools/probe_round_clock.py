@@ -3,7 +3,7 @@ and NO imposed round starts (``advance(edits=False)``): the engine's round start
 each field's clear and the host's scheduling (sim: ``round_completed`` / ``round_scheduled`` events; record: the
 ``host_schedule`` messages, every ``HostStartingARound`` the host sent).
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/probe_round_clock.py DUEKAPK [DUEFPWG ...] [--rounds 6]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/probe_round_clock.py DUEKAPK [DUEFPWG ...] [--rounds 6]
         [--impose] [--rtt N] [--sample R] [--watch SLOT,T0,T1] [--actions] [--dataset DIR]
 
 Also printed: the guest field's own clear in the record (its ``OpponentRoundComplete`` stamp in the replay file),

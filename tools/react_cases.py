@@ -6,7 +6,7 @@ bloons), moab (the MOAB class). Printed per case: every think from the first sen
 the answer taken, the next tiers of our towers ``react.answers`` leaves out), the lives lost, our towers at the end
 and which of them target camo.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/react_cases.py [--map M] [--side S] [--rounds 5 7 9]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/react_cases.py [--map M] [--side S] [--rounds 5 7 9]
         [--lives N]
 """
 

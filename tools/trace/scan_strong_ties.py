@@ -1,7 +1,7 @@
 """Strong-mode target scan over real traces (audit item E5, test T5; read-only).
 
 Usage (from a checkout, through the venv runner):
-  python3 -I tools/venv_run.py <checkout> tools/trace/scan_strong_ties.py [TRACE ...]
+  PYTHONHASHSEED=0 python3 tools/venv_run.py <checkout> tools/trace/scan_strong_ties.py [TRACE ...]
 With no TRACE the three Battles TV traces of ``docs/review/python_reference_audit_2026-10-18.md`` are scanned (paths
 relative to the traces root, resolved like ``tests.conftest.trace_path``).
 

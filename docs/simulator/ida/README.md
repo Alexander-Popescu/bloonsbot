@@ -2,7 +2,7 @@
 
 The harness moves a Bash command to the background after 180 s, so every chunk must end well inside that. The
 four chunks below use pytest-xdist (`-n 6`, at most 6 processes) and each takes about 45-65 s. Prefix every line with
-`python3 -I "/Users/alex/Documents/Programming Projects/bloonsBot/tools/venv_run.py" "<abs worktree>" -m pytest -q`
+`PYTHONHASHSEED=0 python3 "/Users/alex/Documents/Programming Projects/bloonsBot/tools/venv_run.py" "<abs worktree>" -m pytest -q`
 and put the chunk's files (relative to the worktree) and `-x -n 6` after it.
 
 | chunk | files |

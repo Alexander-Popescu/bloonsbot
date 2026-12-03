@@ -10,8 +10,8 @@ round, lives, the bar's spare, the rush (cost of the sends on their way and in o
 the sent bloons on our track), lives lost and verdict per fork, the answer and its fork per shift, the forks the
 think ran. ``--summary`` prints the tables of one or more such files.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/fork_noise.py --map snowy_castle --round 7 --out F.jsonl
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/fork_noise.py --summary F.jsonl [...]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/fork_noise.py --map snowy_castle --round 7 --out F.jsonl
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/fork_noise.py --summary F.jsonl [...]
 """
 
 from __future__ import annotations

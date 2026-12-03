@@ -1,8 +1,8 @@
 """Rush rows of the live arena sessions in the shape of ``opponent.fit.rush_rows`` (root-cause build section C).
 
-    python3 -I "<repo>/tools/venv_run.py" <worktree> tools/live_rush_rows.py [--sessions DIR ...] [--workers 6]
+    PYTHONHASHSEED=0 python3 "<repo>/tools/venv_run.py" <worktree> tools/live_rush_rows.py [--sessions DIR ...] [--workers 6]
         [--out bloonsim/opponent/live_rush_rows.json]
-    python3 -I "<repo>/tools/venv_run.py" <worktree> tools/live_rush_rows.py --replay [--types X.json]
+    PYTHONHASHSEED=0 python3 "<repo>/tools/venv_run.py" <worktree> tools/live_rush_rows.py --replay [--types X.json]
 
 Per session (``game_data/live_sessions/arena_*``): the trace (``summary.json["trace"]``, else
 ``traces/validation/*.btrace``) extracted to a match record (``trace.dataset.extract``: his and our actions from the

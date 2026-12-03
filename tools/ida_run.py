@@ -1,6 +1,6 @@
 """Static analysis of the game executable with IDA Pro (idat in autonomous batch mode, IDC scripts + Hex-Rays batch).
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/ida_run.py [--db NAME] <command> [args]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/ida_run.py [--db NAME] <command> [args]
 
 `--db NAME` works on game_data/ida/NAME.i64 (copied from BTDB-Steam.i64 on first use) with outputs in out_NAME/.
 

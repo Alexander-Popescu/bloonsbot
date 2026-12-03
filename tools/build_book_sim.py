@@ -1,7 +1,7 @@
 """Build ``bloonsim/maps_ai/book_sim.json`` (the simulated-spot book): a thin wrapper of
 ``python -m bloonsim.maps_ai.book build --simscore`` in the allowed ``tools/<script>.py`` shape.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/build_book_sim.py [--maps park,...] [--steps 4]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/build_book_sim.py [--maps park,...] [--steps 4]
         [--workers 4]
 
 Every argument is passed on to ``maps_ai.book.main(["build", "--simscore", ...])`` (its ``_sim_main``).

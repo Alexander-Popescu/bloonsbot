@@ -1,7 +1,7 @@
 """Build the trace recorder dylib (x86_64, for the Rosetta-translated BTDB-Steam process).
 
 Usage:
-  python3 -I tools/venv_run.py <worktree> tools/trace/build.py [--regen] [--trace-dir DIR] [--matchmaking-mode]
+  PYTHONHASHSEED=0 python3 tools/venv_run.py <worktree> tools/trace/build.py [--regen] [--trace-dir DIR] [--matchmaking-mode]
 
 Steps:
 1. (--regen) re-run gen_layout.py: statically re-verify every offset against the binary copy and rewrite

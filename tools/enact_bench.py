@@ -5,7 +5,7 @@ one at a time; the real client is only for what the simulator cannot show, i.e. 
 100 of 115 sends and 2 of 4 aims failed verification and the farm was never collected, and no one had checked each
 action kind on the real client one by one. This bench does that check.
 
-    python3 -I tools/venv_run.py . -m tools.enact_bench --armed --session-dir game_data/live_sessions/bench_1 \\
+    PYTHONHASHSEED=0 python3 tools/venv_run.py . -m tools.enact_bench --armed --session-dir game_data/live_sessions/bench_1 \\
         --loadout BananaFarm,GlueGunner,BombTower [--kinds place,upgrade,sell,send,toggle,collect,boost,ability,
         power,target] [--calib 'screen_calibration/calib_{map}.json']
 
@@ -13,7 +13,7 @@ action kind on the real client one by one. This bench does that check.
 match and out, ``enact_ui.UIEnactor`` in it (every widget located in the tree at click time; no calibration), the
 same schedule, verdicts and report (no Deselect cleanup rows: the enactor's guard closes a panel left open):
 
-    python3 -I tools/venv_run.py . -m tools.enact_bench --armed --ui --session-dir \\
+    PYTHONHASHSEED=0 python3 tools/venv_run.py . -m tools.enact_bench --armed --ui --session-dir \\
         game_data/live_sessions/bench_ui_1 --loadout BananaFarm,GlueGunner,BombTower
 
 It launches and navigates exactly as ``python -m bloonsim.live.run practice`` does (``practice.PracticeGame.launch``

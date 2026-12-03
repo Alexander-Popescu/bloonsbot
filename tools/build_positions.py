@@ -1,6 +1,6 @@
 """Build the state-keyed positions dataset v6 (``bloonsim.trace.positions``, PLAN §5 W1, SPEC §2.1).
 
-    python3 -I tools/venv_run.py . tools/build_positions.py [--dataset DIR] [--out DIR] [--matches ID ...]
+    PYTHONHASHSEED=0 python3 tools/venv_run.py . tools/build_positions.py [--dataset DIR] [--out DIR] [--matches ID ...]
         [--workers 8] [--limit N] [--report] [--no-calib] [--fit-calibration] [--fixture PATH]
 
 * Records: the pro selection (``propos.select_records(rooms="pro")``: the ZOMG room) of the main dataset with the

@@ -1,7 +1,7 @@
 """Build ``bloonsim/search/defence_curve.json``: the pro winners' standing defence per round (2026-11-07, owner: "no
 overall vision game plan for defence, which it should have").
 
-    python3 -I tools/venv_run.py . tools/build_defence_curve.py [--positions DIR] [--out PATH]
+    PYTHONHASHSEED=0 python3 tools/venv_run.py . tools/build_defence_curve.py [--positions DIR] [--out PATH]
 
 From the positions dataset (``<dataset>/<trace.positions.POSITIONS>/<match_id>.jsonl``): for every match winner (an
 aimed-tower winner left out) and round, the

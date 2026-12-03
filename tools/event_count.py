@@ -1,7 +1,7 @@
 """Replay events of given types in the pro records (``paths.records_dir()``, each record's ``.btdbreplay``): per
 record with any, the count and the parsed fields of the first few; then the totals.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/event_count.py [--types 50] [--show 3]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/event_count.py [--types 50] [--show 3]
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 tick moves bloons: a send behind another starts on the head's last spawn), with the record's facts that bound that
 tick, beside the simulator's base game (record round starts imposed) with sends landing at ``tick_recv`` + ``--rtt``.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/probe_send_land.py DUEKAPK [...] [--rounds 6] [--rtt N]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/probe_send_land.py DUEKAPK [...] [--rounds 6] [--rtt N]
         [--cash T0,T1]
 
 Per burst head: sender, bloonset, the sender's stamp, the sim's queue tick (= tick_recv + rtt), the chain length behind

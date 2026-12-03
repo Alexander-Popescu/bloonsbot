@@ -2,7 +2,7 @@
 (2026-11-13: both were written by hand-run scripts of 2026-11-05 over all 320 / 285 records of every room; no builder
 was kept).
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/build_timing_tables.py [--dataset DIR]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/build_timing_tables.py [--dataset DIR]
         [--group Arena/Default] [--dry-run]
 
 Records: the league's records dataset (``league.paths.records_dir()``, default ``real_matches_v17``), the pro

@@ -36,7 +36,7 @@ Ticks: the replay's ``tick`` (``--tick-base net_tick``, the sender's match clock
 ``spectate`` (the recording clock relative to the start offset); the record's ``tick`` is the trace frame tick.
 
 Usage:
-  python3 -I tools/venv_run.py <repo> tools/replay/crosscheck.py [DUMP ...] [--dumps-dir DIR] [--dataset DIR]
+  PYTHONHASHSEED=0 python3 tools/venv_run.py <repo> tools/replay/crosscheck.py [DUMP ...] [--dumps-dir DIR] [--dataset DIR]
       [--tick-base net_tick|spectate] [--count-tol N] [--tick-tol T] [--outlier-share F] [--json]
 
 Exit code: 0 every paired dump agrees; 1 a paired dump disagrees beyond the tolerance, or a dump does not parse;

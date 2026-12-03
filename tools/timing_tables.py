@@ -45,7 +45,7 @@ replay carries the game's messages, not the device, so a gesture's sub-steps are
   5 s window and the inputs per match, with p99 and max: what ``live.actuate.ScreenActuator``'s caps are set from
   (``send_bursts.max_in_5s`` gains p99 / max too).
 
-    python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/timing_tables.py [--dataset DIR] [--out FILE]
+    PYTHONHASHSEED=0 python3 "<repo>/tools/venv_run.py" "<repo>" tools/timing_tables.py [--dataset DIR] [--out FILE]
 
 Every quantile row is ``dataset_tables.quantiles`` (numpy linear interpolation): p10 / p25 / p50 / p75 / p90, mean
 and n; the version 2 rows add p5 / p95 and the grid ``q``. The keys are described in the output's ``meta.keys``.

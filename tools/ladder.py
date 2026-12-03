@@ -1,6 +1,6 @@
 """The round ladder's command line: a dispatcher to ``ladder_lib``.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/ladder.py <subcommand> [args...]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/ladder.py <subcommand> [args...]
 
 Subcommands: one, run (``ladder_lib.game``), ref (``ladder_lib.ref``), table (``ladder_lib.table``), diff
 (``ladder_lib.diff``), search / rounds (``ladder_lib.search``, the plan per map). ``ref-one`` is the child of ``ref``,

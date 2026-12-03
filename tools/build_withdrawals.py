@@ -2,7 +2,7 @@
 
 Run from any checkout (``<repo>`` = the checkout root)::
 
-    python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/build_withdrawals.py [--dataset DIR] [--rooms pro|all]
+    PYTHONHASHSEED=0 python3 "<repo>/tools/venv_run.py" "<repo>" tools/build_withdrawals.py [--dataset DIR] [--rooms pro|all]
         [--workers 4] [--only ID,ID] [--no-compare] [--dry-run]
 
 For every spectator record (``trace.propos.is_resync``) of the selection with a bank (a BananaFarm at path-2 tier 3+

@@ -2,10 +2,10 @@
 
 Run from any checkout (``<repo>`` = the checkout root)::
 
-    python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/build_dataset.py              # all human traces
-    python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/build_dataset.py --ingest game_data/traces/battles_tv/X.btrace
-    python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/build_dataset.py --check      # coverage report
-    python3 -I "<repo>/tools/venv_run.py" "<repo>" tools/build_dataset.py --validate [MATCH_ID ...] [--max-ticks N]
+    PYTHONHASHSEED=0 python3 "<repo>/tools/venv_run.py" "<repo>" tools/build_dataset.py              # all human traces
+    PYTHONHASHSEED=0 python3 "<repo>/tools/venv_run.py" "<repo>" tools/build_dataset.py --ingest game_data/traces/battles_tv/X.btrace
+    PYTHONHASHSEED=0 python3 "<repo>/tools/venv_run.py" "<repo>" tools/build_dataset.py --check      # coverage report
+    PYTHONHASHSEED=0 python3 "<repo>/tools/venv_run.py" "<repo>" tools/build_dataset.py --validate [MATCH_ID ...] [--max-ticks N]
 
 * Default: every ``battles_tv/*.btrace`` and ``private/*.btrace`` under the traces root (``--traces``, default
   ``game_data/traces`` of the first checkout above that has one), plus the auto-recorder's root-level traces that

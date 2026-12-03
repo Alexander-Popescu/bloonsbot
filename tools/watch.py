@@ -1,6 +1,6 @@
 """Watch the bot play one recorded pro seat in a window (the ladder's game: ``ladder_lib.game.setup_game`` + ``Driver``).
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/watch.py --map swamp [--seat <match/side>] [--speed 4]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/watch.py --map swamp [--seat <match/side>] [--speed 4]
 
 The bot's field (``ui.render``) and a text panel: round, cash, income, lives, the plan's next steps and what the bot
 is weighing (``live.overlay``'s panels). Keys: space pauses, up / down change the speed, escape quits.

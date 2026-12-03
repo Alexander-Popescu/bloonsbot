@@ -1,6 +1,6 @@
 """The cheapest board of the bot's defence towers that loses no life to one threat, by simulation.
 
-    python3 -I tools/venv_run.py <root> tools/hold_sets.py --map shallow_river [--side left] [--threats a,b,...]
+    PYTHONHASHSEED=0 python3 tools/venv_run.py <root> tools/hold_sets.py --map shallow_river [--side left] [--threats a,b,...]
 
 Per threat: a state at the start of the threat's round (the match played from its start with no tower, both
 players' lives raised, our cash 1e9), the board placed on it at once (towers at the bot's spots, ``AtomSource``'s

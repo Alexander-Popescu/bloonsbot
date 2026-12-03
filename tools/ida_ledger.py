@@ -1,7 +1,7 @@
 """The port ledger: every game function on the simulation step path and what the simulator has for it.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/ida_ledger.py classes   # candidate classes, counts, bytes
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/ida_ledger.py build     # docs/simulator/ida/ledger.tsv + LEDGER.md
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/ida_ledger.py classes   # candidate classes, counts, bytes
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/ida_ledger.py build     # docs/simulator/ida/ledger.tsv + LEDGER.md
 
 Inputs (from `tools/ida_run.py --db ledger2`): `size ::` (every function whose demangled name has a `::`, with its
 size) and `callees @roots --depth 60` (the call graph from the step roots and every method of the seed classes); `build`

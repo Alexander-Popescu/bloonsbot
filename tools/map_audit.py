@@ -1,6 +1,6 @@
 """The map data audit: per arena map and side, what the plan search and the bot read of the map.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/map_audit.py [--maps M ...] [--detail]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/map_audit.py [--maps M ...] [--detail]
 
 Per map side (the search's own ``Game`` root and ``AtomSource`` spot table, ``tools/ladder_lib/search.py``) one row:
 

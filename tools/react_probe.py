@@ -1,9 +1,9 @@
 """One think of ``react.defend`` on a saved ladder state: our lives and cash set, a stream of his sends at us issued
 and stepped for a while first; prints the position, every row and the answer taken.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/react_probe.py <state.bin> <our slot>
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/react_probe.py <state.bin> <our slot>
         [--lives 60] [--cash 100] [--sends 10] [--what RedGroup1] [--ticks 120]
-    python3 -I ... tools/react_probe.py <live trace.btrace> 0 --kill T[,T...] [--take SET:N[:camo][:regrow][:farms][:boost]]
+    PYTHONHASHSEED=0 python3 ... tools/react_probe.py <live trace.btrace> 0 --kill T[,T...] [--take SET:N[:camo][:regrow][:farms][:boost]]
         [--only landed|on]
 
 ``--kill``: a kill's start and its re-check, side by side, at the live player's first think at or after each tick

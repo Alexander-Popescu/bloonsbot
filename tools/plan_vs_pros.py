@@ -8,10 +8,10 @@ reaction answer), sends and their cost, income at the end, the tick farm 2/0 lan
 cash at the end, the first open economy item and its price, the idle-cash stretches (``mismatch.m6``: cash > $700
 for > 600 ticks), the decision notes naming a spot or a refusal.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/plan_vs_pros.py [--maps M ...] [--side S]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/plan_vs_pros.py [--maps M ...] [--side S]
         [--min-seats N] [--plans P2 W11] [--shape S1 --apprentice measured|first] [--search VERSION ROUND]
         [--seed RESULT.json] [--read NAME ...] --rounds 1,2 [--procs 3] [--cap-s 290] [--tag T] [--out file.md]
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/plan_vs_pros.py --sales GLOB ... [--day YYYY-MM-DD]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/plan_vs_pros.py --sales GLOB ... [--day YYYY-MM-DD]
 
 A named plan is a row of :data:`PLANS` (``line_probe.py``'s notation);
 ``--search VERSION ROUND`` adds the plan the search saved under ``ladder/VERSION/own/rROUND/search/<map>_<side>.json``

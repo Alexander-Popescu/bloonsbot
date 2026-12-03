@@ -16,7 +16,7 @@ With ``--task-id T-...``, writes one row directly to ``qualia.table(table_name)`
 declared required outputs for that task.
 
 Usage:
-    python3 -I tools/venv_run.py "<worktree>" tools/fast_eval.py --mode triage --workers 14 \\
+    PYTHONHASHSEED=0 python3 tools/venv_run.py "<worktree>" tools/fast_eval.py --mode triage --workers 14 \\
         --approach "Baseline main" --layer 0 --task-id T-...
 """
 

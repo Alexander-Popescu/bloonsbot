@@ -1,6 +1,6 @@
 """The mirror scan of every map of the game data (``bloonsim.maps_ai.mirror``), written to its ``mirror.json``.
 
-    python3 -I "<main>/tools/venv_run.py" "<worktree>" tools/mirror_scan.py [--spots <map>...]
+    PYTHONHASHSEED=0 python3 "<main>/tools/venv_run.py" "<worktree>" tools/mirror_scan.py [--spots <map>...]
 
 Prints one row per map: class, transform (the best candidate), offset, route max / mean px, legality agreement, and
 per candidate route max / lowest agreement. ``--spots``: no scan; three left-side spots of each map moved to the right.
