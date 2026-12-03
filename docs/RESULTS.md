@@ -2,14 +2,14 @@
 
 Every live match, one line per session folder under `game_data/live_sessions/` that holds a `reading.md`, newest first. Written by `tools/league.py ledger` (`bloonsim/league/ledger.py`) from the readings alone: a field a reading does not carry is "not read". Core: `tables` when the reading says the decision log holds `tables/1` rows, `search` when it shows `search/1` decision rows at a moment, else not read. Loss label: the reading's classification (`tools/match_reading.py` section 6), for a loss only. The positions of the newest losses are kept in `game_data/league/live_positions.jsonl` for reproducing a loss; they are never counted.
 
-75 session(s) with a reading.
+76 session(s) with a reading.
 
 ## Totals by core
 
 | core | sessions | wins | losses | other result | mean round reached | loss labels |
 |---|---|---|---|---|---|---|
 | not read | 48 | 33 | 12 | 3 | 17.9 | actuation 6, perception 5, strategy 1 |
-| search | 25 | 8 | 16 | 1 | 17.4 | actuation 10, perception 4, strategy 2 |
+| search | 26 | 8 | 17 | 1 | 17.4 | actuation 10, perception 4, strategy 3 |
 | tables | 2 | 0 | 2 | 0 | 14.5 | perception 1, actuation 1 |
 
 ## Sessions
@@ -17,6 +17,7 @@ Every live match, one line per session folder under `game_data/live_sessions/` t
 <!-- ledger:begin -->
 | session | date | core | map | result | round | loss label |
 |---|---|---|---|---|---|---|
+| `arena_20261203T230233Z_Lead` | 2026-12-03 | search | the_rift | loss | 19 | strategy |
 | `arena_20261203T225406Z_Lead` | 2026-12-03 | not read | marsh | unknown | 14 | - |
 | `arena_20261203T224434Z_Lead` | 2026-12-03 | search | bottomless_pit | win | 14 | - |
 | `arena_20261203T212548Z` | 2026-12-03 | search | sprinkler | loss | 13 | actuation |
