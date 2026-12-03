@@ -1823,8 +1823,27 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
     nxt = max(0, round_ticks(gd, max(1, rnd)) - into * (rnd > 0))  # 0: the round runs past its length
     starts = (0, nxt) if wait and nxt else (0,)
     if opened or baits or top and len(starts) > 1:  # his board without our sends, once a call: none when it fails
-        lost = run(state, me, gd, by=me, whole=True, ticks=pr.KILL_LAG + pr.RUSH_TICKS,
-                   answer=_answer(him, gd, his_towers, 0, pr, see=False)[0], pr=pr)[1]
+        # cache baseline hold verdict while opponent's board, round, cash bucket, and our lives/opening are unchanged
+        # (recomputed whenever his board/round/cash changes, or if he has sent bloons currently alive on his track)
+        his_sent_on_him = bool(int(state.sides[him].bloons.n) and (
+            state.sides[him].bloons.sent[:int(state.sides[him].bloons.n)]
+            & state.sides[him].bloons.alive[:int(state.sides[him].bloons.n)]
+        ).any())
+        bh_key = (his, rnd, int(hcash // 100), lives, o, ready)
+        bh_cached = None if his_sent_on_him else seen.get("_base_hold")
+        if bh_cached is not None and bh_cached[0] == bh_key:
+            lost = bh_cached[1]
+        else:
+            # early-exit as soon as his natural leaks exceed the bar (no need to simulate all 4050 ticks past failure)
+            his_lives_real = _his(state, me, offset)
+            his_start_real = o - int(offset) * (o > int(offset) // 2)
+            # binary/exact threshold: smallest hurt where P.past(hurt, his_lives_real, his_start_real, pr) > 0
+            bar = max(1, his_lives_real - max(pr.LIFE_FLOOR, int(pr.LIFE_SHARE * his_start_real)))
+            bh_need = max(1.0, float(math.ceil(bar / max(1e-6, pr.DEFEND_MARGIN))) + 1.0)
+            lost = run(state, me, gd, by=me, whole=True, ticks=pr.KILL_LAG + pr.RUSH_TICKS,
+                       answer=_answer(him, gd, his_towers, 0, pr, see=False)[0], need=bh_need, pr=pr)[1]
+            if not his_sent_on_him:
+                seen["_base_hold"] = (bh_key, lost)
         if _leaks(state, me, lost, o, offset, pr):
             return None
 
