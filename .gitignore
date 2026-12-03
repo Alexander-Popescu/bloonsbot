@@ -33,9 +33,12 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# Local Claude settings and agent worktrees
+# Local Claude settings, agent worktrees, and cloud workspace logs
 .claude/settings.local.json
 .claude/worktrees/
+.bg-logs/
+analysis/
+*.bundle
 
 # OS
 .DS_Store
