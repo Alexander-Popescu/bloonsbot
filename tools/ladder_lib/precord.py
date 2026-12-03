@@ -871,7 +871,7 @@ def bank_lines(k_max: int, params: Any, which: str = "all") -> list[str]:
               f"### Withdrawals below the bank rule (WITHDRAW_LOW_SHARE {LG.WITHDRAW_LOW_SHARE:g}): {len(low)}", "",
               "The record's withdrawal is less than the bank rule's balance: the rule (and the engine's bank, which "
               "it follows) over-fills these banks. Matched as withdrawals (the balance after them is exact), listed "
-              "until the engine's bank rule is fixed (OPEN_ISSUES, the simulator agent).", "",
+              "until the engine's bank rule is fixed.", "",
               "| seat | sample | withdrawal tick | bank [tiers] | record's withdrawal | rule's balance | record - rule "
               "| share |", "|---|---|---|---|---|---|---|---|"] + low + ["",
               "### Jumps of at least WITHDRAW_MIN with a bank standing that no set of banks explains", "",

@@ -1,4 +1,4 @@
-"""The network's live player (``docs/PLAN_2026-11-26_GENERATE.md`` stage 5): :class:`NetLivePlayer`.
+"""The network's live player: :class:`NetLivePlayer`.
 
 A :class:`~bloonsim.decision_core.player.PlanPlayer` whose decision is the network's: every call collects bananas and
 keeps the plan player's bookkeeping (``_begin``: the results of our actions, ``not_enacted``, the actions on their way
