@@ -13,7 +13,7 @@ The bot plays a per-map opening plan (`plans/<map>.json`) with `PlanPlayer` (`pl
    - Emergency defense bundles interleave minimal farm sales immediately before each upgrade instead of liquidating all farms upfront.
    - Tower Boost is placed after initial upgrades in `_merge` so boost duration covers high-DPS towers (e.g., Dragon's Breath) rather than expiring before they land.
 3. **2-Round-Ahead Worst-Damage Threat Readiness (`react.reserve`, `player.py`)**
-   - Readiness prices the worst-damage affordable rush 2 rounds ahead (catching grouped R13 Rainbows rather than only spaced Zebras) with bounded reserve fork horizons (`core_n=2`) and 2-payout step-down readiness promotes.
+   - Readiness prices the worst-damage affordable rush `max(2, AHEAD_ROUNDS)` rounds ahead (catching grouped R13 Rainbows rather than only spaced Zebras) with bounded reserve fork horizons (`core_n=2`) and 2-payout step-down readiness promotes.
 4. **Bounded ZOMG Residual-RBE Visibility & On-Track Power Gating (`react.run`, `react.defend`)**
    - Alive sent bloons remaining at the 3,600-tick fork cap count as leaked residual RBE so slow ZOMG pushes are not misread as zero-leak holds.
    - Tower Boost and Phoenix activations are gated to ticks where sent bloons are on track and the power turns a loss into a hold or prevents imminent death.

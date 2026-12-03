@@ -5,19 +5,21 @@ One tool per job. Every Python tool runs through the venv runner from any checko
     python3 -I "<main checkout>/tools/venv_run.py" "<worktree root>" tools/<script>.py <args>
 
 Below, `run X` stands for that line. **[game]** marks a tool that opens or attaches to the real game: it needs the
-owner's go every time. One-off probes, checks, audits, proofs and log printers are in `archive/tools_2026-11-14/`.
+owner's go every time.
 
 ## Daily
 
 | file | job | entry |
 |---|---|---|
+| `fast_eval.py` | fast parallel offline benchmark (36-game triage or 277-game full suite) computing `survival_win_score`, `push_deaths_vis`, `r15_total_money_6s`, and `p95_slowest_think_s` | `PYTHONHASHSEED=0 python tools/fast_eval.py --mode triage\|full --workers N` |
+| `tune_params.py` | GP-UCB Bayesian optimizer over continuous `plan.Params` defaults | `PYTHONHASHSEED=0 python tools/tune_params.py --mode screen --trials 8 --confirm-top 2 --workers 36` |
 | `venv_run.py` | runs a module or script with the main checkout's `.venv`, the worktree first on `sys.path` | see above |
 | `build_core.py` | builds the C++ extensions `_ccore` and `_cfull` (`docs/BUILD.md`); once per new worktree | `run build_core.py` |
-| `smoke.py` | the smoke check: import, one round-1 ladder seat, the live loop's replay with the overlay's two lists printed (5 s; a decision error in the replay fails it) | `run smoke.py [--full]` |
-| `bg.py` | a run past 180 s: another tool started detached with a limit (at most 14 min), log in `game_data/bg/` (`docs/README.md`, Long runs) | `run bg.py start NAME [--minutes M] -- <tool>.py <args>`; `wait NAME`; `stop NAME`; `list` |
+| `smoke.py` | the smoke check: import, map plans, one round-1 ladder seat, and live replay | `PYTHONHASHSEED=0 python tools/smoke.py` |
+| `bg.py` | a run past 180 s: another tool started detached with a limit (at most 14 min), log in `game_data/bg/` | `run bg.py start NAME [--minutes M] -- <tool>.py <args>`; `wait NAME`; `stop NAME`; `list` |
 | `plan_log.py` | a game's decision log in words: what the bot issued, the plan's next steps, what it weighed | `run plan_log.py <log.jsonl.gz> [--acts]` |
 | `sim_late_probe.py` | the simulator against the pool records, both seats replayed: survive agreement per round band, lives lost per seat and round, leaks beside the record's lives steps, the field's bloons and weapons tick by tick | `run sim_late_probe.py --base <out.json>`; `--seats <out.json>`; `--match <id> [--events SLOT R0 R1 [Q] \| --watch SLOT T0 T1 STEP \| --acts T0 T1]` |
-| `ladder.py` + `ladder_lib/` | the round ladder: games against the pro in the same seat, the table with the verdict, the search (`docs/league/ROUND_LADDER.md`, `SEARCH_V2.md`) | `run ladder.py run --version worktree --round K --loadout own --procs 3`; `run ladder.py table\|same\|diff\|search\|...` (`--help`) |
+| `ladder.py` + `ladder_lib/` | the round ladder: games against the pro in the same seat, the table with the verdict, and plan search | `run ladder.py run --version worktree --round K --loadout own --procs 3`; `run ladder.py table\|same\|diff\|search\|...` (`--help`) |
 | `watch.py` | a window that shows the bot playing one recorded pro seat as the ladder does (its field, round, cash, income, lives, the plan's next steps and what it weighs); space pauses, up/down speed, escape quits | `run watch.py --map <map> [--seat <match/side>] [--speed N]` |
 | `scan.py` | every decision of a ladder folder or a version's league games that breaks a named check, with the lives it cost. It reads the archived table core's `tables/1` records: on the plan bot's logs it finds nothing until it is rewritten for `plan/1` records | `run scan.py --logs <ladder>/<version>/<loadout>/r<K>` |
 | `league.py` | the league (the gate after a block of rounds; the coordinator runs it) | `run league.py ...` |

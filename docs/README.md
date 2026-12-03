@@ -5,7 +5,6 @@
 - `CLAUDE.md` — Concise working rules, validation commands, and offline/live boundaries.
 - `docs/RESULTS.md` — Live match ledger written by `tools/league.py ledger`.
 - `docs/BUILD.md` — C++ extension build (`_ccore`, `_cfull`) and toolchain details.
-- `docs/SPEC.md` — Package APIs and data contracts.
 - `docs/simulator/` — Binary-verified engine semantics, conformance, and native C++ simulator notes.
 - `docs/io/`, `docs/ground_truth/`, `docs/data/`, `docs/live/` — Live memory/actuation calibration, replay format, dataset schema, and live fault logs.
 - `research/` — Game data tables (bloons, sends, economy, towers, maps, powers).
