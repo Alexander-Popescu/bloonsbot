@@ -1,8 +1,8 @@
 # tools/
 
-One tool per job. Every Python tool runs through the venv runner from any checkout or worktree:
+One tool per job. Every Python tool runs with `PYTHONHASHSEED=0` (do not pass `-I`, which ignores `PYTHONHASHSEED`):
 
-    python3 -I "<main checkout>/tools/venv_run.py" "<worktree root>" tools/<script>.py <args>
+    PYTHONHASHSEED=0 python3 "<main checkout>/tools/venv_run.py" "<worktree root>" tools/<script>.py <args>
 
 Below, `run X` stands for that line. **[game]** marks a tool that opens or attaches to the real game: it needs the
 owner's go every time.

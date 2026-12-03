@@ -3,13 +3,12 @@
 The engine has a Python reference (`bloonsim/engine`, `bloonsim/match`) and two C++ extensions that must be
 bit-identical to it: `bloonsim._ccore` (hot loops, `bloonsim/cpp/ccore.cpp`, ABI in `bloonsim/core.py`) and
 `bloonsim._cfull` (the whole tick, `bloonsim/cpp/full/`, ABI in `bloonsim/fast/__init__.py`). The built `.so` files
-are git-ignored, so every checkout and every worktree builds its own. The full history of the port and every
-benchmark is in `archive/docs/simulator/PERFORMANCE.md`.
+are git-ignored, so every checkout and every worktree builds its own.
 
 ## Build
 
 ```
-python3 -I "<main checkout>/tools/venv_run.py" "<worktree root>" tools/build_core.py
+PYTHONHASHSEED=0 python3 "<main checkout>/tools/venv_run.py" "<worktree root>" tools/build_core.py
         [--only ccore|full] [--debug] [--check-only] [--allow-toolchain-drift] [--pin-toolchain] [--profile|--sample]
 ```
 
@@ -69,7 +68,6 @@ Tests: `tests/fast/test_toolchain.py`.
 | finder fork (kill + vulnerability mix), r13, 2,223 ticks per fork | 13.4 ms | §10.17 |
 | finder fork, r26, 3,069 ticks per fork | 35.0 ms | §10.17 |
 | shadow (one-field) fork vs two-field, r30 | x0.43-0.53 per tick; x0.59-0.63 engine time per valid fork | §10.19 |
-| search fork budget assumed by the plan | 5-20 ms per fork, 8 workers, 50-150 forks per decision | `docs/PLAN.md` §D |
 
 The finder rows were measured with `tools/prof_forks.py` (no longer in `tools/`); the method and the benchmark suite
 (`tools/bench_sim.py`, `tools/bench/`) are described in the archived document.

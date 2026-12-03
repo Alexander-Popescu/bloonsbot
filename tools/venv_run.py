@@ -2,10 +2,10 @@
 python directly).
 
 Usage:
-  python3 -I "<main checkout>/tools/venv_run.py" <worktree_root> -m pytest -q tests
-  python3 -I "<main checkout>/tools/venv_run.py" <worktree_root> path/to/script.py args...
+  PYTHONHASHSEED=0 python3 "<main checkout>/tools/venv_run.py" <worktree_root> -m pytest -q tests
+  PYTHONHASHSEED=0 python3 "<main checkout>/tools/venv_run.py" <worktree_root> path/to/script.py args...
 
-The worktree root is put first on sys.path and becomes the working directory, so `import bloonsim` resolves to that
+Do not pass `-I` (isolated mode ignores `PYTHONHASHSEED=0`). The worktree root is put first on sys.path and becomes the working directory, so `import bloonsim` resolves to that
 worktree's code. The venv is the first ``.venv`` directory above this file (``$BLOONSIM_VENV`` overrides); its
 ``lib/python3.*/site-packages`` is chosen to match the running interpreter's minor version (compiled packages such
 as numpy only load in the Python they were built for).
