@@ -1,4 +1,4 @@
-"""The freeze (``docs/PLAN_2026-11-26_GENERATE.md`` "Nothing is redone"): ``game_data/net/FREEZE.json`` records the
+"""Artifact freeze signature tracking: ``game_data/net/FREEZE.json`` records the
 hash of every tracked file a training game depends on (:data:`DEPENDS`, less :data:`EXCLUDE`; ``league_lib.loop.
 code_hash`` over them), each file's sha256, the git commit, the time and the precheck rows left open on purpose.
 

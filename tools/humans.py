@@ -1,4 +1,4 @@
-"""The human opponents (``docs/PLAN_2026-11-26_GENERATE.md`` stage 3): ``tools/league_lib/humans.json``.
+"""The human opponents dataset builder: ``tools/league_lib/humans.json``.
 
     tools/humans.py gate --part K --of N     records K, K + N, ... of the pool: both seats as ``seat`` specs against
                                              each other (``league_lib.arena.seat_game``, seed 0), to the recording's

@@ -1,4 +1,4 @@
-"""Stage 4 of ``docs/PLAN_2026-11-26_GENERATE.md``: self-play with PPO for :class:`~net_lib.mlp.MLP` (numpy).
+"""PPO self-play trainer and benchmark check suite for :class:`~net_lib.mlp.MLP` (numpy).
 
 **Trainer** (:func:`update`): each pick of a decision (``NetPlayer`` with ``"sample": true``) is one step of the
 episode; the policy is the masked softmax over the moves, the value head is linear on the second layer. Discount

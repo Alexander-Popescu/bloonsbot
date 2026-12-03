@@ -1,4 +1,4 @@
-"""The network player's checks (``docs/PLAN_2026-11-26_GENERATE.md`` stages 0 and 1; code in ``tools/net_lib/``).
+"""The network player's checks and benchmark helpers (code in ``tools/net_lib/``; see ``docs/ARCHITECTURE.md``).
 
     tools/net.py layout [--weights W]                    the env's signature (W: loaded or refused), the observation's
                                                          index ranges and the move list

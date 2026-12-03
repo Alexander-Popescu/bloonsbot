@@ -1,5 +1,5 @@
 """Games of today's bot recorded as (observation, mask, move) at every :data:`~net_lib.env.DECIDE_TICKS` point
-(``docs/PLAN_2026-11-26_GENERATE.md`` stage 2).
+(used for passive/scripted benchmark opponents).
 
 **Schedule** (:func:`schedule`): in each block of 10 games, by ``g % 10`` (:data:`MIX`), 1 against today's bot
 (``arena.BOT``; a seed script when the bot itself plays), 3 against the rushers of ``league_lib/real_league.json``, 6

@@ -1,4 +1,4 @@
-"""The decision core (``docs/league/DECISION_DESIGN_2026-11-13.md``): the bot plays its map's plan and leaves it
+"""The decision core (``docs/ARCHITECTURE.md``): the bot plays its map's plan and leaves it
 only on a trigger.
 
 * :mod:`~bloonsim.decision_core.plan`: the plan's format, loader and the step functions (done, action, cost, words);

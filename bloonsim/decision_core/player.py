@@ -1,5 +1,5 @@
 """The bot: :class:`PlanPlayer` plays its map's plan and leaves it only on a trigger
-(``docs/league/DECISION_DESIGN_2026-11-13.md``).
+(``docs/ARCHITECTURE.md``).
 
 Every call (:meth:`PlanPlayer.act`): bananas are collected; then
 
@@ -687,7 +687,7 @@ class PlanPlayer:
         return list(acts) if ans is None else ans
 
     def _choose_eco_action(self, st: Any, me: int, reserve: float) -> tuple:
-        """The economy actions of shortest payback now (``docs/league/ECO_MATH_PHASE2.md`` sections 4-5); ():
+        """The economy actions of shortest payback now; ():
         none. Payback ``T`` = cost / cash a second it adds: an eco send (:func:`~.plan.eco_set`) its income change
         over the income period; a farm step (:meth:`_farm_steps`) the best prefix of its upgrade chain.
         Every move with a positive gain is a candidate, ranked by payback: this is called only while the last think
