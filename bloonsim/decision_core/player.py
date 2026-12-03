@@ -656,7 +656,12 @@ class PlanPlayer:
                      if getattr(t, "kind", "tower") == "tower" and t.type_name == FARM]
             rt = max(60.0, float(P._length(self.gd, max(1, P.clock(st)[0]))))
             rate_6s = income + (self.pr.FARM_COLLECT * float(farm_rate(self.gd, farms)) * (360.0 / rt) if farms else 0.0)
-            budget = cash + 2 * rate_6s + 1e-6
+            # Proactive R11+ promote lookahead when opponent floats >= $3,000 rush cash or non-standard Bloon power
+            rnd_now = P.clock(st)[0]
+            opp_cash = float(st.players[1 - me].cash)
+            opp_bp = R.bloon_boost(st, self.gd, 1 - me)
+            payouts = 3 if rnd_now >= 11 and (opp_cash >= 3000.0 or (opp_bp is not None and not opp_bp.endswith("Boost"))) else 2
+            budget = cash + payouts * rate_6s + 1e-6
             acts_p = promote[0]
             c = price_actions(st, me, self.gd, acts_p)
             if len(acts_p) > 1 and (c is None or c > cash + 1e-6):

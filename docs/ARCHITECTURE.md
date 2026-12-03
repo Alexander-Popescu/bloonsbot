@@ -21,6 +21,11 @@ The bot plays a per-map opening plan (`plans/<map>.json`) with `PlanPlayer` (`pl
    - The 4,050-tick opponent baseline-hold sanity fork in `react.kill` is cached in `seen["_base_hold"]` on `(his_board, round, cash_bucket, lives, opening, ready)` whenever no sent bloons are on the opponent's track, with an exact early-exit `need` bound.
 6. **GP-UCB Tuned Parameters (`plan.py`, `tools/league_lib/params.json`)**
    - Continuous `plan.Params` defaults were optimized via GP-UCB (`tools/tune_params.py`) over the composite objective `survival_win_score = main_wins - 5.0 * main_losses - 1.5 * push_deaths_vis` with a strict `main_losses == 0` constraint.
+7. **Anti-Spam Upgrades, Regrow Safety, All-Power Support & Urgent Bundle Lock (`react.py`, `player.py`, `live/loop.py`)**
+   - `react.answers` caps standing low-tier (`<= 1/1`) defense towers per type at `CLUTTER_FREE` (2) when upgrades exist, and `react.retained` retains `0.92` of completed `CORE_TIERS` (`2/3` DB, `2/4` Phoenix, `3/2` & `4/2` Chipper) so `defend` upgrades instead of spamming `$500` `0-0` towers.
+   - `react.answers` excludes `MonkeyApprentice` path-0 tier 3+ (`Whirlwind`/`Tempest Tornado`) when regrow bloons are on track/queued, preventing regrow farms and `2/3` DB lockout.
+   - `bloonsim/live/loop.py` protects in-flight urgent reaction transactions from non-power periodic cancellations (only `ActivatePower` preempts).
+   - `react.bloon_boost` supports all offensive `category == "Bloon"` powers (including `BloonPower_QuickShot`, preferring `*Boost` in Boosts-Only), `player.py` widens R11+ readiness promote to 3 payouts vs `>= $3,000` cash or non-standard Bloon power, and `react.run` activates opponent defensive powers proactively on sent MOAB-class bloons.
 
 ## Validated Benchmark Progression (`main`)
 
@@ -30,9 +35,10 @@ The bot plays a per-map opening plan (`plans/<map>.json`) with `PlanPlayer` (`pl
 | Wave 1–2 structural merge | `4b350c9e` | 10.0 | 16W / 0L | 4 | — | — | — | — | — |
 | Layer 3 GP-UCB tuned | `720bb9d6` | 10.5 | 18W / 0L | 5 | 69.0 | 87W / 0L / 62D | 12 / 64 | 57 | 0 |
 | Layer 4 ZOMG RBE + power gate | `4f378c72` | 12.0 | 18W / 0L | 4 | 70.0 | 88W / 0L / 61D | 12 / 64 | 53 | 0 |
-| **Layer 5 `kill` `base_hold` cache** | **`95306259`** | **12.0** | **18W / 0L** | **4** | **71.0** | **89W / 0L / 60D** | **12 / 64** | **49** | **0** |
+| Layer 5 `kill` `base_hold` cache | `95306259` | 12.0 | 18W / 0L | 4 | 71.0 | 89W / 0L / 60D | 12 / 64 | 49 | 0 |
+| **Layer 6 anti-spam + powers + tx lock** | **`feb20298`** | **13.5** | **18W / 0L** | **3** | **80.0** | **98W / 0L / 51D** | **12 / 64** | **39** | **0** |
 
-Live-session subset inside the 277-game full suite (`main@95306259`): **26W / 0L / 10D** across all 36 live seats. Full `tools/smoke.py` passes 4/4 (`import`, `maps`, `game`, `live replay`).
+Live-session subset inside the 277-game full suite (`main@feb20298`): **28W / 0L / 8D** across all 36 live seats (`r15_total_money_6s = 1247.75`, `p95_slowest_think_s = 7.20 s`). Full `tools/smoke.py` passes 4/4 (`import`, `maps`, `game`, `live replay`).
 
 ## Evaluated & Rejected Approaches (Do Not Re-Introduce)
 
