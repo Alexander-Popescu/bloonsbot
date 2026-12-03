@@ -37,63 +37,71 @@ Confirm all 4 checks print `ok` (`import`, `maps`, `game`, `live replay`) and `s
 
 ## 3. Optional Pre-Flight Practice Check (Dry Run / Armed)
 
-Verify window capture, memory feed, and actuation before entering a ranked arena room:
+Verify window capture, memory feed, and UI-tree actuation before entering a ranked arena room (`--ui` uses the live UI tree directly, so no `--calib` file is needed):
 
 ```bash
 # Read-only practice dry run with overlay
-python -m bloonsim.live.run practice --overlay
+PYTHONHASHSEED=0 python -m bloonsim.live.run practice --ui --overlay
 
 # Armed practice match (single game, Battle School)
-python -m bloonsim.live.run practice --armed --overlay
+PYTHONHASHSEED=0 python -m bloonsim.live.run practice --ui --armed --overlay
 ```
 
 ## 4. Play Live Battle Arena Matches (Escalation Ladder)
 
-Each command plays **one** match, writes a new session folder under `game_data/live_sessions/arena_<UTC>/`, and automatically runs the repaired `tools/match_reading.py` to generate `reading.md`.
+> **One-time prerequisite (only if the bot refuses with `not 'matchmaking'`):**
+> ```bash
+> python tools/trace/build.py --matchmaking-mode
+> ```
 
-> **Important:** Yellow Stadium is the default fixed-point room. Any higher room (`White`, `Lead`, `Rainbow`, `Ceramic`, `MOAB`, `BFB`, `ZOMG`) **requires `--ui`**.
->
-> You will be prompted to type `I accept the ban risk` on stdin (or pass `--accept-ban-risk "I accept the ban risk"`).
+Each command below plays **one** armed live Battle Arena match using the live UI tree (`--ui`, no `--calib` required), saves a new folder under `game_data/live_sessions/arena_<UTC>/`, and automatically generates `reading.md` when the match ends.
+
+When prompted, type `I accept the ban risk` (or add `--accept-ban-risk "I accept the ban risk"` to skip the prompt).
 
 ```bash
-# Tier 1: Yellow Stadium (default fixed-point path)
-python -m bloonsim.live.run arena --overlay
+# Tier 1: Yellow Stadium
+PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --arena-room Yellow --overlay
 
-# Tier 2: Rainbow Ruins (requires --ui)
-python -m bloonsim.live.run arena --ui --arena-room Rainbow --overlay
+# Tier 2: Rainbow Ruins
+PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --arena-room Rainbow --overlay
 
 # Tier 3: Ceramic Crucible
-python -m bloonsim.live.run arena --ui --arena-room Ceramic --overlay
+PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --arena-room Ceramic --overlay
 
 # Tier 4: MOAB Pit
-python -m bloonsim.live.run arena --ui --arena-room MOAB --overlay
+PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --arena-room MOAB --overlay
 
 # Tier 5: BFB Colosseum
-python -m bloonsim.live.run arena --ui --arena-room BFB --overlay
+PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --arena-room BFB --overlay
 
 # Tier 6: ZOMG Superdome
-python -m bloonsim.live.run arena --ui --arena-room ZOMG --overlay
+PYTHONHASHSEED=0 python -m bloonsim.live.run arena --ui --armed --online --arena-room ZOMG --overlay
 ```
 
 **Graduation rule:** Aim for 3–5 consecutive clean wins (zero actuation/perception faults) before moving up a room. Stop immediately if a match shows a recurring perception or actuation fault.
 
-## 5. Post-Match Reading & Ledger Update
+## 5. Post-Match Reading & Ledger Update (Copy-Paste Ready)
 
-After each match (replace `<SESSION_DIR>` with the newest `game_data/live_sessions/arena_*` folder):
+Run these right after each match — they automatically pick up your newest `arena_*` session folder with no placeholders to edit:
 
 ```bash
-# Re-run or inspect the match reading (repaired plan/1 join + camo/regrow rush pricing)
-python tools/match_reading.py --session game_data/live_sessions/<SESSION_DIR> --md game_data/live_sessions/<SESSION_DIR>/reading.md
-cat game_data/live_sessions/<SESSION_DIR>/reading.md
+# Pick the newest live session folder
+SESSION=$(ls -td game_data/live_sessions/arena_* | head -1)
+echo "Latest session: $SESSION"
+
+# Regenerate and print the match reading (plan/1 join + camo/regrow rush pricing)
+PYTHONHASHSEED=0 python tools/match_reading.py --session "$SESSION" --md "$SESSION/reading.md"
+cat "$SESSION/reading.md"
 
 # Update docs/RESULTS.md from all live session readings
-python tools/league.py ledger
+PYTHONHASHSEED=0 python tools/league.py ledger
 ```
 
-Optional simulator-fidelity check on a specific loss trace:
+Optional simulator-fidelity check on the newest match's trace (useful after any loss):
 
 ```bash
-python tools/exact_own_field.py game_data/live_sessions/<SESSION_DIR>/traces/<trace>.btrace
+TRACE=$(ls -t "$SESSION"/traces/*.btrace | head -1)
+PYTHONHASHSEED=0 python tools/exact_own_field.py "$TRACE"
 ```
 
 ## 6. Send Results Back to Qualia
