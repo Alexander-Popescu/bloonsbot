@@ -1213,12 +1213,18 @@ class LiveLoop:
             run = self.tx_runner.active()
             cancel = info.get("tx_cancel")
             urgent_next = False
+            has_power = any(type(s.action).__name__ == "ActivatePower" for s in tx.steps)
             if run is not None and cancel:
-                self.tx_runner.cancel(run.id, str(cancel))
-                run = self.tx_runner.active()
-                # its steps in flight still finish: this urgent transaction runs right after them (Runner's one
-                # pending urgent slot; a newer urgent decision replaces it, the replaced one is reported unsent)
-                urgent_next = self.tx_runner.busy() and callable(getattr(self.tx_runner, "start_urgent", None))
+                # Never cancel an already-running urgent reaction bundle (e.g. sell farm + upgrade 2/3 DB)
+                # unless the new reaction activates an immediate defensive power (Tower Boost / Spikes).
+                if run.id == getattr(self, "_tx_urgent_id", None) and not has_power:
+                    cancel = None
+                else:
+                    self.tx_runner.cancel(run.id, str(cancel))
+                    run = self.tx_runner.active()
+                    # its steps in flight still finish: this urgent transaction runs right after them (Runner's one
+                    # pending urgent slot; a newer urgent decision replaces it, the replaced one is reported unsent)
+                    urgent_next = self.tx_runner.busy() and callable(getattr(self.tx_runner, "start_urgent", None))
             if self.tx_runner.busy() and not urgent_next:
                 req.tx_held = tx.id
                 self.tx_held += 1
@@ -1231,12 +1237,15 @@ class LiveLoop:
             tag_fn = getattr(self.enactor, "tag", None)
             t_src = getattr(req, "t_frame_source", None)
             frame_age = 0.0 if t_src is None else max(0.0, self.clock() - float(t_src))
+            is_urgent_tx = False
             for st, tag in zip(tx.steps, ktags):
                 mark = _urgency_mark(tag, tick, tps, frame_age)
                 if callable(tag_fn) and mark is not None:
                     tag_fn(st.action, mark)
                 if mark is not None and mark["urgency"] == "urgent":
                     req.urgent_n = int(getattr(req, "urgent_n", 0) or 0) + 1
+                    is_urgent_tx = True
+            self._tx_urgent_id = tx.id if is_urgent_tx else None
             if urgent_next:
                 self.tx_runner.start_urgent(tx, req.obs, decision=req.seq)
                 self._tx_note(f"t{tick} d{req.seq} tx: urgent {tx.id} ({cancel}) next after the in-flight steps of "

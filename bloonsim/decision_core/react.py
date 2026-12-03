@@ -332,6 +332,16 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
 
             for a in powers(r.state, 1 - by, gd, BOT_POWERS if 1 - by == me else None):
                 r.submit(1 - by, a.actions[0])
+        elif foe and 1 - by == him and int(r.tick) - t0 >= pr.KILL_LAG + 60 and r.sent_alive(him):
+            import numpy as np
+            from bloonsim.match.sends import is_moab_class
+
+            bh = r.state.sides[him].bloons
+            nh = int(bh.n)
+            sent_ids = np.unique(bh.type_idx[:nh][bh.alive[:nh] & bh.sent[:nh]])
+            if any(is_moab_class(gd, gd.bloon_order[int(idx)]) for idx in sent_ids):
+                for a in powers(r.state, him, gd, None):
+                    r.submit(him, a.actions[0])
         died = died if died is not None or lost < real else int(r.tick) - t0
         if need is not None and (hurt >= need or lost >= real):
             break
@@ -383,14 +393,16 @@ def _core(typ: str, a: int, b: int, pr: Params = DEFAULT) -> bool:
 def retained(ms: Any, side: int, gd: Any, pr: Params = DEFAULT) -> float:
     """What ``side``'s defence towers keep beyond their sale value in a fork end's order (``defend``; the
     economy, ``economy_of``, counts the sale value): each tower with both tiers at most 1 beyond the
-    ``CLUTTER_FREE`` of its type that cost most keeps ``RETAIN_SPARE`` of its cumulative cost, any other tower at
-    or on the way to a core tier (:func:`_core`) ``RETAIN_CORE``, any other its sale value; the sum of that less
-    the sale value."""
+    ``CLUTTER_FREE`` of its type that cost most keeps ``RETAIN_SPARE`` of its cumulative cost, any tower that
+    has reached a core tier (``pr.CORE_TIERS``) keeps ``max(RETAIN_CORE, 0.92)``, any other tower on the way
+    to a core tier (:func:`_core`) ``RETAIN_CORE``, any other its sale value; the sum of that less the sale value."""
     out, low = 0.0, {}
+    core_exact = {(t, ca, cb) for t, ca, cb in pr.CORE_TIERS}
     for t in sorted(_defence(ms, side), key=lambda t: -float(t.total_spent)):
         (a, b), spent = _tiers(t), float(t.total_spent)
         low[t.type_name] = low.get(t.type_name, 0) + (a <= 1 and b <= 1)
         rate = pr.RETAIN_SPARE if a <= 1 and b <= 1 and low[t.type_name] > pr.CLUTTER_FREE else \
+            max(pr.RETAIN_CORE, 0.92) if (t.type_name, a, b) in core_exact else \
             pr.RETAIN_CORE if _core(t.type_name, a, b, pr) else None
         out += 0.0 if rate is None else rate * spent - _sale(t, ms, side, gd)
     return out
@@ -644,6 +656,13 @@ def _camo(sd: Any) -> bool:
         w.camo for w in (*sd.spawner.send_queue, *sd.spawner.natural_waves))
 
 
+def _regrow(sd: Any) -> bool:
+    """Whether a regrow bloon is on side ``sd``'s track or in a wave to come out."""
+    n = int(sd.bloons.n)
+    return bool((sd.bloons.regrow[:n] & sd.bloons.alive[:n]).any()) or any(
+        w.regrow for w in (*sd.spawner.send_queue, *sd.spawner.natural_waves))
+
+
 def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = P.Plan(), sold: Any = (),
             only: Sequence[str] | None = None, spent: float = 0.0, pr: Params = DEFAULT,
             camo_threat: bool = False, core_n: int = 1) -> list[Answer]:
@@ -710,6 +729,7 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
     heavy = _coming(sd, gd, lambda x: bloon_rbe(x)[0] >= rainbow)
     able: set[str] = set()  # the types whose ability is listed (the live button fires the type's next ready one)
     up = lambda t, seq: tuple(UpgradeTower(int(t.id), p) for p in seq)  # noqa: E731
+    regrow_now = _regrow(sd)
     for t in _defence(ms, side):
         (a0, b0), name, at = _tiers(t), P.NAMES.get(t.type_name, t.type_name), f"at {float(t.x):.0f},{float(t.y):.0f}"
         # each path's next tier (a camo-only tier: with the tier after it on its path), then the chain to the
@@ -725,6 +745,10 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
             acts = up(t, seq)
             if all(acts != tuple(x for x in b[2] if type(x).__name__ == "UpgradeTower") for b in buys):
                 tiers = (a0 + seq.count(0), b0 + seq.count(1))
+                # Never buy Whirlwind / Tempest Tornado (Apprentice 3+/x) against regrow bloons:
+                # blowback creates regrow farms and permanently locks out 2/3 Dragon's Breath.
+                if regrow_now and t.type_name == "MonkeyApprentice" and tiers[0] >= 3 and a0 < 3:
+                    continue
                 buys.append((1, f"{name} {tiers[0]}/{tiers[1]} {at}", acts + _strong(ms, gd, t, *tiers, pr)))
         if moab and _strong(ms, gd, t, *_tiers(t), pr):
             buys.append((1, f"{name} {at} on Strong", _strong(ms, gd, t, *_tiers(t), pr)))
@@ -736,9 +760,19 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
     # the plan's open buy steps whose spot is legal now (``plan.fit``'s view): a new tower leaves them legal
     keep = [(j, str(steps.all[j].tower), steps.all[j].spot) for j in P.open_steps(steps, ms, side, sold)
             if steps.all[j].kind == "buy" and legal(sd, gd, str(steps.all[j].tower), *steps.all[j].spot)]
+    # Count standing low-tier (<= 1/1) defence towers per type to stop 0-0/1-1 tower spam when upgrades exist.
+    low_by_type: dict[str, int] = {}
+    for t in _defence(ms, side):
+        a0, b0 = _tiers(t)
+        if a0 <= 1 and b0 <= 1:
+            low_by_type[t.type_name] = low_by_type.get(t.type_name, 0) + 1
+    up_types = {t.type_name for t in _defence(ms, side)
+                if any(b[0] == 1 and any(getattr(x, "tower_id", None) == int(t.id) for x in b[2]) for b in buys)}
     for typ in dict.fromkeys(towers):
         if typ in gd.towers and typ not in ECO_TOWERS and typ not in MANUAL_AIM_TOWERS:
             mine = next((j for j, t, _s in keep if t == typ), None)  # it claims that one
+            if mine is None and low_by_type.get(typ, 0) >= pr.CLUTTER_FREE and typ in up_types:
+                continue
             for xy in _spots(ms, side, gd, towers, typ, [(t, s) for j, t, s in keep if j != mine], pr):
                 buys.append((4, f"new {P.NAMES.get(typ, typ)} at {xy[0]:.0f},{xy[1]:.0f}",
                              (PlaceTower(typ, xy[0], xy[1]),)))
@@ -1160,11 +1194,12 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
 
 # ---- sends ----
 def bloon_boost(ms: Any, gd: Any, side: int) -> str | None:
-    """The Bloon Boost power player ``side`` holds (the bot: the Bloon one of ``league.game.BOT_POWERS``): his
-    power of the game's Bloon category that speeds sent bloons up (its data file's weapon: the engine's multiplier
-    and duration); None: he holds none."""
+    """The Bloon Boost (or other offensive Bloon power such as QuickShot) player ``side`` holds; prefers a
+    standard ``*Boost`` power when present, falling back to any other ``category == 'Bloon'`` power in
+    ``gd.powers``; None: he holds none."""
     held = [str(p.power) for p in ms.players[int(side)].powers]
-    return next((p for p in held if p in gd.powers and gd.powers[p].category == "Bloon" and p.endswith("Boost")), None)
+    bloon_ps = [p for p in held if p in gd.powers and gd.powers[p].category == "Bloon"]
+    return next((p for p in bloon_ps if p.endswith("Boost")), bloon_ps[0] if bloon_ps else None)
 
 
 def rushes(ms: Any, sender: int, gd: Any, budget: float, pr: Params = DEFAULT,
