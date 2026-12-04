@@ -334,12 +334,15 @@ def run(state: Any, me: int, gd: Any, *, ours: Sequence[Any] = (), his: Sequence
                 r.submit(1 - by, a.actions[0])
         elif foe and 1 - by == him and int(r.tick) - t0 >= pr.KILL_LAG + 60 and r.sent_alive(him):
             import numpy as np
+            from bloonsim.decision_core.danger import bloon_rbe
             from bloonsim.match.sends import is_moab_class
 
             bh = r.state.sides[him].bloons
             nh = int(bh.n)
-            sent_ids = np.unique(bh.type_idx[:nh][bh.alive[:nh] & bh.sent[:nh]])
-            if any(is_moab_class(gd, gd.bloon_order[int(idx)]) for idx in sent_ids):
+            mask = bh.alive[:nh] & bh.sent[:nh]
+            sent_ids, counts = np.unique(bh.type_idx[:nh][mask], return_counts=True)
+            sent_rbe = sum(bloon_rbe(gd.bloon_order[int(idx)])[0] * int(cnt) for idx, cnt in zip(sent_ids, counts))
+            if sent_rbe >= 180 or any(is_moab_class(gd, gd.bloon_order[int(idx)]) for idx in sent_ids):
                 for a in powers(r.state, him, gd, None):
                     r.submit(him, a.actions[0])
         died = died if died is not None or lost < real else int(r.tick) - t0
@@ -1003,13 +1006,14 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
     bn = int(sd.bloons.n)
     sent_on_track = bool(bn and (sd.bloons.sent[:bn] & sd.bloons.alive[:bn]).any())
     spent = owed(pending, state, me, gd)
-    # an answer whose actions are all on their way would fork as the base: it is not one; timed powers and
-    # abilities are offered only while sent bloons are on our track
-    todo = [a for a in answers(state, me, gd, towers, steps, sold, BOT_POWERS, spent, pr)
-            if new(a.actions) and (sent_on_track or not _has_power(a.actions))]
     base = fork()
     if abs(base[2] - memo.get("lost", base[2])) > 2:
         memo.clear()
+    lethal_now = base[2] >= lives
+    # an answer whose actions are all on their way would fork as the base: it is not one; timed powers and
+    # abilities are offered whenever sent bloons are on our track OR natural bloons are lethal (base[2] >= lives)
+    todo = [a for a in answers(state, me, gd, towers, steps, sold, BOT_POWERS, spent, pr)
+            if new(a.actions) and (sent_on_track or lethal_now or not _has_power(a.actions))]
     nat0 = base[2] - base[5]  # the fewest lives lost to the round's own bloons by a line the cash buys now
     forked: dict[int, tuple] = {}  # id of an answer the cash pays -> its fork, when forked for ``nat0``
     cash = [a for a in todo if a.group not in (2, 3) and not (a.sells or a.short)]
@@ -1111,32 +1115,43 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
                 if typ is not None:
                     seen_new.add(typ)
             wait_list.append(b)
-        for wkey, j, b in turn("wait", wait_list):
-            if late(wkey, j):
-                break
-            buy = new(x for x in b.actions if type(x).__name__ != "SellTower")
-            waits.append((run(state, me, gd, late=buy, steps=own(buy), sold=sold, issued=pending,
-                              sent=True, ticks=hold, pr=pr), b))
-            singles.append((waits[-1][0][0], rank(*(waits[-1][0][k] for k in (0, 3, 2))), b))
-            if holds(waits[-1][0]):  # the first in the order that holds: the one a think buys
-                break
+        # When facing overwhelming lethal damage (>= 2x lives) and we have farm-sale purchases available,
+        # skip slow "wait for the cash" forks and jump straight to immediate farm-sale purchases + powers/bundles
+        # so the live think deadline never cuts off 2/4 Summon Phoenix, 4/2 Chipper, or Tower Boost!
+        skip_wait = lethal_now and base[2] >= lives * 2 and any(b.sells for b in wait_list)
+        if not skip_wait:
+            for wkey, j, b in turn("wait", wait_list):
+                if late(wkey, j):
+                    break
+                buy = new(x for x in b.actions if type(x).__name__ != "SellTower")
+                waits.append((run(state, me, gd, late=buy, steps=own(buy), sold=sold, issued=pending,
+                                  sent=True, ticks=hold, pr=pr), b))
+                singles.append((waits[-1][0][0], rank(*(waits[-1][0][k] for k in (0, 3, 2))), b))
+                if holds(waits[-1][0]):  # the first in the order that holds: the one a think buys
+                    break
+        sell_list = ([b for b in wait_list if b.sells] if skip_wait else
+                     [c for _w, c in waits if c.sells] if (waits and (base[5] > 0 or lethal_now) and over(waits[-1][0] if holds(waits[-1][0]) else min(waits, key=lambda x: x[0][0])[0])) else [])
         if waits:
             w0, b = waits[-1] if holds(waits[-1][0]) else \
                 min(waits, key=lambda x: x[0][0])  # none holds: the one that leaks least
             lost, _his, n, r, _at, th = w0
             waited, least = holds(w0), min(least, lost)
-            # the waiting fork past the life budget while his bloons cost lives: each purchase farm sales pay,
-            # forked bought now, its sales first; the first that holds is taken
-            for key, j, c in turn("sell", [c for _w, c in waits if c.sells] if base[5] > 0 and over(w0) else []):
+        if sell_list:
+            # Prefer high-impact upgrades (2/4 Summon Phoenix + ability, 4/2 Chipper, 2/3 DB, 3/2 Chipper) first
+            sell_list = sorted(sell_list, key=lambda c: (0 if ("+ ability" in c.label or "2/4" in c.label or "4/2" in c.label) else 1 if ("2/3" in c.label or "3/2" in c.label) else 2, c.cost))
+            for key, j, c in turn("sell", sell_list):
                 if late(key, j):
                     break
                 f = fork(c.actions)
                 row("answer", c.label, f, "refused by the engine in the fork" if f[4] else None, cost=c.cost,
-                    sells=list(c.sells), wait=lost)  # wait: the lives the waiting fork loses
+                    sells=list(c.sells), wait=lost if waits else base[2])
                 if not f[4] and holds(f[6]):
                     rows.append({"kind": "answer", "what": c.label, "state": "taken"})
                     memo.clear()
                     return c
+                if not f[4] and f[2] < best[2]:
+                    best = (f[1], c, f[2], f[6][2])
+                    least = min(least, f[2])
         deep = after(least) < pr.HALF_LIVES and not waited  # a power, then a bundle, only below half
         if waits:
             w = rank(lost, r, n)
@@ -1164,13 +1179,13 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
             held.append(a)
         elif f[2] < base[2]:
             power_cands.append((f[1], a, f[2], f[6][2], f[3]))
-    bundled = sales and not held and not good and not waited and base[5] > 0 and \
+    bundled = sales and not held and not good and not waited and (base[5] > 0 or lethal_now) and \
         (deep or over(w0 if waits else base[6]))
     bestb: tuple[Any, Answer | None, int, int] | None = None  # best permanent bundle (no power/ability)
     if bundled:  # the emergency bundles (:func:`_bundles`) bought now in one order
         money, farms = float(state.players[int(me)].cash) - spent, _farm_sales(state, me, gd)
-        boost = [b.actions for b in powers(state, me, gd, BOT_POWERS) if b.group == 3][:1] if sent_on_track else []
-        abil = [a.actions for a in cash if _has_power(a.actions)][:1] if sent_on_track else []
+        boost = [b.actions for b in powers(state, me, gd, BOT_POWERS) if b.group == 3][:1] if (sent_on_track or lethal_now) else []
+        abil = [a.actions for a in cash if _has_power(a.actions)][:1] if (sent_on_track or lethal_now) else []
         extras = [(), *abil, *boost]
         limit = len(extras) * pr.BUNDLE_N
         order = [s for _l, _w, s in sorted(singles, key=lambda x: (x[0], -x[1]))]
@@ -1978,8 +1993,8 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
         for level, x in xs:  # cash only, then the farms sold, then every tower: the first level that kills
             dmg, row, f, fc = check(level, x)
             best, until = max(best, dmg), _issued(f[3], me, int(state.tick))
-            # Avoid liquidating our sole/last farm on a marginal kill: require +15% safety margin
-            req_need = need * 1.15 if (level[0] and len(level[0]) == len(_farm_sales(state, me, gd)) and len(level[0]) <= 1) else need
+            # Require +25% overkill margin before liquidating farms for a kill (competent humans boost/upgrade)
+            req_need = need * 1.25 if level[0] else need
             if dmg < req_need:
                 if not level[0] and _crushes(state, f, me, gd, pr):
                     liq = x, row, until, fc
