@@ -751,7 +751,8 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
         seqs = [[p] if helps(t, p) else [p, p] for p in (0, 1)]
         core = sorted((ca + cb, ca, cb) for x, ca, cb in pr.CORE_TIERS
                       if x == t.type_name and a0 <= ca and b0 <= cb and (ca, cb) != (a0, b0))
-        picks = core[:1] + [x for x in core[1:core_n] if max(x[1], x[2]) <= 3]
+        max_core_tier = 4 if (heavy or moab) else 3
+        picks = core[:1] + [x for x in core[1:core_n] if max(x[1], x[2]) <= max_core_tier]
         for _n, ca, cb in picks:
             seqs += [s for s in ([0] * (ca - a0) + [1] * (cb - b0), [1] * (cb - b0) + [0] * (ca - a0))
                      if price_actions(ms, side, gd, up(t, s)) is not None][:1]
@@ -763,7 +764,20 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
                 # blowback creates regrow farms and permanently locks out 2/3 Dragon's Breath.
                 if regrow_now and t.type_name == "MonkeyApprentice" and tiers[0] >= 3 and a0 < 3:
                     continue
-                buys.append((1, f"{name} {tiers[0]}/{tiers[1]} {at}", acts + _strong(ms, gd, t, *tiers, pr)))
+                extra_ab: tuple = ()
+                if (heavy or moab) and not bool(ms.players[side].stats.get("abilities_blocked")):
+                    try:
+                        sp_now = gd.resolved(t.type_name, tuple(t.upgrade_seq))
+                        sp_new = gd.resolved(t.type_name, tuple(t.upgrade_seq) + tuple(seq))
+                        old_ab = {i for i, w in enumerate(sp_now.weapons) if w is not None and bool(w.params.get("ManuallyFired"))}
+                        if any(w is not None and bool(w.params.get("ManuallyFired")) and i not in old_ab
+                               and not bool(w.params.get("StartsOnCooldown", False))
+                               for i, w in enumerate(sp_new.weapons)):
+                            extra_ab = (UseAbility(int(t.id)),)
+                    except Exception:
+                        pass
+                label = f"{name} {tiers[0]}/{tiers[1]} {at}" + (" + ability" if extra_ab else "")
+                buys.append((1, label, acts + _strong(ms, gd, t, *tiers, pr) + extra_ab))
         if moab and _strong(ms, gd, t, *_tiers(t), pr):
             buys.append((1, f"{name} {at} on Strong", _strong(ms, gd, t, *_tiers(t), pr)))
         if heavy and t.type_name not in able and any(left <= 0.0 for _s, left in ability_status(ms, gd, t)):
