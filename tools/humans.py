@@ -130,7 +130,7 @@ def _session_entry(name: str, result: str) -> dict:
                          encoding="utf-8")
     fx = json.loads(facts.read_text(encoding="utf-8"))
     won = {"loss": True, "win": False}.get(result)
-    return {"kind": "seat", "name": f"live:{name}", "trace": str(tr.relative_to(main_checkout())), "inputs": str(rel),
+    return {"kind": "seat", "name": f"live:{name}", "trace": str(tr.resolve().relative_to(main_checkout().resolve())), "inputs": str(rel),
             "slot": he, "map": ctx.map_name, "side": ctx.sides[he], "mode": ctx.mode, "ruleset": ctx.ruleset,
             "towers": list(ctx.towers[he]), "powers": list(ctx.powers[he]), "last_round": fx["last_round"],
             "won": won, "session_result": result}
