@@ -989,8 +989,14 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         result of ours with one of their seqs: our first submissions in the fork, the lowest), the lives lost to
         his sent bloons, and the ``run`` result (``holds`` of it is read once ``nat0`` is set)."""
         n0, ours = len(state.action_results), new(ours)
-        f = run(state, me, gd, ours=ours, steps=own(ours), sold=sold, ticks=hold if ticks is None else ticks,
-                issued=pending, sent=True, pr=pr)
+        # In live mode (deadline is not None), model measured action-specific actuation latency from act.jsonl:
+        # ActivatePower/UseAbility verify in ~24t (~400ms p50) vs UpgradeTower/PlaceTower in ~54t (~900ms p50).
+        if deadline is not None and ours:
+            act_delay = 24 if all(type(x).__name__ in ("ActivatePower", "UseAbility") for x in ours) else 54
+        else:
+            act_delay = 0
+        f = run(state, me, gd, ours=ours, start=act_delay, steps=own(ours), sold=sold,
+                ticks=hold if ticks is None else ticks, issued=pending, sent=True, pr=pr)
         lost, _his, n, r, _at, th = f
         left = after(lost)
         eco = worth(r) if left > 0 else 0.0
