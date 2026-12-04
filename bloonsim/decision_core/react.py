@@ -636,13 +636,27 @@ def _spots(ms: Any, side: int, gd: Any, towers: Sequence[str], typ: str,
     d = map_spots(gd, sd).defence if not spots else {}
     spots = spots or list(d.get(typ, ())) or [q for v in d.values() for q in v]
     best = spots[0] if spots else (C.SIDE_WIDTH / 2.0, C.SIDE_HEIGHT / 2.0)
-    out: list[tuple[float, float]] = []
+    # Placement synergy: when placing MonkeyApprentice near a standing Bloonchipper (or vice versa),
+    # include the best legal spot within Dragon's Breath / Chipper stall range (<= 110 px) of the
+    # highest-spent partner tower so Dragon's Breath scorches bloons while Chipper stalls them.
+    partner_type = "Bloonchipper" if typ == "MonkeyApprentice" else "MonkeyApprentice" if typ == "Bloonchipper" else None
+    partners = sorted((t for t in _defence(ms, side) if t.type_name == partner_type),
+                      key=lambda t: -float(t.total_spent)) if partner_type else []
+    legal_cands: list[tuple[float, float]] = []
+    cap_cands = max(pr.NEW_SPOTS * 3, 9) if partners else pr.NEW_SPOTS
     for q in spots:
         if can_place(env, typ, q[0], q[1]) and not any(footprints_overlap(footprint_of(gd, t), s, fp, q, org)
                                                        for t, s in keep):
-            out.append(q)
-            if len(out) == pr.NEW_SPOTS:
+            legal_cands.append(q)
+            if len(legal_cands) >= cap_cands:
                 break
+    if partners and len(legal_cands) > 1:
+        px, py = float(partners[0].x), float(partners[0].y)
+        synergy = [q for q in legal_cands[1:] if math.hypot(q[0] - px, q[1] - py) <= 110.0]
+        # Keep the #1 measured spot first, then the best synergy-paired spots near the partner tower
+        out = ([legal_cands[0]] + synergy + [q for q in legal_cands[1:] if q not in synergy])[:pr.NEW_SPOTS]
+    else:
+        out = legal_cands[:pr.NEW_SPOTS]
     if not out and best is not None:
         q = nearest_legal(sd, gd, typ, float(best[0]), float(best[1]), avoid=keep)
         out = [q] if q is not None else []
@@ -665,7 +679,7 @@ def _regrow(sd: Any) -> bool:
 
 def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = P.Plan(), sold: Any = (),
             only: Sequence[str] | None = None, spent: float = 0.0, pr: Params = DEFAULT,
-            camo_threat: bool = False, core_n: int = 1) -> list[Answer]:
+            camo_threat: bool = False, core_n: int = 2) -> list[Answer]:
     """The answers of ``side`` in the order they are tried: (0) the open defence steps of its plan (``steps``) in
     list order, one, then it and the next, as far as the cash covers them (the first alone also paid by farm
     sales), cut at a step that cannot be played now (a tier of a tower not standing); (1) the
@@ -737,7 +751,8 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
         seqs = [[p] if helps(t, p) else [p, p] for p in (0, 1)]
         core = sorted((ca + cb, ca, cb) for x, ca, cb in pr.CORE_TIERS
                       if x == t.type_name and a0 <= ca and b0 <= cb and (ca, cb) != (a0, b0))
-        picks = core[:1] + [x for x in core[1:core_n] if max(x[1], x[2]) <= 3]
+        max_core_tier = 4 if (heavy or moab) else 3
+        picks = core[:1] + [x for x in core[1:core_n] if max(x[1], x[2]) <= max_core_tier]
         for _n, ca, cb in picks:
             seqs += [s for s in ([0] * (ca - a0) + [1] * (cb - b0), [1] * (cb - b0) + [0] * (ca - a0))
                      if price_actions(ms, side, gd, up(t, s)) is not None][:1]
@@ -749,7 +764,20 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
                 # blowback creates regrow farms and permanently locks out 2/3 Dragon's Breath.
                 if regrow_now and t.type_name == "MonkeyApprentice" and tiers[0] >= 3 and a0 < 3:
                     continue
-                buys.append((1, f"{name} {tiers[0]}/{tiers[1]} {at}", acts + _strong(ms, gd, t, *tiers, pr)))
+                extra_ab: tuple = ()
+                if (heavy or moab) and not bool(ms.players[side].stats.get("abilities_blocked")):
+                    try:
+                        sp_now = gd.resolved(t.type_name, tuple(t.upgrade_seq))
+                        sp_new = gd.resolved(t.type_name, tuple(t.upgrade_seq) + tuple(seq))
+                        old_ab = {i for i, w in enumerate(sp_now.weapons) if w is not None and bool(w.params.get("ManuallyFired"))}
+                        if any(w is not None and bool(w.params.get("ManuallyFired")) and i not in old_ab
+                               and not bool(w.params.get("StartsOnCooldown", False))
+                               for i, w in enumerate(sp_new.weapons)):
+                            extra_ab = (UseAbility(int(t.id)),)
+                    except Exception:
+                        pass
+                label = f"{name} {tiers[0]}/{tiers[1]} {at}" + (" + ability" if extra_ab else "")
+                buys.append((1, label, acts + _strong(ms, gd, t, *tiers, pr) + extra_ab))
         if moab and _strong(ms, gd, t, *_tiers(t), pr):
             buys.append((1, f"{name} {at} on Strong", _strong(ms, gd, t, *_tiers(t), pr)))
         if heavy and t.type_name not in able and any(left <= 0.0 for _s, left in ability_status(ms, gd, t)):
@@ -760,18 +788,29 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
     # the plan's open buy steps whose spot is legal now (``plan.fit``'s view): a new tower leaves them legal
     keep = [(j, str(steps.all[j].tower), steps.all[j].spot) for j in P.open_steps(steps, ms, side, sold)
             if steps.all[j].kind == "buy" and legal(sd, gd, str(steps.all[j].tower), *steps.all[j].spot)]
-    # Count standing low-tier (<= 1/1) defence towers per type to stop 0-0/1-1 tower spam when upgrades exist.
+    # Cap new 0-0 defense towers when:
+    # (a) >= CLUTTER_FREE low-tier (<= 1/1) towers of that type already stand, OR
+    # (b) >= CLUTTER_FREE towers of that type stand with at least one below tier 3 AND we are in
+    #     mid/late game (round >= 15) where 2/3 Dragon's Breath / 3/2 Chipper should be prioritized over 3rd/4th spam.
     low_by_type: dict[str, int] = {}
+    total_by_type: dict[str, int] = {}
+    sub3_by_type: dict[str, int] = {}
     for t in _defence(ms, side):
         a0, b0 = _tiers(t)
+        total_by_type[t.type_name] = total_by_type.get(t.type_name, 0) + 1
         if a0 <= 1 and b0 <= 1:
             low_by_type[t.type_name] = low_by_type.get(t.type_name, 0) + 1
+        if max(a0, b0) < 3:
+            sub3_by_type[t.type_name] = sub3_by_type.get(t.type_name, 0) + 1
     up_types = {t.type_name for t in _defence(ms, side)
                 if any(b[0] == 1 and any(getattr(x, "tower_id", None) == int(t.id) for x in b[2]) for b in buys)}
     for typ in dict.fromkeys(towers):
         if typ in gd.towers and typ not in ECO_TOWERS and typ not in MANUAL_AIM_TOWERS:
             mine = next((j for j, t, _s in keep if t == typ), None)  # it claims that one
-            if mine is None and low_by_type.get(typ, 0) >= pr.CLUTTER_FREE and typ in up_types:
+            if mine is None and typ in up_types and (
+                low_by_type.get(typ, 0) >= pr.CLUTTER_FREE
+                or (int(ms.sides[int(side)].round.round) >= 15 and total_by_type.get(typ, 0) >= pr.CLUTTER_FREE and sub3_by_type.get(typ, 0) >= 1)
+            ):
                 continue
             for xy in _spots(ms, side, gd, towers, typ, [(t, s) for j, t, s in keep if j != mine], pr):
                 buys.append((4, f"new {P.NAMES.get(typ, typ)} at {xy[0]:.0f},{xy[1]:.0f}",
@@ -1939,7 +1978,9 @@ def kill(state: Any, me: int, gd: Any, his_towers: Sequence[str], rows: list, se
         for level, x in xs:  # cash only, then the farms sold, then every tower: the first level that kills
             dmg, row, f, fc = check(level, x)
             best, until = max(best, dmg), _issued(f[3], me, int(state.tick))
-            if dmg < need:
+            # Avoid liquidating our sole/last farm on a marginal kill: require +15% safety margin
+            req_need = need * 1.15 if (level[0] and len(level[0]) == len(_farm_sales(state, me, gd)) and len(level[0]) <= 1) else need
+            if dmg < req_need:
                 if not level[0] and _crushes(state, f, me, gd, pr):
                     liq = x, row, until, fc
                 continue
