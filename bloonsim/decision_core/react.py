@@ -807,12 +807,14 @@ def answers(ms: Any, side: int, gd: Any, towers: Sequence[str], steps: P.Plan = 
             sub3_by_type[t.type_name] = sub3_by_type.get(t.type_name, 0) + 1
     up_types = {t.type_name for t in _defence(ms, side)
                 if any(b[0] == 1 and any(getattr(x, "tower_id", None) == int(t.id) for x in b[2]) for b in buys)}
+    cur_rnd = int(ms.sides[int(side)].round.round)
+    low_cap = 1 if cur_rnd <= 9 else pr.CLUTTER_FREE
     for typ in dict.fromkeys(towers):
         if typ in gd.towers and typ not in ECO_TOWERS and typ not in MANUAL_AIM_TOWERS:
             mine = next((j for j, t, _s in keep if t == typ), None)  # it claims that one
             if mine is None and typ in up_types and (
-                low_by_type.get(typ, 0) >= pr.CLUTTER_FREE
-                or (int(ms.sides[int(side)].round.round) >= 15 and total_by_type.get(typ, 0) >= pr.CLUTTER_FREE and sub3_by_type.get(typ, 0) >= 1)
+                low_by_type.get(typ, 0) >= low_cap
+                or (cur_rnd >= 15 and total_by_type.get(typ, 0) >= pr.CLUTTER_FREE and sub3_by_type.get(typ, 0) >= 1)
             ):
                 continue
             for xy in _spots(ms, side, gd, towers, typ, [(t, s) for j, t, s in keep if j != mine], pr):
@@ -987,8 +989,14 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
         result of ours with one of their seqs: our first submissions in the fork, the lowest), the lives lost to
         his sent bloons, and the ``run`` result (``holds`` of it is read once ``nat0`` is set)."""
         n0, ours = len(state.action_results), new(ours)
-        f = run(state, me, gd, ours=ours, steps=own(ours), sold=sold, ticks=hold if ticks is None else ticks,
-                issued=pending, sent=True, pr=pr)
+        # In live mode (deadline is not None), model measured action-specific actuation latency from act.jsonl:
+        # ActivatePower/UseAbility verify in ~24t (~400ms p50) vs UpgradeTower/PlaceTower in ~54t (~900ms p50).
+        if deadline is not None and ours:
+            act_delay = 24 if all(type(x).__name__ in ("ActivatePower", "UseAbility") for x in ours) else 54
+        else:
+            act_delay = 0
+        f = run(state, me, gd, ours=ours, start=act_delay, steps=own(ours), sold=sold,
+                ticks=hold if ticks is None else ticks, issued=pending, sent=True, pr=pr)
         lost, _his, n, r, _at, th = f
         left = after(lost)
         eco = worth(r) if left > 0 else 0.0
@@ -1214,15 +1222,21 @@ def defend(state: Any, me: int, gd: Any, towers: Sequence[str], steps: Sequence[
                                     key=lambda x: (x[2], -x[0]))
     if bestb is not None and bestb[2] < best[2]:  # no bundle holds: the permanent one losing fewest lives
         best = bestb
-    # a non-holding power/ability is taken only when best non-power drops below half AND the power keeps us at/above
-    # half, turns death into survival, or delays imminent death (<= 720 ticks = Tower Boost's 12 s window)
+    # Free rechargeable tower abilities (UseAbility without ActivatePower, e.g. Summon Phoenix) should ALWAYS
+    # be reused when dying and reducing leaks, rather than being gated like 3-charge Tower Boost.
+    # For finite ActivatePower (Tower Boost), extend the imminent-death window from 720 -> 900 ticks (15 s)
+    # so live actuation (~2-3 s) lands before bloons leak.
+    _free_ab = lambda acts: (any(type(x).__name__ == "UseAbility" for x in acts)
+                             and not any(type(x).__name__ == "ActivatePower" for x in acts))
     ok_p = [p[:4] for p in power_cands if p[2] < best[2] and after(best[2]) < pr.HALF_LIVES and (
         after(p[2]) >= pr.HALF_LIVES
         or (after(best[2]) <= 0 and after(p[2]) > 0)
-        or (best[3] <= 720 and p[3] > best[3])
+        or (_free_ab(p[1].actions) and after(best[2]) <= 0)
+        or (best[3] <= 900 and p[3] > best[3])
     )]
     if ok_p:
-        best = min(ok_p, key=lambda x: (x[2], -x[0]))
+        # Prefer free rechargeable UseAbility over burning a finite ActivatePower when leaks are comparable
+        best = min(ok_p, key=lambda x: (x[2], 0 if _free_ab(x[1].actions) else 1, -x[0]))
     if bundled and not cut:  # no bundle the cash and the farms pay holds (all forked): the race reads ``dead``
         rows.append({"kind": "answer", "what": "no bundle holds", "state": "no bundle holds", "cost": 0.0,
                      "lost": best[2], "dead": P.dead(best[0])})
